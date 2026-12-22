@@ -1486,7 +1486,12 @@ class Devices(unittest.TestCase):
         with mock.patch.object(devices.RtlSdr, "found", classmethod(lambda c: found)), \
                 mock.patch.object(devices, "usb_has", lambda *a: False):
             self.assertEqual([k for k, _ in devices.choices()], ["internal", "rtl:7", "rtlhf:7", "rtl:8", "rtl:9"])
-        self.assertEqual(devices.RtlSdr.describe("Realtek", "RTL2838UHIDIR")[0], "USB RTL-SDR")
+        plain = [(0, "Realtek", "RTL2838UHIDIR", "1")]
+        with mock.patch.object(devices.RtlSdr, "found", classmethod(lambda c: plain)), \
+                mock.patch.object(devices, "usb_has", lambda *a: False):
+            self.assertEqual([t for _, t in devices.choices()][1], "USB RTL-SDR, 24 to 1766 MHz (serial 1)")
+            with mock.patch.object(devices.RtlSdr, "plain_name", "NESDR Nano 3"):
+                self.assertEqual([t for _, t in devices.choices()][1:], ["NESDR Nano 3, 24 to 1766 MHz (serial 1)"])
 
     def test_hackrf_gain_split(self):
         for t in range(0, 1021, 40):

@@ -22,10 +22,10 @@ Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 |---|---|---|---|
 | RTL-SDR Blog V4 (RTL2832U + R828D) | 0.5 to 1766 MHz | medium wave stations, ADS-B aircraft | only noise on short wave so far |
 | HackerGadgets Mini RTL-SDR (RTL2832U + R860) | 0.1 to 1766 MHz | FM broadcast, ADS-B aircraft | no gain control below 24 MHz, and no HF station identified yet |
-| Nooelec NESDR Nano 3 (RTL2832U + R820T2) | 24 to 1766 MHz (made for 25 to 1750) | FM broadcast, ACARS messages, a steady airband signal | listed as "USB RTL-SDR", because the one tested gives only its chip's name. ADS-B, ships, pagers and sensors: nothing heard in one short test each, indoors after midnight |
+| NESDR Nano 3 (RTL2832U + R820T2) | 24 to 1766 MHz (made for 25 to 1750) | FM broadcast, ACARS messages, a steady airband signal | the one tested gives only its chip's name: see `usb_sdr_name` under Other RTL-SDR dongles. ADS-B, ships, pagers and sensors: nothing heard in one short test each, indoors after midnight |
 | HackRF One r10+ with PortaPack H4M | 1 MHz to 6 GHz | FM broadcast, a steady airband signal | short tests only, nothing above 132 MHz tried |
 
-Supported but not tested: RTL-SDR Blog V3, other Nooelec NESDR models and other RTL2832U dongles, and other HackRF One versions.
+Supported but not tested: RTL-SDR Blog V3, other NESDR models and other RTL2832U dongles, and other HackRF One versions.
 
 **Wi-Fi and Bluetooth**
 
@@ -228,7 +228,7 @@ If the app ever closes by itself, the reason is at the end of `~/.cache/spectrum
 
 ## Other RTL-SDR dongles
 
-Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switches to HF by itself below 24 MHz. A dongle that SpectrumDeck doesn't recognise is listed twice: from 24 MHz, and "with HF direct sampling" from 100 kHz. Choose the second one if yours has HF on the Q input; the NESDR Nano 3 doesn't, so pick the first for it. SpectrumDeck never turns a bias tee on.
+Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switches to HF by itself below 24 MHz. A dongle that SpectrumDeck doesn't recognise is listed twice: from 24 MHz, and "with HF direct sampling" from 100 kHz. Choose the second one if yours has HF on the Q input; the NESDR Nano 3 doesn't, so pick the first for it. Some dongles give only the name of their chip and show up as "USB RTL-SDR". To give yours its real name, close the app and add for example `"usb_sdr_name": "NESDR Nano 3"` to `settings.json`. It applies to every dongle that gives no name of its own, and with NESDR in the name the HF entry is left out. SpectrumDeck never turns a bias tee on.
 
 ## Limits
 

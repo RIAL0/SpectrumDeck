@@ -52,7 +52,9 @@ def main():
     settings.setdefault("deemphasis_us", 50)              # 75 for the Americas and South Korea
     ctypes.CDLL(None).prctl(15, b"spectrumdeck", 0, 0, 0)       # process name, so other tools can see who has the SDR
 
+    from .devices import RtlSdr
     from .sdr import Engine
+    RtlSdr.plain_name = str(settings.get("usb_sdr_name") or RtlSdr.plain_name)
     engine = Engine(settings.get("rate", 1200000), settings["ppm"], settings["deemphasis_us"],
                     settings.get("source", "internal"))
     engine.gain_mode, engine.gain = settings.get("gain_mode", "auto"), settings.get("gain", 328)
