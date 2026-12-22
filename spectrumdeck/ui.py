@@ -51,7 +51,9 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>C</b></td><td>recordings</td></tr>
 <tr><td><b>B</b></td><td>the decoder for this channel, or the last tab you used. <b>B</b> again comes back</td></tr>
 <tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
-<tr><td><b>F</b></td><td>full screen</td></tr></table>
+<tr><td><b>F</b></td><td>full screen</td></tr>
+<tr><td><b>F1 to F12</b></td><td>the tabs from Wi-Fi to LoRa, from anywhere. <b>Esc</b> goes back to Main</td></tr>
+<tr><td><b>Y / U</b></td><td>the tab to the left / right</td></tr></table>
 <p>Click the top half of a digit in the big frequency to raise it, the bottom half to lower it, or scroll on it.
 Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
 <p>In the other tabs: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
@@ -725,14 +727,14 @@ class MainWindow(QMainWindow):
         whole.setContentsMargins(0, 0, 0, 0)
         whole.setSpacing(0)
         strip.setContentsMargins(8, 6, 8, 2)
-        strip.setSpacing(4)
+        strip.setSpacing(2)
         self.tabs = {}
-        for name, k in TABS:
-            b = self.button(name, lambda k=k: self.go_tab(k))
+        for i, (name, k) in enumerate(TABS):
+            b = self.button(f"{name} ({f'F{i}' if i else 'Esc'})", lambda k=k: self.go_tab(k))
             b.setCheckable(True)
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide
             b.setFixedHeight(28)
-            b.setStyleSheet("QPushButton { padding:2px; font-size:14px } QPushButton:checked { font-weight:bold }")
+            b.setStyleSheet("QPushButton { padding:2px 0; font-size:13px }")
             strip.addWidget(b, 1)
             self.tabs[k] = b
         self.tabs[None].setChecked(True)
@@ -1336,6 +1338,11 @@ class MainWindow(QMainWindow):
         self.stop_scan()
         self.sig.open(self.sig.tab_for(self.chan()))
 
+    def step_tab(self, by):
+        """The tab to the left or right of this one, round and round."""
+        order = [k for _, k in TABS]
+        self.go_tab(order[(order.index(self.sig.tab if self.pages.currentIndex() else None) + by) % len(order)])
+
     def go_tab(self, tab):
         """A button of the top row. None is the main screen."""
         if tab is None or self.finding:
@@ -1634,6 +1641,14 @@ class MainWindow(QMainWindow):
         K = Qt.Key
         if self.finding:
             return
+        if K.Key_F1 <= k <= K.Key_F12:              # works from every tab, and while you type in the search box
+            if not ev.isAutoRepeat():
+                self.go_tab(TABS[k - K.Key_F1 + 1][1])
+            return
+        if k in (K.Key_Y, K.Key_U) and (self.pages.currentIndex() or not self.search.hasFocus()):
+            if not ev.isAutoRepeat():               # every tab starts its own receiver, so holding the key doesn't race through them
+                self.step_tab(-1 if k == K.Key_Y else 1)
+            return
         if self.pages.currentIndex():
             if k in (K.Key_Escape, K.Key_B):
                 self.sig.close_page()
@@ -1647,7 +1662,7 @@ class MainWindow(QMainWindow):
                 self.sig.next_one()
             elif k in (K.Key_N, K.Key_X, K.Key_R) and self.sig.tab == 7:
                 {K.Key_N: self.scan_next, K.Key_X: self.scan_skip, K.Key_R: self.toggle_record}[k]()
-            elif k in (K.Key_F, K.Key_F11):
+            elif k == K.Key_F:
                 self.showMaximized() if self.isFullScreen() else self.showFullScreen()
             elif t in ("-", "_", "=", "+"):
                 self.vol.setValue(self.vol.value() + (5 if t in "=+" else -5))
@@ -1695,7 +1710,7 @@ class MainWindow(QMainWindow):
             self.star()
         elif t == "?":
             self.help()
-        elif k == K.Key_F or k == K.Key_F11:
+        elif k == K.Key_F:
             self.showMaximized() if self.isFullScreen() else self.showFullScreen()
         elif k == K.Key_A:
             self.engine.set_gain("auto")

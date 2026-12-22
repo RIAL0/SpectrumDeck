@@ -228,6 +228,8 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
+| F1 to F12, Esc | the tabs from Wi-Fi to LoRa, back to Main. On the uConsole that is Fn and the number row |
+| Y, U | the tab to the left, to the right |
 | F, ? | full screen, key list |
 
 ## Install, test, remove

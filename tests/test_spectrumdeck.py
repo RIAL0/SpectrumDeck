@@ -1608,6 +1608,36 @@ class Window(unittest.TestCase):
             self.assertEqual(get(), want)
         w.hide()
 
+    def test_a_key_for_every_tab(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck.ui import TABS
+        w, K = self.w, Qt.Key
+        w.resize(1280, 658)
+        w.show()
+        self.app.processEvents()
+        for b in w.tabs.values():
+            b.ensurePolished()
+            self.assertLessEqual(b.fontMetrics().horizontalAdvance(b.text()) + 2, b.width(), b.text())
+        self.assertEqual([b.text() for b in w.tabs.values()][:2] + [w.tabs[2].text()], ["Main (Esc)", "Wi-Fi (F1)", "LoRa (F12)"])
+        w.hide()
+        went = []
+
+        def go(tab):
+            went.append(tab)
+            w.sig.tab = tab
+            w.pages.setCurrentIndex(0 if tab is None else 1)
+        with mock.patch.object(w, "go_tab", go):
+            for n in range(12):
+                QTest.keyClick(w, K(K.Key_F1.value + n))
+            self.assertEqual(went, [k for _, k in TABS[1:]])
+            QTest.keyClick(w, K.Key_U)                              # past the last one is Main
+            QTest.keyClick(w, K.Key_Y)
+            QTest.keyClick(w, K.Key_Y)
+            self.assertEqual(went[12:], [None, 2, 3])
+        w.pages.setCurrentIndex(0)
+        w.sig.tab = 0
+
     def test_hints_are_small_and_grey(self):
         from PyQt6.QtWidgets import QToolTip, QWidget
         from spectrumdeck.ui import DIM
