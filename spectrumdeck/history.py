@@ -76,6 +76,11 @@ def key_of(tab, source, key):
     return None
 
 
+def comment_key(tab, key):
+    """Where a comment is kept. Tabs that hear the same thing share it."""
+    return ("ACARS" if key.startswith("aircraft|") else "Wi-Fi" if tab == "Wi-Fi monitor" else tab), key
+
+
 def signals_in(tab, s):
     """[(key, name, MHz, first, last, best text, details)] of a tab that keeps a list."""
     if tab in LISTS:
@@ -111,6 +116,7 @@ class History:
         self.path = os.path.join(folder or FOLDER, "history.db")
         self.on, self.note, self.sent, self.since = on, "", {}, 0
         self.q, self.db = queue.Queue(), None
+        self.comments = {(t, k): c for t, k, c in self.read("select tab, key, text from comments")}
         self.thread = threading.Thread(target=self.write, daemon=True, name="history")
         self.thread.start()
 
@@ -124,7 +130,8 @@ class History:
                 best real, unit text, details text, primary key (tab, key)) without rowid;
             create index if not exists by_last on signals (last);
             create table if not exists messages (t real, tab text, name text, details text);
-            create index if not exists by_t on messages (t);""")
+            create index if not exists by_t on messages (t);
+            create table if not exists comments (tab text, key text, name text, text text, changed real, primary key (tab, key)) without rowid;""")
         return db
 
     # ---- writing, on its own thread, so a slow SSD never holds up the screen ----
@@ -168,6 +175,28 @@ class History:
             db.executemany("insert into messages values (?,?,?,?)", ((t, tab, str(n), json.dumps(d, ensure_ascii=False)) for t, tab, n, d in messages))
         if signals or messages:
             self.q.put(job)
+
+    def comment(self, tab, key):
+        return self.comments.get(comment_key(tab, key), "") if key else ""
+
+    def set_comment(self, tab, key, name, text):
+        """Keep, replace or (when empty) remove your comment on a signal. It is kept even when the history is off or cleared.
+        Returns False when it could not be saved."""
+        at, text = comment_key(tab, key), text.strip()
+
+        def job(db):
+            if text:
+                db.execute("insert or replace into comments values (?,?,?,?,?)", (*at, str(name), text, time.time()))
+            else:
+                db.execute("delete from comments where tab=? and key=?", at)
+        self.q.put(job)
+        self.q.join()
+        if self.note:
+            return False
+        self.comments.pop(at, None)
+        if text:
+            self.comments[at] = text
+        return True
 
     def tidy(self):
         def job(db):
@@ -247,25 +276,35 @@ class History:
         k = self.known(tab, key)
         return [("First heard ever", date(k[0])), ("Came back", f"{'once' if k[2] == 2 else f'{k[2] - 1} times'}, heard on {k[3]} day{'s' * (k[3] > 1)}" if k[2] > 1 else "not yet")] if k else []
 
-    def where(self, tab, text):
+    def where(self, tab, text, also="details"):
         sql, args = [], []
         if tab:
             sql, args = ["tab = ?"], [tab]
         for word in text.split():
-            sql.append("(name like ? escape '!' or details like ? escape '!' or tab like ? escape '!')")
-            args += ["%" + re.sub(r"([%_!])", r"!\1", word) + "%"] * 3
+            sql.append("(name like ? escape '!' or details like ? escape '!' or tab like ? escape '!' or " + also + " like ? escape '!')")
+            args += ["%" + re.sub(r"([%_!])", r"!\1", word) + "%"] * 4
         return " where " + " and ".join(sql) if sql else "", args
 
-    def signals(self, tab="", text="", most=-1):
-        w, a = self.where(tab, text)
-        return [(t, n, f, date(x), date(y), v, d, f"{b:.0f} {u}".strip() if b is not None else "", self.words(j))
-                for t, n, f, x, y, v, d, b, u, j in self.read(
-                    f"select tab, name, mhz, first, last, visits, days, best, unit, details from signals{w} order by last desc limit ?", (*a, most))]
+    def signals(self, tab="", text="", most=-1, keys=False):
+        """keys: also (tab, key, name) of every row, as a second list."""
+        w, a = self.where(tab, text, "comment")
+        got = self.read(f"""select tab, key, name, mhz, first, last, visits, days, best, unit, details, comment from (select s.*, coalesce(c.text, '') as comment
+            from signals s left join comments c on c.key = s.key and c.tab = case when s.key like 'aircraft|%' then 'ACARS'
+            when s.tab = 'Wi-Fi monitor' then 'Wi-Fi' else s.tab end){w} order by last desc limit ?""", (*a, most))
+        rows = [(t, n, f, date(x), date(y), v, d, f"{b:.0f} {u}".strip() if b is not None else "", c, self.words(j)) for t, _, n, f, x, y, v, d, b, u, j, c in got]
+        return (rows, [r[:3] for r in got]) if keys else rows
 
-    def messages(self, tab="", text="", most=-1):
+    def commented(self, tab="", text="", most=-1, keys=False):
+        w, a = self.where(tab, text, "details")
+        got = self.read(f"select tab, key, name, details, changed from (select tab, key, name, text as details, changed from comments){w} order by changed desc limit ?", (*a, most))
+        rows = [(t, n, c, date(x)) for t, _, n, c, x in got]
+        return (rows, [r[:3] for r in got]) if keys else rows
+
+    def messages(self, tab="", text="", most=-1, keys=False):
         w, a = self.where(tab, text)
-        return [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), b, n, self.words(j))
+        rows = [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), b, n, self.words(j))
                 for t, b, n, j in self.read(f"select t, tab, name, details from messages{w} order by t desc limit ?", (*a, most))]
+        return (rows, []) if keys else rows
 
     @staticmethod
     def words(j):
@@ -278,5 +317,6 @@ class History:
         return sum(os.path.getsize(self.path + x) for x in ("", "-wal") if os.path.exists(self.path + x))
 
 
-SIGNALS = ("Tab", "Name", "MHz", "First heard", "Last heard", "Times", "Days", "Best signal", "Details")
+SIGNALS = ("Tab", "Name", "MHz", "First heard", "Last heard", "Times", "Days", "Best signal", "Comment", "Details")
+COMMENTS = ("Tab", "Name", "Comment", "Changed")
 MESSAGES = ("Time", "Tab", "From", "Message")

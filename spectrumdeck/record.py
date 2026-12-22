@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import threading
 import time
 import wave
@@ -35,6 +36,36 @@ def unique(path):
     return out
 
 
+def put_comment(path, text):
+    """Add a comment to a finished WAV, in the place players and editors look for it."""
+    body = text.encode() + b"\0"
+    body += b"\0" * (len(body) % 2)
+    chunk = b"INFOICMT" + struct.pack("<I", len(body)) + body
+    with open(path, "r+b") as f:
+        f.seek(0, 2)
+        f.write(b"LIST" + struct.pack("<I", len(chunk)) + chunk)
+        size = f.tell()
+        f.seek(4)
+        f.write(struct.pack("<I", size - 8))
+
+
+def comment_in(path):
+    """The comment saved in a recording, or an empty text."""
+    try:
+        if path.endswith(".sigmf-data"):
+            with open(path[:-4] + "meta") as f:
+                return json.load(f)["global"].get("spectrumdeck:comment", "")
+        if path.endswith(".wav"):
+            with open(path, "rb") as f:
+                head = f.read(44)
+                f.seek(44 + struct.unpack("<I", head[40:44])[0])
+                m = re.match(rb"LIST....INFOICMT....(.*?)\0", f.read(65536), re.S)
+                return m[1].decode(errors="replace") if m else ""
+    except (OSError, ValueError, KeyError, struct.error):
+        pass
+    return ""
+
+
 class AudioRecorder:
     """Writes what you hear. Silence behind a closed squelch is left out; each channel gets its own file."""
 
@@ -42,6 +73,7 @@ class AudioRecorder:
         self.rate, self.on, self.seconds, self.files = rate, False, 0.0, []
         self.w, self.key, self.lock = None, None, threading.Lock()
         self.error, self.size = "", 0
+        self.about = lambda freq: ""         # your comment on a frequency, set by the window
 
     def start(self):
         with self.lock:
@@ -79,14 +111,18 @@ class AudioRecorder:
         if self.w:
             try:
                 self.w.close()
+                text = self.about(self.key[0])
+                if text:
+                    put_comment(self.files[-1], text)
             except OSError:
                 pass
         self.w = None
 
     def stop(self):
         with self.lock:
-            self.on, self.key = False, None
+            self.on = False
             self._close()
+            self.key = None
             return list(self.files)
 
 
@@ -96,8 +132,10 @@ class SignalRecorder:
     def __init__(self):
         self.on, self.f, self.lock, self.bytes, self.path, self.error = False, None, threading.Lock(), 0, "", ""
 
-    def start(self, name, freq, hw):
+    def start(self, name, freq, hw, about=lambda: ""):
+        """about: gives your comment on what is recorded. It is asked at the end, so a comment made meanwhile counts."""
         with self.lock:
+            self.about = about
             base = os.path.join(folder("Signals"), f"{stamp()} {safe(name)} {freq / 1e6:.4f}")
             self.path = unique(base + ".sigmf-data")
             self.f, self.bytes, self.error = open(self.path, "wb"), 0, ""
@@ -137,6 +175,10 @@ class SignalRecorder:
         if self.f:
             self.f.close()
             self.f = None
+            text = self.about()
+            if text:
+                self.meta["global"]["spectrumdeck:comment"] = text
+                self.meta["annotations"][0]["core:comment"] += f". {text}"
             with open(self.path[:-4] + "meta", "w") as m:
                 json.dump(self.meta, m, indent=1)
 

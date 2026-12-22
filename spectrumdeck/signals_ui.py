@@ -12,7 +12,7 @@ from . import airsea, devices, finder, history, maps, record, routes, sats, sign
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .mapview import CITIES, MapView, OrbitChart, SkyChart, TripChart
-from .dialogs import fill, shade, table
+from .dialogs import CommentBox, fill, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
 ISM = [("433.92 MHz sensors and remotes", 433.92e6), ("915 MHz sensors and meters", 916.0e6),
@@ -219,10 +219,18 @@ class SignalsPage(QWidget):
         low.addWidget(self.holder, 1)
         self.facts = QTextBrowser()
         self.facts.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.facts.setFixedWidth(400)
         self.facts.setStyleSheet("QTextBrowser { background:#1c1f26; border:0; padding:6px; font-size:14px }")
-        self.facts.hide()
-        low.addWidget(self.facts)
+        self.panel, side = QWidget(), QVBoxLayout()             # your comment, then the details
+        self.panel.setLayout(side)
+        self.panel.setFixedWidth(400)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(4)
+        self.b_comment = win.button("", self.edit_comment)
+        self.b_comment.setToolTip("View, add or change your comment (T)")
+        side.addWidget(self.b_comment)
+        side.addWidget(self.facts, 1)
+        self.panel.hide()
+        low.addWidget(self.panel)
         self.trip.setFixedWidth(610)
         low.addWidget(self.trip)
         v.addLayout(low, 5)
@@ -615,10 +623,15 @@ class SignalsPage(QWidget):
 
     def row_clicked(self, r, _):
         """Show everything known about a row; the same row again closes it."""
-        if self.tab in (5, 9):
+        if self.tab == 9:
             return
         t = self.current_table()
-        key = self.listed[r] if self.listed and r < len(self.listed) else tuple(t.item(r, c).text() for c in range(t.columnCount()))
+        if self.tab == 5:
+            if r >= len(self.swept.seen):
+                return
+            key = history.sweep_key(self.swept.seen[r]["f"])
+        else:
+            key = self.listed[r] if self.listed and r < len(self.listed) else tuple(t.item(r, c).text() for c in range(t.columnCount()))
         if key == self.row_key:
             if self.tab not in DETAILED:
                 self.close_facts()
@@ -730,7 +743,8 @@ class SignalsPage(QWidget):
         self.sats.choose(None)
         if self.src is self.monitor and self.monitor.held:
             self.monitor.stay(0)
-        self.facts.setVisible(self.tab in DETAILED)
+        self.panel.setVisible(self.tab in DETAILED)
+        self.b_comment.hide()
         if self.tab in DETAILED:
             self.facts.setHtml("<p style='color:#9aa0ab'>Details appear here as soon as something is heard.</p>")
         for t in self.tables.values():
@@ -738,10 +752,14 @@ class SignalsPage(QWidget):
 
     def show_facts(self):
         s = self.table_source()
-        pairs = s.details(self.row_key) if self.listed else list(zip(s.columns, self.row_key))
+        if s is None:
+            row = next((r for v, r in zip(self.swept.seen, self.rows()) if history.sweep_key(v["f"]) == self.row_key), None)
+            pairs = [*zip(self.swept.columns, row), *self.win.history.pairs("Band sweep", self.row_key)] if row else []
+        else:
+            pairs = s.details(self.row_key) if self.listed else list(zip(s.columns, self.row_key))
         there = s.seen.get(self.row_key, {}) if s in (self.adsb, self.ais) else {}
-        if pairs and self.listed:
-            tab = next(k for k, v in self.sources().items() if v is s) if s in self.sources().values() else ""
+        if pairs and self.listed and s is not None:
+            tab = self.tab_name(s)
             pairs = [*pairs, *self.win.history.pairs(tab, history.key_of(tab, s, self.row_key))]
         me = self.map.me
         if s is self.finder and self.finder.seen.get(self.row_key, {}).get("spot"):
@@ -756,8 +774,65 @@ class SignalsPage(QWidget):
             self.facts.setHtml("<table cellspacing=0 cellpadding=3>" + "".join(
                 f"<tr><td style='color:#9aa0ab'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>"
                 for k, v in pairs if str(v)) + "</table>")
-            self.facts.show()
+            self.panel.show()
+            self.show_comment()
             bar.setValue(at)
+
+    def tab_name(self, s):
+        """What a tab is called in the history."""
+        return "Band sweep" if s is None else "Satellites" if s is self.sats else next((k for k, v in self.sources().items() if v is s), "")
+
+    def whose(self):
+        """(tab, key, name) of the picked row, for the comment on it. None when nothing with a name of its own is picked."""
+        s, k = self.table_source(), self.row_key
+        tab = self.tab_name(s)
+        if k is None:
+            return None
+        if s is None:
+            return tab, k, f"{k} MHz"
+        if not self.listed or k not in self.listed:
+            return None
+        row = s.rows()[self.listed.index(k)] if self.listed == s.keys() else None
+        if s is self.sats:
+            return tab, str(k), row[0] if row else str(k)
+        key = history.key_of(tab, s, k)
+        if not key:
+            return None
+        who = history.packet(tab, row) if row and tab in ("ATC", "Sub-GHz", "LoRa", "APRS") else None
+        at = history.LISTS[tab][1] if tab in history.LISTS else 3 if tab in ("Finder", "ACARS") else 0
+        return tab, key, who[1] if who else str(row[at] or key) if row else key
+
+    def show_comment(self):
+        who = self.whose()
+        self.b_comment.setVisible(bool(who))
+        if who:
+            text = self.win.history.comment(*who[:2])
+            line = self.b_comment.fontMetrics().elidedText("Comment: " + " ".join(text.split()), Qt.TextElideMode.ElideRight, 372)
+            line = line.replace("&", "&&") if text else "Add a comment"
+            if self.b_comment.text() != line:
+                self.b_comment.setText(line)
+                self.b_comment.setStyleSheet(f"QPushButton {{ text-align:left; color:{'#ffb03a' if text else '#9aa0ab'} }}")
+
+    def edit_comment(self):
+        who = self.whose() if not self.panel.isHidden() else None
+        if who and CommentBox(self.win, *who).exec():
+            self.show_comment()
+
+    def with_comments(self, head, rows):
+        """The table with your comments as a last column, for saving."""
+        s = self.table_source()
+        tab, h = self.tab_name(s), self.win.history
+        if tab == "GPS":
+            return head, rows
+        if s is None:
+            keys = [history.sweep_key(v["f"]) for v in self.swept.seen]
+        elif s is self.sats:
+            keys = [str(k) for k in self.listed]
+        elif tab in ("ATC", "Sub-GHz", "LoRa", "APRS"):
+            keys = [(history.packet(tab, r) or [None])[0] for r in rows]
+        else:
+            keys = [history.key_of(tab, s, k) for k in self.listed]
+        return [*head, "Comment"], [[*r, h.comment(tab, k)] for r, k in zip(rows, [*keys, *[None] * len(rows)])]
 
     def sources(self):
         """Every tab that hears something, by its name in the history. Satellites is left out: it works out where they are, and hears nothing."""
@@ -803,6 +878,11 @@ class SignalsPage(QWidget):
             return past[k] and past[k][0]
         fill(t, self.swept.rows(listed, before=before))
         shade(t, 1, [s["up"] / 40 if s["on"] else None for s in self.swept.seen])
+        if self.row_key is not None:
+            at = next((i for i, s in enumerate(self.swept.seen) if history.sweep_key(s["f"]) == self.row_key), None)
+            if at is not None:
+                t.setCurrentCell(at, 0)
+                self.show_facts()
 
     def rows(self):
         t = self.current_table()
@@ -816,7 +896,7 @@ class SignalsPage(QWidget):
         t = self.current_table()
         head = [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())]
         name = "Wi-Fi monitor" if self.table_source() is self.monitor else "Aircraft messages" if self.table_source() is self.texts else self.TABS[self.tab]
-        path = record.save_table(name, head, rows)
+        path = record.save_table(name, *self.with_comments(head, rows))
         self.message, self.message_until = f"Saved {len(rows)} rows to {path}", time.time() + 6
         if self.tab in TELLING:
             self.message, self.message_until = f"Saved to {path}. Keep it private: it can give away where you are.", time.time() + 10

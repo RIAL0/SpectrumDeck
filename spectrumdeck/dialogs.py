@@ -5,9 +5,9 @@ import subprocess
 import time
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor
+from PyQt6.QtGui import QBrush, QColor, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-                             QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScroller, QTableWidget,
+                             QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScroller, QTableWidget,
                              QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 from . import channels as ch
@@ -376,7 +376,7 @@ class ChannelBox(Box):
 class RecordingsBox(Box):
     def __init__(self, win):
         super().__init__(win, "Recordings")
-        self.t = table(["Name", "Kind", "Size", "Recorded"])
+        self.t = table(["Name", "Kind", "Size", "Recorded", "Comment"])
         self.t.cellDoubleClicked.connect(lambda *_: self.play())
         self.v.addWidget(self.t, 1)
         self.note = QLabel(f"Saved in {record.HOME}\nAudio is WAV. Raw signals are SigMF, which SDR++, GNU Radio and "
@@ -391,8 +391,9 @@ class RecordingsBox(Box):
     def refresh(self):
         self.items = record.listing()
         fill(self.t, [(n, {"Audio": "Audio", "Signals": "Raw signal", "Logs": "Log"}[k],
-                       f"{s / 1e6:.1f} MB" if s > 1e5 else f"{s / 1e3:.0f} kB", time.strftime("%d %b %H:%M", time.localtime(t)))
-                      for k, n, _, s, t in self.items])
+                       f"{s / 1e6:.1f} MB" if s > 1e5 else f"{s / 1e3:.0f} kB", time.strftime("%d %b %H:%M", time.localtime(t)),
+                       " ".join(record.comment_in(p).split())[:60])
+                      for k, n, p, s, t in self.items])
         if self.items:
             self.t.setCurrentCell(max(0, min(self.t.currentRow(), len(self.items) - 1)), 0)
 
@@ -446,9 +447,37 @@ class RecordingsBox(Box):
         super().done(r)
 
 
+class CommentBox(Box):
+    """View, add, change or remove your comment on one signal."""
+
+    def __init__(self, win, tab, key, name):
+        super().__init__(win, "Comment", 560, 300)
+        self.who = tab, key, name
+        old = win.history.comment(tab, key)
+        head = QLabel(f"{name}  ({tab})")
+        head.setTextFormat(Qt.TextFormat.PlainText)             # names come from strangers
+        head.setWordWrap(True)
+        self.v.addWidget(head)
+        self.text = QPlainTextEdit(old)
+        self.text.setStyleSheet("QPlainTextEdit { font-size:16px }")
+        self.text.setTabChangesFocus(True)
+        self.text.moveCursor(QTextCursor.MoveOperation.End)
+        self.v.addWidget(self.text, 1)
+        QShortcut(QKeySequence("Ctrl+Return"), self, self.save)
+        self.buttons(*([("Remove", lambda: self.save(""))] if old else []), None, ("Save (Ctrl+Enter)", self.save), ("Cancel", self.reject))
+        self.text.setFocus()
+
+    def save(self, text=None):
+        if self.win.history.set_comment(*self.who, self.text.toPlainText() if text is None else text):
+            self.accept()
+        else:
+            self.warn("Not saved", self.win.history.note)
+
+
 class HistoryBox(Box):
     """Everything heard in every tab, also in earlier sessions."""
     ALL, SHOWN = "All tabs", 1000
+    HEADS = history.SIGNALS, history.MESSAGES, history.COMMENTS
 
     def __init__(self, win):
         super().__init__(win, "History: everything heard", 1180, 600)
@@ -457,9 +486,9 @@ class HistoryBox(Box):
         self.h.q.join()
         top = QHBoxLayout()
         self.what, self.tab, self.find = QComboBox(), QComboBox(), QLineEdit()
-        self.what.addItems(["Signals", "Messages"])
-        self.tab.addItems([self.ALL, "Main", *win.sig.sources()])
-        self.find.setPlaceholderText("Search names, addresses and details")
+        self.what.addItems(["Signals", "Messages", "Comments"])
+        self.tab.addItems([self.ALL, "Main", *win.sig.sources(), "Satellites"])
+        self.find.setPlaceholderText("Search names, addresses, comments and details")
         self.keep = QCheckBox("Keep a history")
         self.keep.setChecked(self.h.on)
         self.keep.toggled.connect(self.switch)
@@ -473,9 +502,10 @@ class HistoryBox(Box):
         self.wait.setSingleShot(True)
         self.wait.timeout.connect(self.refresh)
         self.find.textChanged.connect(lambda: self.wait.start(250))
-        self.tables = [table(c, None) for c in (history.SIGNALS, history.MESSAGES)]
+        self.tables = [table(c, None) for c in self.HEADS]
         for t in self.tables:
             self.v.addWidget(t, 1)
+            t.cellDoubleClicked.connect(self.edit)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
@@ -489,11 +519,19 @@ class HistoryBox(Box):
         i = self.what.currentIndex()
         for k, t in enumerate(self.tables):
             t.setVisible(k == i)
-        rows = (self.h.messages if i else self.h.signals)(*self.picked(), self.SHOWN)
+        rows, self.keys = self.reader(i)(*self.picked(), self.SHOWN, True)
         fill(self.tables[i], rows)
         n, m = self.h.count()
         self.note.setText((f"The newest {self.SHOWN} are shown. Export saves them all. " if len(rows) == self.SHOWN else "") +
-                          f"{n:,} signals and {m:,} messages, {self.h.size() / 1e6:.1f} MB, on this computer only, in {self.h.path}. " + self.h.note)
+                          f"{n:,} signals and {m:,} messages, {self.h.size() / 1e6:.1f} MB, on this computer only, in {self.h.path}. " + self.h.note + ("" if i == 1 else "Double-click a row to change its comment."))
+
+    def reader(self, i):
+        return (self.h.signals, self.h.messages, self.h.commented)[i]
+
+    def edit(self, r, _):
+        """A double-click on a signal or a comment."""
+        if r < len(self.keys) and self.keys[r][0] not in ("Main", "GPS") and CommentBox(self.win, *self.keys[r]).exec():
+            self.refresh()
 
     def switch(self, on):
         self.h.on = self.win.settings["history"] = on
@@ -511,13 +549,14 @@ class HistoryBox(Box):
     def export(self):
         i, (tab, text) = self.what.currentIndex(), self.picked()
         name = f"History {self.what.currentText().lower()} {tab}".strip()
-        self.save((name, (history.SIGNALS, history.MESSAGES)[i], (self.h.messages if i else self.h.signals)(tab, text)))
+        self.save((name, self.HEADS[i], self.reader(i)(tab, text)))
 
     def export_all(self):
-        self.save(("History signals", history.SIGNALS, self.h.signals()), ("History messages", history.MESSAGES, self.h.messages()))
+        self.save(("History signals", history.SIGNALS, self.h.signals()), ("History messages", history.MESSAGES, self.h.messages()),
+                  *([("History comments", history.COMMENTS, self.h.commented())] if self.h.comments else []))
 
     def clear(self):
-        if self.ask("Clear history?", "Delete everything in the history, from every tab? This can't be undone. Files you exported stay."):
+        if self.ask("Clear history?", "Delete everything in the history, from every tab? This can't be undone. Your comments and the files you exported stay."):
             self.h.clear()
             self.win.heard.clear()
             self.refresh()

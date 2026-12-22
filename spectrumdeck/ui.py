@@ -56,7 +56,7 @@ Click the spectrum or waterfall to tune there. Drag it left or right to move alo
 <p>In the other tabs: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
 <b>Esc</b> goes back to the main screen. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
-<b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
+<b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.
 In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>"""
 
@@ -671,6 +671,7 @@ class MainWindow(QMainWindow):
         self.told = 0, ""
         self.history, self.taken = history.History(on=settings.get("history", True)), time.time()
         self.history.tidy()
+        engine.wav.about = self.about
         self.guard = power.Guard(lambda: (engine.source, engine.radio_on))
         self.guard.start()
         self.timer = QTimer(self)
@@ -787,11 +788,11 @@ class MainWindow(QMainWindow):
         for b in (self.b_fav, self.b_power, self.b_rec):
             b.setCheckable(True)
             b.setFixedHeight(29)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide, whatever they say
         self.b_power.setChecked(True)
-        low = "QPushButton { padding:2px 6px }"
+        low = "QPushButton { padding:2px 1px }"
         self.b_power.setStyleSheet(low)
         self.b_fav.setStyleSheet(low)
-        self.b_fav.setFixedWidth(48)
         self.b_rec.setStyleSheet(f"{low} QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
         words = QGridLayout()                       # what the channel is, right of the frequency
         words.setHorizontalSpacing(8)
@@ -867,7 +868,7 @@ class MainWindow(QMainWindow):
         right.setSpacing(0)
         pair.setContentsMargins(14, 6, 14, 2)
         pair.setSpacing(6)
-        pair.addWidget(self.b_fav)
+        pair.addWidget(self.b_fav, 1)
         pair.addWidget(self.b_power, 1)
         pair.addWidget(self.b_rec, 1)
         right.addLayout(pair)
@@ -1340,13 +1341,19 @@ class MainWindow(QMainWindow):
         elif self.engine.radio_on:
             w.start()
 
+    def about(self, f):
+        """Your comments on a frequency, for a recording: from the ATC tab and the Band sweep tab."""
+        return ". ".join(dict.fromkeys(x for x in (self.history.comment("ATC", f"{f / 1e6:.3f}"),
+                                                   self.history.comment("Band sweep", history.sweep_key(f))) if x))
+
     def toggle_raw(self):
         q, e = self.engine.iq, self.engine
         if q.on:
             self.say(f"Saved {os.path.basename(q.stop())}. Press C to see it.", 200)
         elif e.radio_on:
             c = self.chan()
-            q.start(c.name if c else "signal", e.freq, e.dev.name)
+            who, f = self.sig.whose() if self.pages.currentIndex() and self.sig.row_key is not None else None, e.freq
+            q.start(c.name if c else "signal", f, e.dev.name, lambda: self.history.comment(*who[:2]) if who else self.about(f))
 
     def stop_records(self):
         if self.engine.wav.on:
@@ -1582,6 +1589,8 @@ class MainWindow(QMainWindow):
                 self.vol.setValue(self.vol.value() + (5 if t in "=+" else -5))
             elif k == K.Key_V:
                 self.toggle_mute()
+            elif k == K.Key_T:
+                self.sig.edit_comment()
             return
         if self.search.hasFocus():
             if k == K.Key_Escape:

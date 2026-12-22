@@ -1305,6 +1305,28 @@ class Pixels(unittest.TestCase):
         for a, b, w in ((0, 4096, 630), (-900, 2000, 630), (3000, 5000, 300), (100, 300, 640), (9000, 9900, 50)):
             np.testing.assert_array_equal(to_pixels(rows, a, b, w), [to_pixels(r, a, b, w) for r in rows])
 
+class RecordingComments(unittest.TestCase):
+    def test_the_last_comment_is_in_the_file(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(record, "HOME", d), mock.patch.object(record, "MIN_FREE", 0):
+            r, text = record.AudioRecorder(), ["first"]
+            r.about = lambda f: text[0]
+            r.start()
+            r.feed(b"\1\2" * 4801, True, "Tower", 120.5e6, "AM")
+            text[0] = "Näh, tower"
+            p = r.stop()[0]
+            self.assertEqual(record.comment_in(p), "Näh, tower")
+            with wave.open(p) as f:
+                self.assertEqual(f.getnframes(), 4801)          # the sound is untouched
+            with open(p, "rb") as f:
+                self.assertEqual(struct.unpack("<I", f.read(8)[4:])[0], os.path.getsize(p) - 8)
+            q = record.SignalRecorder()
+            q.start("Tower", 120.5e6, "SDR", lambda: text[0])
+            q.feed(bytes(4096), 120e6, 1200000)
+            self.assertEqual(record.comment_in(q.stop()), "Näh, tower")
+            q.start("Tower", 120.5e6, "SDR")
+            self.assertEqual(record.comment_in(q.stop()), "")
+
+
 class HistoryTest(unittest.TestCase):
     """What was heard is still known in the next session."""
     def setUp(self):
@@ -1492,6 +1514,17 @@ class Window(unittest.TestCase):
         self.assertEqual((w.favs, w.pick.currentText()), (set(), "Test"))         # the last one gone, the list closes
         w.hide()
 
+    def test_the_three_top_buttons_are_even(self):
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        self.app.processEvents()
+        three = (w.b_fav, w.b_power, w.b_rec)
+        self.assertLessEqual(max(b.width() for b in three) - min(b.width() for b in three), 1)
+        for text in ("Radio on", "Turn on", "Record", "Rec 88:88"):
+            self.assertLessEqual(w.b_rec.fontMetrics().horizontalAdvance(text) + 4, w.b_rec.width(), text)
+        w.hide()
+
     def test_band_button(self):
         w = self.w
         picks = {p[1]: p for p in ch.PICKS}
@@ -1526,6 +1559,64 @@ class Window(unittest.TestCase):
             b.go()
             self.assertEqual(b.result() == 1, ok, text)
         self.assertEqual(self.w.engine.freq, 156.8e6)
+
+    def test_comments(self):
+        from spectrumdeck.dialogs import CommentBox
+        w, s = self.w, self.w.sig
+        w.go_tab(3)
+        s.halt()                                                # only the table is needed
+        s.src = s.aprs
+        for call in ("VK3AAA", "VK3BBB", "VK3AAA"):
+            s.aprs.add(("10:00:00", call, "APRS", "", "Status", "", "hello"))
+        s.tick()
+
+        def write(text):
+            b = CommentBox(w, *s.whose())
+            b.text.setPlainText(text)
+            b.save()
+        s.row_clicked(0, 0)
+        self.assertEqual(s.whose(), ("APRS", "VK3AAA", "VK3AAA"))
+        self.assertEqual(s.b_comment.text(), "Add a comment")
+        write("old")
+        write("  =neighbour & co\nsecond line ")
+        s.show_comment()
+        self.assertEqual(s.b_comment.text(), "Comment: =neighbour && co second line")
+        with mock.patch.object(record, "HOME", self.dir):
+            s.save()
+            d = record.folder("Logs")
+            with open(os.path.join(d, os.listdir(d)[0]), newline="") as f:
+                rows = list(__import__("csv").reader(f))
+        self.assertEqual([r[-1] for r in rows], ["Comment", "'=neighbour & co\nsecond line", "", "'=neighbour & co\nsecond line"])
+        again = history.History()                               # the next session
+        self.assertEqual(again.comment("APRS", "VK3AAA"), "=neighbour & co\nsecond line")
+        again.close()
+        w.remember(True)
+        w.history.clear()                                       # comments are yours, so they stay
+        self.assertEqual([r[1:3] for r in w.history.commented()], [("VK3AAA", "=neighbour & co\nsecond line")])
+        write("")
+        self.assertEqual((w.history.commented(), s.whose()[1]), ([], "VK3AAA"))
+        s.close_page()
+
+    def test_comment_on_a_swept_signal(self):
+        w, s = self.w, self.w.sig
+        w.sig.tab = 5
+        s.holder.setCurrentWidget(s.tables[None])
+        s.swept = signals.SweepLog(430e6, 440e6)
+        row = np.random.default_rng(1).normal(-90, 1, 2048).astype(np.float32)
+        row[800:804] = -50
+        for _ in range(5):
+            s.swept.feed(row)
+        from spectrumdeck.dialogs import fill
+        fill(s.tables[None], s.swept.rows())
+        s.row_clicked(0, 0)
+        tab, key, _ = s.whose()
+        self.assertEqual(tab, "Band sweep")
+        self.assertFalse(s.panel.isHidden())
+        self.assertTrue(w.history.set_comment(tab, key, "x", "gate remote"))
+        self.assertEqual(w.about(float(key) * 1e6), "gate remote")
+        self.assertEqual(s.with_comments(["a"], [["1"]]), (["a", "Comment"], [["1", "gate remote"]]))
+        w.history.set_comment(tab, key, "x", "")
+        s.close_facts()
 
     def test_history_window(self):
         from spectrumdeck.dialogs import HistoryBox
