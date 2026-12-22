@@ -152,7 +152,7 @@ class HackRf:
     CB = C.CFUNCTYPE(C.c_int, C.POINTER(Transfer))
     rates = (2400000,)              # the hardware needs at least 2 MS/s
     gains = list(range(0, 1021, 40))
-    gain_cap = 760
+    gain_cap = 640                  # both stages: 40 + 24 dB. More only lifts the noise
     internal = direct = hf = False
     name, lo_hz, hi_hz = "HackRF One", 1e6, 6e9
 
@@ -176,9 +176,10 @@ class HackRf:
 
     @staticmethod
     def split(tenths):
-        """Total gain in tenths of a dB -> (LNA dB in steps of 8, VGA dB in steps of 2)."""
+        """Total gain in tenths of a dB -> (LNA dB in steps of 8, VGA dB in steps of 2). The first stage comes first: gain after it can't
+        bring back what is already below the noise."""
         total = tenths / 10
-        lna = min(40, int(total * 0.5 // 8) * 8)
+        lna = min(40, int(total // 8) * 8)
         return lna, min(62, int((total - lna) // 2) * 2)
 
     def present(self):

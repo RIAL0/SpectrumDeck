@@ -113,6 +113,12 @@ An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and
 
 Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio is driven over GPIO (18 to 21 and 24 to 26), so no SPI overlay is needed; close meshtasticd first.
 
+## Power and heat
+
+SpectrumDeck checks the battery, the power chip and the temperatures every 5 seconds. An orange bar warns you. A red one means it has switched the radio off, because the uConsole is too hot (processor 82 °C, power chip 70 °C), the battery is down to 3.35 V, or the main board has stopped answering, which can mean that the CM5 has come loose. It also writes a line every 30 seconds to `~/.cache/spectrumdeck/power.log`, so there is something to read after a crash.
+
+The HackRF's amplifier and antenna power are always off. Its gain is set for you, first stage first.
+
 ## Keys
 
 | Key | Action |

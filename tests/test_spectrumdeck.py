@@ -19,7 +19,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
-from spectrumdeck import airsea, devices, dsp, gps, maps, monitor, names, record, sats, signals
+from spectrumdeck import airsea, devices, dsp, gps, maps, monitor, names, power, record, sats, signals
 
 RNG = np.random.default_rng(1)
 
@@ -963,6 +963,28 @@ class Window(unittest.TestCase):
             self.assertTrue(2 < add[0] < 6 and add[0] == add[-1])
         self.assertFalse(dsp.flatten(0).any())
 
+class Power(unittest.TestCase):
+    OK = {"cpu": 50, "board": 37, "volts": 3.9, "amps": 0.5, "percent": 80, "charging": True, "chip": True}
+
+    def level(self, external="", **k):
+        return power.judge(dict(self.OK, **k), external)[0]
+
+    def test_when_to_warn_and_when_to_stop(self):
+        self.assertEqual([self.level(), self.level(cpu=76), self.level(cpu=83), self.level(board=61), self.level(board=71), self.level(chip=False)], [0, 1, 2, 1, 2, 2])
+        low = {"charging": False, "volts": 3.6, "percent": 25}
+        self.assertEqual([self.level(**low), self.level("usb", **low), self.level(charging=False, volts=3.3), self.level(volts=3.3)], [0, 1, 2, 0])
+        self.assertEqual([self.level("usb"), self.level("usb", charging=False)], [0, 0])
+        self.assertEqual(self.level(**dict.fromkeys(self.OK)), 0)                       # a computer without any of these sensors
+
+    def test_one_odd_reading_does_not_stop_the_radio(self):
+        g, bad = power.Guard(lambda: ("internal", True)), dict(self.OK, chip=False)
+        g.take(bad, "internal", True)
+        self.assertEqual(g.level, 0)                        # it never answered at all
+        for r, want in ((self.OK, 0), (bad, 1), (self.OK, 0), (bad, 1), (bad, 2)):
+            g.take(r, "internal", True)
+            self.assertEqual(g.level, want)
+
+
 class Logs(unittest.TestCase):
     def test_a_row_keeps_its_name_when_others_arrive(self):
         v, c = signals.Voice(), ch.Channel("Tower", 120.5e6, "AM")
@@ -1083,6 +1105,7 @@ class Devices(unittest.TestCase):
             lna, vga = devices.HackRf.split(t)
             self.assertTrue(lna % 8 == 0 and vga % 2 == 0 and lna <= 40 and vga <= 62)
             self.assertLessEqual(abs(lna + vga - t / 10), 2)
+            self.assertTrue(lna == 40 or vga < 8)             # the first stage is used up first
 
     HDR = "/usr/local/include/libhackrf/hackrf.h"
 
@@ -1133,7 +1156,7 @@ class Devices(unittest.TestCase):
                 log = f.read().split("\n")
         self.assertEqual({len(x) for x in got}, {204800})
         self.assertEqual(got[0][:4], bytes([255, 0, 255, 0]))           # +127, -128 as unsigned
-        for want in ("rate 2400000", "freq 2441000000", "amp 0", "ant 0", "lna 16", "vga 24", "close"):
+        for want in ("rate 2400000", "freq 2441000000", "amp 0", "ant 0", "lna 40", "vga 0", "close"):
             self.assertIn(want, log)
 
 

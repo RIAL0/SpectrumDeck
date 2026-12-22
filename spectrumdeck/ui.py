@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLay
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import dialogs
+from . import dialogs, power
 from .devices import RtlSdr
 from .dsp import FFT_N, flatten
 from .fmfind import find_fm
@@ -533,6 +533,13 @@ class MainWindow(QMainWindow):
         self.vol.setValue(int(engine.volume * 100))
         self.sql.setValue(int(engine.squelch.threshold))
         self.restore(settings.get("freq"), settings.get("mode"))
+        self.banner = QPushButton(self)             # over both pages, because it matters on either
+        self.banner.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.banner.clicked.connect(self.banner.hide)
+        self.banner.hide()
+        self.told = 0, ""
+        self.guard = power.Guard(lambda: (engine.source, engine.radio_on))
+        self.guard.start()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(40)
@@ -994,6 +1001,25 @@ class MainWindow(QMainWindow):
         self.fill()
         self.say(f"Receiving with {'the internal SDR' if key == 'internal' else e.dev.name}.")
 
+    def protect(self):
+        """Show what the power guard says, and switch the radio off when it has to."""
+        level, text = self.guard.level, self.guard.text
+        about = level, text.split("(")[0].split(":")[0]     # the same warning with new numbers isn't news
+        if level == 2 and self.engine.radio_on:
+            self.toggle_power()
+            text = "Radio switched off. " + text
+        elif level == 2:
+            text = self.banner.text().split("   ")[0] if about == self.told else text
+        if about == self.told:
+            return
+        self.told = about
+        self.banner.setVisible(level > 0)
+        if level:
+            self.banner.setText(f"{text}   (click to hide)")
+            self.banner.setStyleSheet(f"QPushButton {{ background:{'#c8372d' if level == 2 else AMBER}; color:{'#ffffff' if level == 2 else '#15171b'}; font-weight:bold; border:0 }}")
+            self.banner.setGeometry(0, 0, self.width(), 40)
+            self.banner.raise_()
+
     def toggle_power(self):
         on = not self.engine.radio_on
         self.stop_scan()
@@ -1116,6 +1142,7 @@ class MainWindow(QMainWindow):
     # ---- refresh ----
     def tick(self):
         e = self.engine
+        self.protect()
         last = None
         page = self.sig if self.pages.currentIndex() else self
         plot, fall = page.plot, page.fall
@@ -1288,6 +1315,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev):
         e = self.engine
+        self.guard.halt.set()
         self.sig.close_page()
         self.sig.gps.close()
         self.sig.map.stop()
