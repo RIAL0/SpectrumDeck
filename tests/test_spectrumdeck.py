@@ -1637,7 +1637,7 @@ class Window(unittest.TestCase):
         self.app.processEvents()
         three = (w.b_fav, w.b_power, w.b_rec)
         self.assertLessEqual(max(b.width() for b in three) - min(b.width() for b in three), 1)
-        for text in ("Radio on", "Turn on", "Record", "Rec 88:88"):
+        for text in ("Radio on (P)", "Turn on (P)", "Record (R)", "188:88 (R)"):
             self.assertLessEqual(w.b_rec.fontMetrics().horizontalAdvance(text) + 4, w.b_rec.width(), text)
         w.labels(None)
         grid = next(g for g in w.findChildren(QGridLayout) if g.indexOf(w.b_zoom) >= 0)
@@ -1645,10 +1645,10 @@ class Window(unittest.TestCase):
         self.assertEqual([b.text().split()[0] for b in six], ["Lists", "Files", "Edit", "Keys", "SDR", "Span"])
         self.assertLessEqual(max(b.width() for b in six) - min(b.width() for b in six), 1)
         row = (w.b_scan, w.b_mode, w.b_band, w.b_gain, w.b_type)
-        self.assertEqual({b.width() for b in row}, {82})
-        for text in ("Next (N)", "Skip (X)", "Stop scan", "HF input", "Gain 102", *(p[1] for p in ch.PICKS), *ch.MODES):
-            self.assertLessEqual(w.b_gain.fontMetrics().horizontalAdvance(text) + 6, 82, text)
-        self.assertLessEqual(w.b_zoom.fontMetrics().horizontalAdvance("Span 19.2M") + 6, w.b_zoom.width())
+        self.assertEqual({b.width() for b in row}, {90})
+        for text in ("Next (N)", "Skip (X)", "Scan (Space)", "HF input", "Gain 102 (G)", *(p[1] + " (D)" for p in ch.PICKS), *(m + " (M)" for m in ch.MODES)):
+            self.assertLessEqual(w.b_gain.fontMetrics().horizontalAdvance(text) + 6, 90, text)
+        self.assertLessEqual(w.b_zoom.fontMetrics().horizontalAdvance("Span 2.4M (Z)") + 4, w.b_zoom.width())
         w.hide()
 
     def test_band_button(self):
@@ -1668,10 +1668,10 @@ class Window(unittest.TestCase):
         w.nudge(1)
         self.assertEqual(w.engine.freq, 120.525e6)
         w.labels(None)
-        self.assertEqual(w.b_band.text(), "Airband")
+        self.assertEqual(w.b_band.text(), "Airband (D)")
         w.tune_free(200e6, "NFM")
         w.labels(None)
-        self.assertEqual(w.b_band.text(), "Band")
+        self.assertEqual(w.b_band.text(), "Band (D)")
         ch.RANGE[:] = [24e6, 1766e6]
         off = [a.text().split("\t")[0] for a in w.band_menu().actions() if a.isCheckable() and not a.isEnabled()]
         self.assertEqual(off[0], "AM radio")

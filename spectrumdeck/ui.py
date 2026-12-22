@@ -769,7 +769,7 @@ class MainWindow(QMainWindow):
                                           ("Keys (?)", self.help), ("SDR (O)", self.open_source), ("", self.open_spans))):
             b = self.b_zoom = self.button(text, slot)           # the last one is Span
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide
-            b.setStyleSheet("QPushButton { padding:6px 2px }")
+            b.setStyleSheet("QPushButton { padding:6px 1px }")
             files.addWidget(b, k // 3, k % 3)
         self.b_zoom.setToolTip("How much of the band the spectrum shows")
         for w in (self.pick, self.search):
@@ -802,16 +802,16 @@ class MainWindow(QMainWindow):
         self.state_l = QLabel()                     # only an indicator, so it is smaller than the buttons
         self.state_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.state_l.setFixedSize(100, 22)
-        self.b_fav = self.button("Fav", self.open_favs)
-        self.b_fav.setToolTip("Your favourite channels (J)")
-        self.b_power = self.button("Radio on", self.toggle_power)
-        self.b_rec = self.button("Record", self.toggle_record)
+        self.b_fav = self.button("Fav (J)", self.open_favs)
+        self.b_fav.setToolTip("Your favourite channels")
+        self.b_power = self.button("Radio on (P)", self.toggle_power)
+        self.b_rec = self.button("Record (R)", self.toggle_record)
         for b in (self.b_fav, self.b_power, self.b_rec):
             b.setCheckable(True)
             b.setFixedHeight(29)
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide, whatever they say
         self.b_power.setChecked(True)
-        low = "QPushButton { padding:2px 1px }"
+        low = "QPushButton { padding:2px 1px; font-size:14px }"
         self.b_power.setStyleSheet(low)
         self.b_fav.setStyleSheet(low)
         self.b_rec.setStyleSheet(f"{low} QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
@@ -849,18 +849,18 @@ class MainWindow(QMainWindow):
 
         ctl = QHBoxLayout()
         ctl.setSpacing(6)
-        self.b_scan = self.button("Scan", self.toggle_scan)
+        self.b_scan = self.button("Scan (Space)", self.toggle_scan)
         self.b_scan.setCheckable(True)
         self.b_next = self.button("Next (N)", self.scan_next)
         self.b_skip = self.button("Skip (X)", self.scan_skip)
         self.b_mode = self.button("", self.open_modes)
-        self.b_band = self.button("Band", self.open_bands)
-        self.b_band.setToolTip("Go to a band (D). It opens where you left it")
+        self.b_band = self.button("Band (D)", self.open_bands)
+        self.b_band.setToolTip("Go to a band. It opens where you left it")
         self.b_gain = self.button("", self.open_gains)
-        self.b_type = self.button("MHz", self.type_freq)
-        self.b_type.setToolTip("Type a frequency (T)")
+        self.b_type = self.button("MHz (T)", self.type_freq)
+        self.b_type.setToolTip("Type a frequency")
         for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_gain, self.b_type):
-            b.setFixedWidth(82)                     # all even, and they stay put when the words change
+            b.setFixedWidth(90)                     # all even, and they stay put when the words change
             b.setStyleSheet("QPushButton { padding:6px 2px }")
             ctl.addWidget(b)
         self.b_gain.setToolTip("Gain in dB. Auto: the app sets it")
@@ -886,8 +886,8 @@ class MainWindow(QMainWindow):
         right, pair = QVBoxLayout(side), QHBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
-        pair.setContentsMargins(14, 6, 14, 2)
-        pair.setSpacing(6)
+        pair.setContentsMargins(8, 6, 8, 2)
+        pair.setSpacing(4)
         pair.addWidget(self.b_fav, 1)
         pair.addWidget(self.b_power, 1)
         pair.addWidget(self.b_rec, 1)
@@ -1278,7 +1278,7 @@ class MainWindow(QMainWindow):
             self.b_mute.setChecked(on)
         if hasattr(self, "sig"):
             self.sig.b_mute.setChecked(on)
-            self.sig.b_mute.setText("Muted" if on else "Mute")
+            self.sig.b_mute.setText("Muted (V)" if on else "Mute (V)")
 
     def toggle_scan(self):
         if self.engine.scan:
@@ -1592,23 +1592,23 @@ class MainWindow(QMainWindow):
         what, more = self.channel_words()
         self.cut(self.what_l, what)
         self.cut(self.info_l, more)
-        self.b_mode.setText(e.mode)
+        self.b_mode.setText(f"{e.mode} (M)")
         self.b_star.setChecked(round(e.freq) in self.favs)
         band = ch.pick_of(e.freq)
-        self.b_band.setText(band[1] if band else "Band")
+        self.b_band.setText(f"{band[1] if band else 'Band'} (D)")
         wide = self.view.span or e.fs
-        self.b_zoom.setText(f"Span {wide / 1e6:g}M" if wide >= 1e6 else f"Span {wide / 1e3:.0f}k")
-        self.b_gain.setText(f"{'Auto' if e.gain_mode == 'auto' else 'Gain'} {e.gain / 10:.0f}" if not e.dev.hf else "HF input")
+        self.b_zoom.setText((f"Span {wide / 1e6:g}M" if wide >= 1e6 else f"Span {wide / 1e3:.0f}k") + " (Z)")
+        self.b_gain.setText(f"{'Auto' if e.gain_mode == 'auto' else 'Gain'} {e.gain / 10:.0f} (G)" if not e.dev.hf else "HF input")
         scan = bool(e.scan)
         self.b_zoom.setEnabled(not scan)            # a scan picks its own
         for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_band, not scan)):
             if b.isHidden() == show:
                 b.setVisible(show)
         self.b_power.setChecked(e.radio_on)
-        self.b_power.setText("Radio on" if e.radio_on else "Turn on")
+        self.b_power.setText("Radio on (P)" if e.radio_on else "Turn on (P)")
         sec = int(e.wav.seconds)
         self.b_rec.setChecked(e.wav.on)
-        self.b_rec.setText(f"Rec {sec // 60}:{sec % 60:02d}" if e.wav.on else "Record")
+        self.b_rec.setText(f"{sec // 60}:{sec % 60:02d} (R)" if e.wav.on else "Record (R)")
         if not fr and e.radio_on:
             return
         scanning = e.scan and e.scan["i"] is None

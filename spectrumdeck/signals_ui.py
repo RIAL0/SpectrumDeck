@@ -268,7 +268,7 @@ class SignalsPage(QWidget):
         self.b_hide.setToolTip("Keep your position off the screen, for photos and sharing")
         self.b_hide.setChecked(bool(win.settings.get("hide_place")))
         self.gps.hidden = self.map.hidden = self.b_hide.isChecked()
-        self.b_mute = win.button("Mute", win.toggle_mute)
+        self.b_mute = win.button("Mute (V)", win.toggle_mute)
         self.b_mute.setCheckable(True)
         self.b_mon = win.button("Monitor mode", self.toggle_monitor)
         self.b_mon.setCheckable(True)
