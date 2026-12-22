@@ -1592,7 +1592,7 @@ class Window(unittest.TestCase):
         write("old")
         write("  =neighbour & co\nsecond line ")
         s.show_comment()
-        self.assertEqual(s.b_comment.text(), "Comment: =neighbour && co second line")
+        self.assertEqual(s.b_comment.text(), "=neighbour && co second line")
         with mock.patch.object(record, "HOME", self.dir):
             s.save()
             d = record.folder("Logs")

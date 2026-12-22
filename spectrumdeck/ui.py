@@ -134,6 +134,20 @@ def star(x, y, r):
     return QPolygonF([QPointF(x + math.cos(a) * r * (0.45 if k % 2 else 1), y + math.sin(a) * r * (0.45 if k % 2 else 1)) for k, a in enumerate(turn)])
 
 
+def pencil_icon():
+    pic = QPixmap(64, 64)
+    pic.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pic)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.translate(8, 56)
+    p.rotate(-45)                                   # drawn lying down, with the point at the lower left
+    p.setPen(QPen(QColor(DIM), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in ((0, 0), (16, -9), (62, -9), (62, 9), (16, 9))]))
+    p.drawLine(QPointF(50, -9), QPointF(50, 9))
+    p.end()
+    return QIcon(pic)
+
+
 def star_icon():
     """Hollow, and filled for a favourite."""
     icon = QIcon()

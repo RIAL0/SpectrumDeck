@@ -4,7 +4,7 @@ import time
 from collections import deque
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
@@ -159,7 +159,7 @@ class SignalsPage(QWidget):
 
     def __init__(self, win):
         super().__init__()
-        from .ui import DIM, SpectrumPlot, Waterfall
+        from .ui import DIM, SpectrumPlot, Waterfall, pencil_icon
         self.win, self.tab, self.src, self.shown = win, None, None, -1
         self.back = None
         self.wifi, self.bt = signals.Wifi(), signals.Bluetooth()
@@ -226,6 +226,8 @@ class SignalsPage(QWidget):
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(4)
         self.b_comment = win.button("", self.edit_comment)
+        self.b_comment.setIcon(pencil_icon())
+        self.b_comment.setIconSize(QSize(14, 14))
         self.b_comment.setToolTip("View, add or change your comment (T)")
         self.b_comment.setStyleSheet("QPushButton { font-size:14px }")        # as the details under it
         side.addWidget(self.b_comment)
@@ -809,7 +811,7 @@ class SignalsPage(QWidget):
         if who:
             text = self.win.history.comment(*who[:2])
             self.b_comment.ensurePolished()
-            line = self.b_comment.fontMetrics().elidedText("Comment: " + " ".join(text.split()), Qt.TextElideMode.ElideRight, 372)
+            line = self.b_comment.fontMetrics().elidedText(" ".join(text.split()), Qt.TextElideMode.ElideRight, 350)
             line = line.replace("&", "&&") if text else "Add a comment"
             if self.b_comment.text() != line:
                 self.b_comment.setText(line)
