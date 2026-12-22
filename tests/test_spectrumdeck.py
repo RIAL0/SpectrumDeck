@@ -1529,6 +1529,10 @@ class Window(unittest.TestCase):
         six = [grid.itemAtPosition(r, c).widget() for r in (0, 1) for c in (0, 1, 2)]
         self.assertEqual([b.text().split()[0] for b in six], ["Lists", "Files", "Edit", "Keys", "SDR", "Span"])
         self.assertLessEqual(max(b.width() for b in six) - min(b.width() for b in six), 1)
+        row = (w.b_scan, w.b_mode, w.b_band, w.b_gain, w.b_type)
+        self.assertEqual({b.width() for b in row}, {82})
+        for text in ("Next (N)", "Skip (X)", "Stop scan", "HF input", "Gain 102", *(p[1] for p in ch.PICKS), *ch.MODES):
+            self.assertLessEqual(w.b_gain.fontMetrics().horizontalAdvance(text) + 6, 82, text)
         self.assertLessEqual(w.b_zoom.fontMetrics().horizontalAdvance("Span 19.2M") + 6, w.b_zoom.width())
         w.hide()
 

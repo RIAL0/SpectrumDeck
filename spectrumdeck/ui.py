@@ -840,13 +840,14 @@ class MainWindow(QMainWindow):
         self.b_mode = self.button("", self.next_mode)
         self.b_band = self.button("Band", self.open_bands)
         self.b_band.setToolTip("Go to a band (D). It opens where you left it")
-        self.b_band.setFixedWidth(82)               # the names differ in length, and the other buttons should stay put
-        self.b_band.setStyleSheet("QPushButton { padding:6px 2px }")
         self.b_gain = self.button("", self.next_gain)
         self.b_type = self.button("MHz", self.type_freq)
         self.b_type.setToolTip("Type a frequency (T)")
         for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_gain, self.b_type):
+            b.setFixedWidth(82)                     # all even, and they stay put when the words change
+            b.setStyleSheet("QPushButton { padding:6px 2px }")
             ctl.addWidget(b)
+        self.b_gain.setToolTip("Gain in dB. Auto: the app sets it")
         self.sql_l, self.sql = self.slider(ctl, 0, 30, self.set_sql)
         self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
         self.b_mute = self.button("", self.toggle_mute)          # only a loudspeaker, to leave room for the sliders
@@ -1538,7 +1539,7 @@ class MainWindow(QMainWindow):
         self.b_band.setText(band[1] if band else "Band")
         wide = self.view.span or e.fs
         self.b_zoom.setText(f"Span {wide / 1e6:g}M" if wide >= 1e6 else f"Span {wide / 1e3:.0f}k")
-        self.b_gain.setText(f"Gain {'auto ' if e.gain_mode == 'auto' else ''}{e.gain / 10:.0f}" if not e.dev.hf else "HF input")
+        self.b_gain.setText(f"{'Auto' if e.gain_mode == 'auto' else 'Gain'} {e.gain / 10:.0f}" if not e.dev.hf else "HF input")
         scan = bool(e.scan)
         self.b_zoom.setEnabled(not scan)            # a scan picks its own
         for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_band, not scan)):
