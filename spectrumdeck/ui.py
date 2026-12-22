@@ -7,7 +7,7 @@ from collections import deque
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow, QPushButton, QSizePolicy, QSlider, QStackedWidget,
                              QStyledItemDelegate, QVBoxLayout, QWidget)
@@ -616,39 +616,46 @@ class MainWindow(QMainWindow):
         self.freq_l = QLabel()
         self.freq_l.setFont(font(44, mono=True, bold=True))
         self.freq_l.setStyleSheet(f"font-family:'{MONO}'; font-size:44px; font-weight:bold; color:{AMBER}")
-        side = QVBoxLayout()
-        side.setSpacing(0)
         self.name_l, self.info_l = QLabel(), QLabel()
         for x in (self.name_l, self.info_l):        # a long name is cut short; it must never widen the window
             x.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.name_size = 20
         self.name_l.setStyleSheet("font-size:20px; font-weight:bold")
         self.info_l.setStyleSheet(f"color:{DIM}")
-        side.addStretch()
-        side.addWidget(self.name_l)
-        side.addWidget(self.info_l)
-        side.addStretch()
-        self.state_l = QLabel()
+        self.name_l.setFixedHeight(25)              # the bar keeps its height whatever the size of the name
+        self.state_l = QLabel()                     # only an indicator, so it is smaller than the buttons
         self.state_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.b_sig = self.button("Signals (B)", self.open_signals)
         self.b_power = self.button("Radio on", self.toggle_power)
         self.b_rec = self.button("Record", self.toggle_record)
         for b in (self.b_power, self.b_rec):
             b.setCheckable(True)
-            b.setMinimumWidth(116)
         self.b_power.setChecked(True)
-        self.b_rec.setStyleSheet(f"QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
-        corner = QGridLayout()
-        corner.setSpacing(4)
-        self.b_sig = self.button("Signals (B)", self.open_signals)
-        self.b_sig.setStyleSheet("QPushButton { background:#1d6f86; border-color:#2f93ae; font-weight:bold } QPushButton:hover { background:#2684a0 }")
-        self.b_sig.setMinimumWidth(116)
-        corner.addWidget(self.state_l, 0, 0)
-        corner.addWidget(self.b_sig, 0, 1)
-        corner.addWidget(self.b_power, 1, 0)
-        corner.addWidget(self.b_rec, 1, 1)
+        low = "QPushButton { padding:2px 6px }"
+        self.b_power.setStyleSheet(low)
+        self.b_rec.setStyleSheet(f"{low} QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
+        self.b_sig.setStyleSheet("QPushButton { padding:2px 6px; background:#1d6f86; border-color:#2f93ae; font-weight:bold } QPushButton:hover { background:#2684a0 }")
+        for b, wide in ((self.b_sig, 136), (self.b_power, 100), (self.b_rec, 100)):
+            b.setFixedSize(wide, 29)
+        self.state_l.setFixedSize(100, 22)
+        # the name and its note above, the buttons in one row below, the indicator over Record
+        words, row, side = QVBoxLayout(), QHBoxLayout(), QGridLayout()
+        words.setSpacing(0)
+        words.addWidget(self.name_l)
+        words.addWidget(self.info_l)
+        row.setSpacing(4)
+        row.addStretch()
+        for b in (self.b_sig, self.b_power, self.b_rec):
+            row.addWidget(b)
+        side.setHorizontalSpacing(10)
+        side.setVerticalSpacing(4)
+        side.addLayout(words, 0, 0)
+        side.addWidget(self.state_l, 0, 1, Qt.AlignmentFlag.AlignBottom)
+        side.addLayout(row, 1, 0, 1, 2)
+        side.setColumnStretch(0, 1)
         head.addWidget(self.freq_l)
         head.addSpacing(12)
         head.addLayout(side, 1)
-        head.addLayout(corner)
         mid.addLayout(head)
         self.plot, self.fall = SpectrumPlot(self.view, self), Waterfall(self.view)
         for w in (self.plot, self.fall):
@@ -1201,7 +1208,12 @@ class MainWindow(QMainWindow):
             self.name_l.setText("Enter to tune")
         else:
             self.freq_l.setText(f"{e.freq / 1e6:.4f}")
-            self.cut(self.name_l, c.name if c else "Not in this list")
+            name = c.name if c else "Not in this list"
+            size = next((n for n in (20, 18, 16) if QFontMetrics(font(n, bold=True)).horizontalAdvance(name) <= self.name_l.width() - 2), 15)
+            if size != self.name_size:              # a long name gets smaller before it is cut short
+                self.name_size = size
+                self.name_l.setStyleSheet(f"font-size:{size}px; font-weight:bold")
+            self.cut(self.name_l, name)
         self.cut(self.info_l, c.comment if c and c.comment else ch.BANDS[ch.band_of(e.freq)][0])
         self.b_mode.setText(e.mode)
         self.b_zoom.setText(f"Span {(self.view.span or e.fs) / 1e3:.0f}k")
@@ -1219,12 +1231,12 @@ class MainWindow(QMainWindow):
             return
         scanning = e.scan and e.scan["i"] is None
         text, fg, bg = ("Radio off", DIM, RAISED) if not e.radio_on else (
-            f"Raw signal {e.iq.bytes / 1e6:.0f} MB", "#210806", RED) if e.iq.on else ("Scanning", TEXT, RAISED) if scanning else (
+            f"Raw {e.iq.bytes / 1e6:.0f} MB", "#210806", RED) if e.iq.on else ("Scanning", TEXT, RAISED) if scanning else (
             ("Receiving", "#0d1f12", GREEN) if fr["open"] else ("Quiet", DIM, RAISED))
         if self.state_l.text() == text:
             return
         self.state_l.setText(text)
-        self.state_l.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:4px; padding:7px 10px; font-weight:bold")
+        self.state_l.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:4px; font-size:12px; font-weight:bold")
 
     # ---- keyboard ----
     def event(self, ev):
