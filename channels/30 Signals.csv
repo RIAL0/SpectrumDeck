@@ -1,6 +1,6 @@
 Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment
-1,ACARS 131.450,131.450000,,0.000000,,88.5,88.5,023,NN,AM,25.00,S,"ATC: airliner text messages"
-2,ACARS 131.550,131.550000,,0.000000,,88.5,88.5,023,NN,AM,25.00,S,"ATC: airliner text messages"
+1,ACARS 131.450,131.450000,,0.000000,,88.5,88.5,023,NN,AM,25.00,S,"ADS-B: airliner text messages"
+2,ACARS 131.550,131.550000,,0.000000,,88.5,88.5,023,NN,AM,25.00,S,"ADS-B: airliner text messages"
 3,APRS packets,145.175000,,0.000000,,88.5,88.5,023,NN,NFM,12.50,S,APRS: position and message packets
 4,APRS via space station,145.825000,,0.000000,,88.5,88.5,023,NN,NFM,12.50,S,"APRS: ISS digipeater, during passes"
 5,AIS ships 1,161.975000,,0.000000,,88.5,88.5,023,NN,NFM,25.00,S,"AIS: ship positions"

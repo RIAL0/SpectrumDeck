@@ -7,6 +7,7 @@ import numpy as np
 from scipy import signal
 
 from .dsp import Fir
+from . import routes
 from .names import airline, registration
 from .signals import Source, clock
 
@@ -120,7 +121,7 @@ def squawk(b):
 
 
 class Adsb(Tracks):
-    columns = ("Flight", "Airline", "Aircraft", "ICAO", "Registered in", "Altitude", "Speed", "Heading", "Climb", "Position", "Squawk", "Signal",
+    columns = ("Flight", "From", "To", "Airline", "Aircraft", "ICAO", "Registered in", "Altitude", "Speed", "Heading", "Climb", "Position", "Squawk", "Signal",
                "Messages", "Last seen")
     listening = "Listening for aircraft on 1090 MHz"
     FS = 2000000
@@ -252,16 +253,16 @@ class Adsb(Tracks):
     @staticmethod
     def texts(a):
         return dict(
-            alt="On ground" if a.get("ground") else f"{a['alt']:,} ft" if "alt" in a else "",
+            alt="On ground" if a.get("ground") else f"{a['alt'] * 0.3048:,.0f} m" if "alt" in a else "",
             speed=f"{a['speed']:.0f} kt" if "speed" in a else "", track=f"{a['track']:.0f}°" if "track" in a else "",
-            climb=f"{a['climb']:+,} ft/min" if a.get("climb") else "",
+            climb=f"{a['climb'] * 0.00508:+.1f} m/s" if a.get("climb") else "",
             pos=f"{a['lat']:.4f}, {a['lon']:.4f}" if "lat" in a else "")
 
     def rows(self):
         out = []
         for a in self.items():
             x = self.texts(a)
-            out.append((a.get("name", "not sent yet"), airline(a.get("name"))[0], registration(a["id"]), a["id"], self.country(a["id"]), x["alt"], x["speed"], x["track"], x["climb"], x["pos"],
+            out.append((a.get("name", "not sent yet"), *routes.ends(a.get("name")), airline(a.get("name"))[0], registration(a["id"]), a["id"], self.country(a["id"]), x["alt"], x["speed"], x["track"], x["climb"], x["pos"],
                         a.get("squawk", ""), f"{a['level']:.0f} dBFS", a["n"], clock(a["t"])))
         return out
 
@@ -271,7 +272,9 @@ class Adsb(Tracks):
             return []
         x = self.texts(a)
         who, usual = airline(a.get("name"))
-        return [("Flight", a.get("name", "not sent yet")), ("Airline", who), ("Ticket number", f"probably {usual}" if usual else ""),
+        way = [f"{city} ({code})" for city, code in routes.route(a.get("name"))]
+        there = [("From", way[0]), ("Via", ", ".join(way[1:-1])), ("To", way[-1]), ("Route", "looked up, not sent by the aircraft")] if len(way) > 1 else []
+        return [("Flight", a.get("name", "not sent yet")), ("Airline", who), *there, ("Ticket number", f"probably {usual}" if usual else ""),
                 ("Aircraft", registration(a["id"])), ("ICAO address", a["id"]), ("Registered in", self.country(a["id"])),
                 ("Type of aircraft", a.get("category", "")), ("Emergency", a.get("emergency", "")), ("Altitude", x["alt"]),
                 ("Ground speed", x["speed"] + (f" ({a['speed'] * 1.852:.0f} km/h)" if x["speed"] else "")), ("Heading", x["track"]),

@@ -729,29 +729,6 @@ class SubGhz(Piped):
         self.note = f"{len(self.log)} messages, last from {d.get('model', '?')}"
 
 
-ACARS = [("ACARS text, 131.550 MHz", 131.55e6), ("ACARS text, 131.450 MHz", 131.45e6)]
-
-
-class Acars(Piped):
-    """Short text messages between airliners and their company, over the airband (AM)."""
-    columns = ("Time", "Aircraft", "Flight", "Direction", "Label", "Message", "Signal")
-    tool, package, listening = "acarsdec", "acarsdec", "Listening for aircraft text messages"
-
-    def command(self):
-        return ["acarsdec", "--output", "json:file", "-m", "4", "--sndfile", "/dev/stdin,subtype=2"]
-
-    def feed(self, audio):
-        self.push((np.clip(audio * 0.8, -1, 1) * 28000).astype("<i2").tobytes())
-
-    def line(self, s):
-        d = json.loads(s)
-        up = str(d.get("block_id", "")).isalpha()
-        text = " ".join(str(d.get("text", "")).split())
-        self.add((now(), d.get("tail", "").strip("."), d.get("flight", ""), "To aircraft" if up else "From aircraft", d.get("label", ""),
-                  text or "(no text)", f"{d['level']:.0f} dB" if "level" in d else ""))
-        self.note = f"{len(self.log)} messages, last from {d.get('tail', '?').strip('.')}"
-
-
 class Voice(Packets):
     """Log of airband transmissions the scanner stops on. The signals page fills it in."""
     columns = ("Time", "Channel", "MHz", "Lasted", "Best signal", "Note")

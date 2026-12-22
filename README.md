@@ -1,10 +1,10 @@
 # SpectrumDeck
 
-Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
 Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
-![SpectrumDeck](screenshot.png)
+![The main screen, with made-up signals](screenshot.png)
 
 ## Tested hardware
 
@@ -52,7 +52,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 | HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
 | Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
 | Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise. The droop an RTL-SDR's own filter causes at both edges is evened out in the picture; readings are not changed |
-| Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box of facts about the channel |
+| Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box with how often, how long and how well the channel was heard, the antenna length for it, and what the SDR is doing. Mode, band and step are beside the frequency |
 | Scanner | Measures all the channels in one span at once, stops on a signal, moves on 2 s after it drops (6 s on broadcast stations). Next moves on now, Skip leaves the channel out until the scan restarts |
 | Recording | What you hear (WAV, one file per channel, silence left out), or the raw signal (SigMF, about 140 MB a minute). Stops with 2 GB of disk left |
 | Radio on/off | `P` switches the SDR and its power rail off and on. SpectrumDeck also turns the rail on at start if needed, and leaves it as it found it |
@@ -86,9 +86,9 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 - `30 Signals.csv`: LoRa, APRS, sub-GHz, ADS-B, ACARS, AIS, Wi-Fi and Bluetooth frequencies. On one of these, `B` opens the matching decoder. Scans pass over them.
 - `40 Finder.csv`: the frequencies of the Finder tab, for listening by hand. The comment says which ones are not confirmed for Australia or come from hobby sources.
 
-## Signals page
+## Tabs
 
-The Signals button is at the top right, or press `B`. Click a table row, or move through the table with Up and Down, to see everything known about it. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
+The row at the top switches between the main screen and the tabs below. `B` opens the tab that decodes the current channel, or the last one you used, and comes back. Click a table row, or move through the table with Up and Down, to see everything known about it. On maps, a plane or a satellite marks each aircraft or satellite; an aircraft that hasn't sent its heading is a dot. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
 
 | Tab | Uses | Shows |
 |---|---|---|
@@ -98,10 +98,11 @@ The Signals button is at the top right, or press `B`. Click a table row, or move
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
-| Finder | SDR, `rtl_433`, `acarsdec`, `dumpvdl2` | names and decodes aircraft messages, weather balloons, distress beacons, pager transmitters and tyre sensors, with a view of the four tyres. See below |
+| Finder | SDR, `rtl_433` | names and decodes weather balloons, distress beacons, pager transmitters, tyre sensors, and power, gas and water meters. See below |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a table of its signals. Double-click one to listen |
-| ADS-B | SDR at 1090 MHz | aircraft: flight, airline, registration (Australian aircraft), altitude, speed, heading, squawk, and a map of positions |
-| ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. The ACARS choices show aircraft text messages (needs `acarsdec`) |
+| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, airline, registration (Australian aircraft), altitude in metres, speed, heading, squawk, and a map of positions. See Flight routes below |
+| ADS-B, Show ACARS | SDR around 131.6 and 137 MHz, `acarsdec`, `dumpvdl2` | text messages between aircraft and their companies. One SDR can't hear these and 1090 MHz at once, so the button switches between them |
+| ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
 | GPS | the AIO v2's GPS receiver, on `/dev/ttyAMA0` (CM5) or `/dev/serial0` (CM4) | position, altitude, speed, accuracy, grid square, a map, every satellite it hears with its signal, height and speed over time, distance travelled, sunrise and sunset |
 | Satellites | your position, and orbits from the internet | what is overhead now, moving along its track, on a sky view and a map: height, direction, next pass, distance, whether it is sunlit, and its radio frequencies |
@@ -120,21 +121,27 @@ These signals are spread from 29 to 450 MHz and one SDR sees about 1 MHz, so the
 
 | Signal | Where it listens | What you get | Tested with |
 |---|---|---|---|
-| Tyre sensors | 433.92 and 315 MHz | pressure, temperature, battery and ID, for every tyre sensor `rtl_433` knows | signals made for the test, one Toyota type |
-| ACARS | 131.45, 131.55, 131.725, 131.85 MHz, all at once | aircraft, flight, message | real aircraft, on 131.55 MHz |
-| VDL2 | 136.9, 136.925, 136.95, 136.975 MHz, all at once | the same, from newer aircraft | nothing decoded yet |
+| Tyre sensors | 433.92 and 315 MHz | pressure, temperature, battery and ID, for every tyre sensor `rtl_433` knows. It can't tell which wheel or which car | signals made for the test, one Toyota type |
+| Home power monitors | 433.92 MHz | power or current, for the clamp-on kinds `rtl_433` knows, such as Current Cost, Efergy and Clipsal Cent-a-meter | nothing received yet |
+| Water, gas and power meters | 916.5 MHz, 1 MHz wide | meter number and reading, for the kinds `rtl_433` knows: Itron ERT, Neptune, Badger, Landis+Gyr Gridstream and others | signals made for the test, one ERT water meter |
 | Weather balloons | 400.15 to 406 MHz | Vaisala RS41: serial, height, climb, position, temperature, humidity | a published recording of a real balloon; position and temperature only with signals made for the test |
 | Distress beacons | 406.0 to 406.1 MHz | EPIRB, ELT and PLB: ID, country, position, and whether it is a self-test | signals made for the test |
 | Homing tones | 121.5 and 243 MHz | the sweeping tone of a beacon, which carries no name | signals made for the test |
-| Pagers | 148.03 to 150.03, 450.325, 450.375, 29.7 to 30 MHz | that it is a pager transmitter, and its speed. Messages are not decoded: they are other people's | real transmitters around 148 MHz, 512 bits a second |
+| Pagers | 148.03 to 150.03, 450.325, 450.375, 29.7 to 30 MHz | speed, the number of each pager called, and the kind and length of the message. What it says is not decoded: it is other people's, often medical | real transmitters around 148 MHz, 512 bits a second |
 
-There is no official public list of these frequencies for Australia. The balloon frequencies come from hobby trackers, most of the pager ones from hobby lists, and 131.725, 131.85 and 136.9 to 136.95 MHz from an Asia-Pacific list that doesn't say which countries use them.
+There is no official public list of these frequencies for Australia. The balloon frequencies come from hobby trackers, most of the pager ones from hobby lists, and the ADS-B tab's 131.725, 131.85 and 136.9 to 136.95 MHz from an Asia-Pacific list that doesn't say which countries use them.
 
-**Tyres.** A sensor sends its ID, but not which wheel it is on. The four most often heard from one maker appear first with a dashed outline, and may belong to another car. Click a wheel to choose its sensor. To find out which is which, let a little air out of one tyre, or hold the uConsole next to it. The choice is saved in `settings.json` on your computer. Many sensors only send while the car is moving, and some cars have none and work out low pressure from wheel speed. A tyre turns red when it is 20 % under the highest of the four.
+**Tyres.** Many sensors only send while the car is moving, and some cars have none and work out low pressure from wheel speed.
+
+**Meters.** These decoders are mostly for American meters, and I have not confirmed that any are used in Australia. Many Victorian power meters use a frequency-hopping network that SpectrumDeck is not made to read.
 
 **Beacons.** A real alert says ACTIVE. Beacons send about every 50 seconds, so choose Distress beacons in the menu to be sure of catching one.
 
 ![The Finder tab, with made-up signals](screenshot-finder.png)
+
+### Flight routes
+
+Aircraft don't send where they come from or go to. Get routes, in the ADS-B tab, downloads a list of over 600,000 flights (about 6 MB, from [Virtual Radar Server's standing data](https://github.com/vradarserver/standing-data), public domain). After that it works without internet, and nobody learns which aircraft you hear. Hobbyists collect the list, so some flights are missing or out of date. A flight with stops shows its first and last airport in the table, and the stops in the details. Flight names that end in letters often aren't the ticket number, and many of those are not in the list.
 
 ### Offline maps
 
@@ -195,7 +202,7 @@ The HackRF's amplifier and antenna power are always off. Its gain is set for you
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
-| B | Signals page (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
+| B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
 | F, ? | full screen, key list |
 
 ## Install, test, remove
@@ -210,7 +217,7 @@ The HackRF's amplifier and antenna power are always off. Its gain is set for you
 ./uninstall.sh
 ```
 
-Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433, acarsdec and python3-sgp4, and says so if one is missing. Everything goes in the user's home folder, no sudo.
+Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The tabs also use network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433, acarsdec and python3-sgp4, and says so if one is missing. Everything goes in the user's home folder, no sudo.
 
 Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed. `gps_port` sets another serial port for the GPS.
 

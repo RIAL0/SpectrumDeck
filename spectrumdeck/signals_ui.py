@@ -6,9 +6,9 @@ from collections import deque
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, maps, record, sats, signals
+from . import airsea, devices, finder, maps, record, routes, sats, signals
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .mapview import CITIES, MapView, OrbitChart, SkyChart, TripChart
@@ -68,7 +68,7 @@ class WifiChart(QWidget):
                 seen.add(n["bssid"])
                 col = QColor("#7f8792") if n["ssid"].startswith("(hidden") else QColor(COLOURS[sum(n["ssid"].encode()) % len(COLOURS)])
                 mid, half = x(n["freq"]), max(8, n["width"] / 2 / (b - a) * (x1 - x0))
-                top = base - n["signal"] / 100 * (base - 34)
+                top = base - n["signal"] / 100 * (base - 41)
                 path = QPainterPath(QPointF(mid - half, base))
                 path.cubicTo(QPointF(mid - half * 0.75, top), QPointF(mid - half * 0.5, top), QPointF(mid, top))
                 path.cubicTo(QPointF(mid + half * 0.5, top), QPointF(mid + half * 0.75, top), QPointF(mid + half, base))
@@ -83,33 +83,6 @@ class WifiChart(QWidget):
                     p.setPen(QColor("#eceae4"))
                     p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
                     taken.append(box)
-
-
-class BluetoothChart(QWidget):
-    """Signal strength bars, strongest first. Roughly, closer devices are stronger."""
-
-    def __init__(self):
-        super().__init__()
-        self.devs = []
-
-    def paintEvent(self, _):
-        from .ui import CMAP, DIM, PANEL, RAISED, TEXT, font
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(PANEL))
-        w, h = self.width(), self.height()
-        p.setFont(font(13))
-        cols, per = 2, max(1, (h - 12) // 24)
-        for i, d in enumerate(self.devs[:cols * per]):
-            x, y = 12 + (i // per) * (w / cols), 8 + (i % per) * 24
-            bw = w / cols - 290
-            p.setPen(QColor(TEXT if d["name"] else DIM))
-            p.drawText(QRectF(x, y, 190, 20), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(
-                d["name"] or d["what"] or d["maker"] or d["addr"], Qt.TextElideMode.ElideRight, 186))
-            v = max(0.02, min(1, (d["rssi"] + 100) / 65))
-            p.fillRect(QRectF(x + 196, y + 6, bw, 9), QColor(RAISED))
-            p.fillRect(QRectF(x + 196, y + 6, bw * v, 9), QColor.fromRgba(int(CMAP[int(60 + 170 * v)])))
-            p.setPen(QColor(DIM))
-            p.drawText(QRectF(x + 200 + bw, y, 66, 20), Qt.AlignmentFlag.AlignVCenter, f"{d['rssi']} dBm")
 
 
 class SweepChart(QWidget):
@@ -176,108 +149,6 @@ class SweepChart(QWidget):
         p.drawImage(0, cut, QImage(img.tobytes(), w, len(img), w * 4, QImage.Format.Format_RGB32))
 
 
-class TyreChart(QWidget):
-    """The car from above with a box for each wheel. Click a wheel to say which sensor is on it."""
-
-    def __init__(self, page):
-        super().__init__()
-        self.page = page
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    def boxes(self):
-        w, h = self.width(), self.height()
-        bw, bh = min(210, w * 0.36), min(118, (h - 40) / 2 - 6)
-        return {k: QRectF(8 if k[1] == "L" else w - bw - 8, 26 if k[0] == "F" else h - bh - 8, bw, bh) for k in finder.WHEELS}
-
-    def matched(self):
-        return self.page.win.settings.get("wheels") or {}
-
-    def assign(self, wheel, key):
-        m = {k: v for k, v in self.matched().items() if k != wheel and (key is None or tuple(v) != tuple(key))}
-        if key:
-            m[wheel] = list(key)
-        self.page.win.settings["wheels"] = m
-        self.update()
-
-    def mousePressEvent(self, e):
-        wheel = next((k for k, r in self.boxes().items() if r.contains(e.position())), None)
-        if not wheel:
-            return
-        menu, now_on = QMenu(self), self.page.finder.wheels(self.matched()).get(wheel)
-        menu.addSection(finder.WHEELS[wheel])
-        with self.page.finder.lock:
-            heard = sorted(self.page.finder.tyres.items(), key=lambda v: -v[1]["count"])[:20]
-        for key, v in heard:
-            text = f"{v['model']} {v['id']}" + (f", {finder.pressure(v['kpa'])}" if "kpa" in v else "") + f", heard {v['count']} times"
-            menu.addAction(text, lambda key=key: self.assign(wheel, key))
-        if not heard:
-            menu.addAction("No tyre sensors heard yet").setEnabled(False)
-        if now_on and now_on[2]:
-            menu.addSeparator()
-            menu.addAction("Clear this wheel", lambda: self.assign(wheel, None))
-        menu.exec(e.globalPosition().toPoint())
-
-    def paintEvent(self, _):
-        from .ui import DIM, PANEL, RAISED, TEXT, font
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = self.width(), self.height()
-        p.fillRect(self.rect(), QColor(PANEL))
-        on, boxes = self.page.finder.wheels(self.matched()), self.boxes()
-        guess = any(not v[2] for v in on.values())
-        p.setFont(font(12))
-        p.setPen(QColor(DIM))
-        p.drawText(QRectF(8, 4, w - 16, 18), Qt.AlignmentFlag.AlignVCenter,
-                   "Dashed: not matched to a wheel yet, and may be another car's. Click a wheel to choose its sensor." if guess
-                   else "Tyres. Click a wheel to choose its sensor." if on else "Tyres. Sensors appear here when heard; many only send while the car moves.")
-        mid, top = w / 2, 32
-        body = QRectF(mid - min(46, w * 0.09), top, 2 * min(46, w * 0.09), h - top - 14)
-        p.setPen(QPen(QColor(DIM), 1.5))
-        p.setBrush(QColor(RAISED))
-        p.drawRoundedRect(body, 22, 22)
-        p.setBrush(QColor(PANEL))
-        p.drawRoundedRect(body.adjusted(9, body.height() * 0.24, -9, -body.height() * 0.62), 6, 6)     # windscreen
-        p.drawRoundedRect(body.adjusted(9, body.height() * 0.80, -9, -body.height() * 0.09), 5, 5)
-        known = [v["kpa"] for _, v, sure in on.values() if v and sure and "kpa" in v]
-        for k, r in boxes.items():
-            left, front = k[1] == "L", k[0] == "F"
-            tw, th = 13, min(40, body.height() * 0.2)
-            tyre = QRectF(body.left() - tw + 3 if left else body.right() - 3, body.top() + body.height() * (0.13 if front else 0.68), tw, th)
-            key, v, sure = on.get(k, (None, None, True))
-            low = v and "kpa" in v and sure and len(known) > 1 and v["kpa"] < 0.8 * max(known)
-            old = v and time.time() - v["at"] > 600
-            colour = QColor("#ff6a4d" if low else "#6b7280" if not v or old else "#7ed360" if sure else "#ffca3a")
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(colour)
-            p.drawRoundedRect(tyre, 4, 4)
-            p.setPen(QPen(colour, 1))
-            p.drawLine(QPointF(tyre.left() if left else tyre.right(), tyre.center().y()), QPointF(r.right() if left else r.left(), min(max(tyre.center().y(), r.top() + 8), r.bottom() - 8)))
-            p.setPen(QPen(colour, 1.5, Qt.PenStyle.SolidLine if sure else Qt.PenStyle.DashLine))
-            p.setBrush(QColor(RAISED))
-            p.drawRoundedRect(r, 6, 6)
-            x, y, bw = r.left() + 9, r.top() + 5, r.width() - 18
-
-            def line(text, size, col, bold=False, step=0):
-                nonlocal y
-                p.setFont(font(size, bold=bold))
-                p.setPen(QColor(col))
-                p.drawText(QRectF(x, y, bw, step or size + 5), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(bw)))
-                y += step or size + 5
-            line(finder.WHEELS[k] if sure else "Not matched yet", 12, DIM)
-            if not key:
-                line("No sensor", 15, DIM)
-                continue
-            if not v:
-                line("Not heard yet", 15, DIM)
-            else:
-                line(finder.pressure(v["kpa"]) if "kpa" in v else "No pressure sent", 17, "#ff6a4d" if low else TEXT, True)
-                more = (["lower than the others"] if low else [f"{v['temp']:.0f} °C"] if "temp" in v else []) + ([f"battery {v['battery'].lower()}"] if "battery" in v and not (low and v["battery"] == "OK") else [])
-                line(", ".join(more) or "No temperature sent", 13, TEXT)
-                ago = int(time.time() - v["at"])
-                line(f"{ago} s ago" if ago < 90 else f"{ago // 60} min ago", 12, DIM)
-            line(f"{key[1]} {key[2]}", 12, DIM)
-
-
 MAPPED = (6, 8, 9, 10)             # tabs with a map
 DETAILED = (6, 7, 8, 10, 11)         # tabs that always show the details of one row
 TELLING = (0, 3, 6, 8, 9, 10, 11)     # tabs whose saved tables give away roughly where you are
@@ -285,7 +156,6 @@ TELLING = (0, 3, 6, 8, 9, 10, 11)     # tabs whose saved tables give away roughl
 
 class SignalsPage(QWidget):
     TABS = ["Wi-Fi", "Bluetooth", "LoRa mesh", "APRS", "Sub-GHz", "Band sweep", "ADS-B", "ATC", "AIS", "GPS", "Satellites", "Finder"]
-    ORDER = (0, 1, 2, 3, 4, 11, 5, 6, 7, 8, 9, 10)          # how the buttons stand; the numbers above never change
 
     def __init__(self, win):
         super().__init__()
@@ -294,7 +164,8 @@ class SignalsPage(QWidget):
         self.back = None
         self.wifi, self.bt = signals.Wifi(), signals.Bluetooth()
         self.lora, self.aprs, self.sub = signals.Lora(), signals.Aprs(), signals.SubGhz()
-        self.monitor, self.voice, self.acars = signals.Monitor(), signals.Voice(), signals.Acars()
+        self.monitor, self.voice = signals.Monitor(), signals.Voice()
+        self.texts, self.texting, self.routes = finder.Finder(), False, routes.Updater()      # texting: the ADS-B tab shows ACARS
         self.adsb, self.ais = airsea.Adsb(), airsea.Ais()
         self.gps, self.sats, self.finder = Gps(), sats.Satellites(self.place), finder.Finder()
         self.voice.steady, self.wifi.heard = win.engine.steady, self.monitor.heard
@@ -304,27 +175,13 @@ class SignalsPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 8, 8, 8)
         v.setSpacing(6)
-        top = QHBoxLayout()
-        top.setSpacing(5)
-        self.tabs = []
-        top.addWidget(win.button("Back (B)", self.close_page))
-        top.addSpacing(8)
-        for i, n in enumerate(self.TABS):
-            b = win.button(n, lambda i=i: self.select(i))
-            b.setCheckable(True)
-            self.tabs.append(b)
-        for i in self.ORDER:
-            top.addWidget(self.tabs[i])
-        top.addStretch()
         self.opts = QComboBox()
         self.opts.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.opts.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.opts.setMinimumWidth(170)
         self.opts.setMaximumWidth(300)
         self.opts.activated.connect(self.option)
-        top.addWidget(self.opts)
-        v.addLayout(top)
-        self.wchart, self.bchart, self.schart = WifiChart(), BluetoothChart(), SweepChart(self.tune)
+        self.wchart, self.schart = WifiChart(), SweepChart(self.tune)
         self.plot, self.fall = SpectrumPlot(win.view, win), Waterfall(win.view)
         self.plot.setMinimumHeight(90)
         for x in (self.plot, self.fall):
@@ -341,18 +198,17 @@ class SignalsPage(QWidget):
         rv.addWidget(self.plot, 5)
         rv.addWidget(self.fall, 5)
         self.charts = QStackedWidget()
-        for c in (self.wchart, self.bchart, radio, self.schart, self.sky, self.dome):
+        for c in (self.wchart, radio, self.schart, self.sky, self.dome):
             self.charts.addWidget(c)
         high = QHBoxLayout()
         high.addWidget(self.charts, 1)
         high.addWidget(self.map, 1)
-        self.car = TyreChart(self)
-        high.addWidget(self.car, 1)
         v.addLayout(high, 5)
+        self.column = v
         self.map.wide = lambda on: self.charts.setVisible(not (on and self.tab in MAPPED))
         self.holder = QStackedWidget()
         self.tables = {}
-        for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.acars, self.gps, self.sats, self.finder):
+        for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder):
             t = table(src.columns if src else ("Frequency, MHz", "Above noise", "Level", "In your lists"), None)
             t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             t.cellDoubleClicked.connect(self.row_picked)
@@ -374,6 +230,7 @@ class SignalsPage(QWidget):
         self.note = QLabel()
         self.note.setStyleSheet(f"color:{DIM}")
         self.note.setWordWrap(True)
+        foot.addWidget(self.opts)
         foot.addWidget(self.note, 1)
         self.b_run = win.button("Stop", self.toggle)
         self.b_save = win.button("Save table", self.save)
@@ -381,6 +238,9 @@ class SignalsPage(QWidget):
         self.b_raw.setCheckable(True)
         self.b_place, self.b_orbits = win.button("Set place", self.set_place), win.button("Update orbits", self.update_orbits)
         self.b_track, self.b_reset = win.button("Save track", self.save_track), win.button("Reset trip", self.reset_trip)
+        self.b_routes = win.button("Get routes", self.get_routes)
+        self.b_routes.setToolTip("Download the list that says where flights come from and go to, about 6 MB. It then works without internet")
+        self.b_texts = win.button("ACARS", self.toggle_texts)
         self.b_hide = win.button("Hide place", self.hide_place)
         self.b_hide.setCheckable(True)
         self.b_hide.setToolTip("Keep your position off the screen, for photos and sharing")
@@ -395,7 +255,7 @@ class SignalsPage(QWidget):
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        for b in (self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mute, self.b_mon, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
+        for b in (self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mute, self.b_mon, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
             foot.addWidget(b)
         v.addLayout(foot)
 
@@ -403,6 +263,8 @@ class SignalsPage(QWidget):
     def tab_for(self, c):
         """The tab that decodes a channel of the Signals list, or None."""
         first = c.comment.split(":")[0] if c else ""
+        if first in ("ATC", "Finder") and c.name.startswith(("ACARS", "VDL")):
+            return 6                            # lists made before these moved to the ADS-B tab
         return next((i for i, n in enumerate(self.TABS) if first == n), None)
 
     def open(self, tab=None):
@@ -426,19 +288,30 @@ class SignalsPage(QWidget):
             self.win.engine.tune(f, m)
         self.win.match()
         self.win.reveal()
+        self.win.mark_tab()
 
     def select(self, i, freq=None):
         self.halt()
         self.tab, self.picked, self.shown = i, None, -1
-        for k, b in enumerate(self.tabs):
-            b.setChecked(k == i)
-        self.charts.setCurrentIndex([0, 1, 2, 2, 2, 3, 2, 2, 2, 4, 5, 2][i])
-        self.map.setVisible(i in MAPPED)
+        self.win.mark_tab()
+        if i == 6 and freq and self.tab_for(self.win.chan()) == 6:
+            self.texting = 130e6 < freq < 138e6
+        texts = i == 6 and self.texting
+        self.charts.setCurrentIndex([0, 0, 1, 1, 1, 2, 1, 1, 1, 3, 4, 1][i])
+        self.map.setVisible(i in MAPPED and not texts)
         self.map.widen()
+        self.map.mark = {6: "plane", 10: "satellite"}.get(i, "")
+        self.charts.setVisible(i != 1)          # Bluetooth is all in its table
+        self.column.setStretch(0, 3 if i == 0 else 0 if i == 1 else 5)
+        self.column.setStretch(1, 7 if i == 0 else 5)
+        self.b_texts.setVisible(i == 6)
+        self.b_texts.setText("Show ADS-B" if texts else "Show ACARS")
+        self.b_routes.setVisible(i == 6 and not texts)
+        self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
         self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i == 10 else 400
         self.b_place.setVisible(i in (9, 10))
         self.b_orbits.setVisible(i == 10)
-        self.b_hide.setVisible(i in MAPPED)
+        self.b_hide.setVisible(i in MAPPED and not texts)
         for b in (self.trip, self.b_track, self.b_reset):
             b.setVisible(i == 9)
         self.map.pick, self.map.behind = None, sats.BEHIND
@@ -449,29 +322,43 @@ class SignalsPage(QWidget):
         self.wchart.mon = None
         self.opts.clear()
         items = {0: self.adapters(signals.wifi_adapters()) if i == 0 else [], 1: self.adapters(signals.bluetooth_adapters()) if i == 1 else [], 2: list(signals.PRESETS), 4: [n for n, _ in ISM], 5: [n for n, _, _ in signals.SWEEPS],
-                 7: self.airbands(), 10: [n for n, _ in sats.GROUPS], 11: [n for n, _ in finder.CHOICES]}.get(i, [])
+                 6: [n for n, _ in finder.AIR] if texts else [], 7: self.airbands(), 10: [n for n, _ in sats.GROUPS], 11: [n for n, _ in finder.CHOICES]}.get(i, [])
         self.opts.addItems(items)
         self.opts.setVisible(len(items) > 1)
-        near = {2: [p[0] for p in signals.PRESETS.values()], 4: [f for _, f in ISM],
-                7: [0] * len(self.bands) + [f for _, f in signals.ACARS]}.get(i, [])
+        near = {2: [p[0] for p in signals.PRESETS.values()], 4: [f for _, f in ISM]}.get(i, [])
         old = items.index(self.win.settings["lora"]) if i == 2 and self.win.settings.get("lora") in items else 0
         if i == 11:
             here = freq and self.tab_for(self.win.chan()) == 11
-            want = finder.choice_for(freq) if here else self.win.settings.get("finder", 0)
-            old = want if want in range(len(items)) else 0
+            want = self.win.settings.get("finder")
+            old = finder.choice_for(freq) if here else items.index(want) if want in items else 0
+        if texts and freq and freq > 135e6:
+            old = 1
         self.opts.setCurrentIndex(next((k for k, f in enumerate(near) if freq and abs(f - freq) < 1e5), old))
         self.b_raw.setVisible(i in (2, 3, 4, 6, 8))
         self.b_mon.setVisible(i == 0)
         self.begin()
 
     def airbands(self):
-        """ATC choices: every airband voice channel, each list that has some, then the text channels."""
+        """ATC choices: every airband voice channel, then each list that has some."""
         def voice(cs):
             return list({c.freq: c for c in cs if c.mode == "AM" and 118e6 <= c.freq < 137e6 and not c.skip and c.receivable}.values())
         every = voice(c for v in self.win.lists.values() for c in v)
         self.bands = [("All airband voice", every)] if every else []
         self.bands += [(n, voice(v)) for n, v in self.win.menu.items() if voice(v) and len(voice(v)) < len(every)]
-        return [n for n, _ in self.bands] + [n for n, _ in signals.ACARS]
+        return [n for n, _ in self.bands]
+
+    @property
+    def finds(self):
+        """The Finder or the ADS-B tab's message reader, while one of them is in use."""
+        return self.src if self.src in (self.finder, self.texts) else None
+
+    def toggle_texts(self):
+        """One SDR can't hear 131 and 1090 MHz at once, so the ADS-B tab shows one or the other."""
+        self.texting = not self.texting
+        self.select(6)
+
+    def get_routes(self):
+        self.routes.go()
 
     def toggle_monitor(self):
         """Monitor mode takes a USB adapter off normal Wi-Fi while it is on. The built-in adapter keeps its connection."""
@@ -511,14 +398,13 @@ class SignalsPage(QWidget):
         self.close_facts()
         if i == 0 and self.b_mon.isChecked():
             self.src = self.monitor
-        elif i == 7 and self.opts.currentIndex() >= len(self.bands):
-            self.src = self.acars
+        elif i == 6 and self.texting:
+            self.src = self.texts
         self.holder.setCurrentWidget(self.tables[self.src])
         speaking = self.src is self.voice
         for b in (self.b_next, self.b_skip, self.b_rec):
             b.setVisible(speaking)
         self.b_hold.setVisible(False)
-        self.car.setVisible(False)
         self.wchart.mon = (self.monitor.counts(), "Starting") if self.src is self.monitor else None
         self.wchart.update()
         self.b_mon.setText("Monitor mode: on" if self.src is self.monitor else "Monitor mode")
@@ -543,7 +429,7 @@ class SignalsPage(QWidget):
         elif i == 5:
             _, a, b = signals.SWEEPS[self.opts.currentIndex()]
             self.sweep(a, b)
-        elif i == 6 and self.reachable(1090e6):
+        elif self.src is self.adsb and self.reachable(1090e6):
             self.kept = e.fs, e.gain_mode, e.gain
             e.data_only = True
             e.tune(1090e6, "AM", lo=1090e6)
@@ -552,36 +438,36 @@ class SignalsPage(QWidget):
                 e.set_rate(airsea.Adsb.FS)
             self.plot.reset()
             e.iq_tap = self.adsb.feed
+        elif speaking and not self.bands:
+            self.message = "None of your lists has an airband voice channel."
         elif speaking:
             chans = self.bands[self.opts.currentIndex()][1]
             e.muted = False
             e.start_scan(ch.plan_windows(chans, e.fs), chans)
             self.plot.reset()
-        elif self.src is self.acars:
-            self.point(signals.ACARS[self.opts.currentIndex() - len(self.bands)][1], "AM")
-            e.audio_tap = self.acars.feed
         elif i == 8 and self.reachable(airsea.Ais.CENTRE):
             e.data_only = True
             e.tune(airsea.Ais.CENTRE, "FM", 60e3, lo=airsea.Ais.CENTRE)
             self.plot.reset()
             e.iq_tap = self.ais.feed
-        elif i == 11:
-            k = self.opts.currentIndex()
-            self.finder.use(finder.CHOICES[k][1])
-            self.win.settings["finder"] = k
+        elif self.finds:
+            s, k = self.src, max(0, self.opts.currentIndex())
+            s.use((finder.CHOICES if i == 11 else finder.AIR)[k][1])
+            if i == 11:
+                self.win.settings["finder"] = finder.CHOICES[k][0]
             for b in (self.b_next, self.b_hold):
-                b.setVisible(len(self.finder.windows) > 1)
-            self.b_hold.setChecked(self.finder.hold)
+                b.setVisible(len(s.windows) > 1)
+            self.b_hold.setChecked(s.hold)
             self.kept = e.fs, e.gain_mode, e.gain
             e.data_only = True
             if e.fs != finder.FS:
                 e.set_rate(finder.FS)
-            if not ch.RANGE[0] <= self.finder.window.lo <= ch.RANGE[1]:
-                self.finder.advance(lambda w: ch.RANGE[0] <= w.lo <= ch.RANGE[1])
-            if self.reachable(self.finder.window.lo):
+            if not ch.RANGE[0] <= s.window.lo <= ch.RANGE[1]:
+                s.advance(lambda w: ch.RANGE[0] <= w.lo <= ch.RANGE[1])
+            if self.reachable(s.window.lo):
                 self.aim()
-                e.iq_tap = self.finder.feed
-        if i in MAPPED:
+                e.iq_tap = s.feed
+        if i in MAPPED and self.src is not self.texts:
             self.gps.wake = i == 9              # the other maps use the GPS only if it is already on
             self.map.me = self.shown_place()
             self.sats.group = max(0, self.opts.currentIndex()) if i == 10 else 0
@@ -593,24 +479,26 @@ class SignalsPage(QWidget):
 
     def aim(self):
         """Put the SDR on the Finder's window."""
-        lo = self.finder.window.lo
+        lo = self.finds.window.lo
         self.win.engine.tune(lo, "FM", lo=lo)
         self.plot.reset()
 
     def next_one(self):
-        if self.tab != 11:
+        s = self.finds
+        if self.tab == 7:
             self.win.scan_next()
-        elif self.src is self.finder and len(self.finder.windows) > 1:
-            self.finder.advance(lambda w: ch.RANGE[0] <= w.lo <= ch.RANGE[1])
+        elif s and len(s.windows) > 1:
+            s.advance(lambda w: ch.RANGE[0] <= w.lo <= ch.RANGE[1])
             self.aim()
 
     def stay_here(self):
-        self.finder.hold = self.b_hold.isChecked()
+        if self.finds:
+            self.finds.hold = self.b_hold.isChecked()
 
     def pan(self, delta):
         """Move the SDR along the band. The LoRa radio keeps its own channel; sub-GHz decoding moves with the view."""
-        if self.tab == 11:
-            self.message, self.message_until = "The Finder chooses where to listen. Pick a signal type in the menu, or press N for the next one.", time.time() + 5
+        if self.finds:
+            self.message, self.message_until = "This tab chooses where to listen. Pick a signal type in the menu, or press N for the next one.", time.time() + 5
             return
         if self.tab not in (2, 4) or not self.win.engine.radio_on:
             fixed = {3: "APRS stays on 145.175 MHz", 6: "ADS-B stays on 1090 MHz", 8: "AIS stays on 162 MHz"}.get(self.tab)
@@ -709,8 +597,8 @@ class SignalsPage(QWidget):
     def row_picked(self, r, _):
         if self.tab == 5 and r < len(self.hits):
             self.tune(self.hits[r][0])
-        elif self.tab == 11 and r < len(self.listed):
-            f = self.finder.seen.get(self.listed[r], {}).get("f")
+        elif self.finds and r < len(self.listed):
+            f = self.finds.seen.get(self.listed[r], {}).get("f")
             if f:
                 self.tune(f)
         elif self.tab == 10 and r < len(self.listed):
@@ -857,7 +745,7 @@ class SignalsPage(QWidget):
             there = {"lat": lat, "lon": lon}
         if me and "lat" in there:
             km, way = maps.distance(me, (there["lat"], there["lon"]))
-            pairs.insert(2, ("From you", f"{km:.1f} km {maps.compass(way)} ({way:.0f}°)"))
+            pairs.insert(next((k for k, (n, _) in enumerate(pairs) if n == "Altitude"), 2), ("From you", f"{km:.1f} km {maps.compass(way)} ({way:.0f}°)"))
         if pairs:
             bar = self.facts.verticalScrollBar()
             at = bar.value()
@@ -903,7 +791,7 @@ class SignalsPage(QWidget):
             return
         t = self.current_table()
         head = [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())]
-        name = "Wi-Fi monitor" if self.table_source() is self.monitor else "ACARS" if self.table_source() is self.acars else self.TABS[self.tab]
+        name = "Wi-Fi monitor" if self.table_source() is self.monitor else "Aircraft messages" if self.table_source() is self.texts else self.TABS[self.tab]
         path = record.save_table(name, head, rows)
         self.message, self.message_until = f"Saved {len(rows)} rows to {path}", time.time() + 6
         if self.tab in TELLING:
@@ -942,9 +830,7 @@ class SignalsPage(QWidget):
                 self.wchart.mon = s.counts(), s.where()
             elif s is self.bt:
                 shade(t, 3, [(v["rssi"] + 100) / 65 for v in s.devices()])
-            if s is self.finder:
-                self.car.update()
-            if self.tab in (6, 8):
+            if s in (self.adsb, self.ais):
                 self.map.points = s.points()
                 self.map.update()
             elif self.tab == 9:
@@ -957,14 +843,15 @@ class SignalsPage(QWidget):
             if self.tab == 0:
                 self.wchart.nets = s.networks()
                 self.wchart.update()
-            elif self.tab == 1:
-                self.bchart.devs = s.devices()
-                self.bchart.update()
-        if s is self.finder and s.running:
+        if self.routes.running or self.routes.fresh:
+            self.message, self.message_until = self.routes.note, time.time() + 6
+            if self.routes.fresh:
+                self.routes.fresh, self.shown = False, -1       # fill the From and To columns
+                self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
+        if s and s is self.finds and s.running:
             if e.radio_on and s.due():
                 self.next_one()
             s.note = s.status()
-            self.car.setVisible(s.window.kind == "tyres" or bool(s.tyres))
         if self.tab in MAPPED:
             me = self.shown_place()
             if me != self.map.me:
@@ -979,7 +866,7 @@ class SignalsPage(QWidget):
                     if self.sweeping else "Stopped")
         if self.tab in (2, 3, 4, 5, 6, 7, 8, 11) and not self.hsweep and not self.message:
             if not e.radio_on:
-                text = "The radio is off. Go back and press P to turn it on. " + (text if self.tab == 2 else "")
+                text = "The radio is off. Open Main and press P to turn it on. " + (text if self.tab == 2 else "")
             elif e.status:
                 text = e.status
         if self.tab == 4 and s and s.running and e.radio_on and not e.status and not self.message:

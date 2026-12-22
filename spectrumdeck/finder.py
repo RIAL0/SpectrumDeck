@@ -1,4 +1,5 @@
-"""The Finder tab: names and decodes aircraft messages, weather balloons, distress beacons, pagers and tyre sensors.
+"""The Finder tab: names and decodes weather balloons, distress beacons, pagers, tyre sensors and meters. Also the aircraft
+messages (ACARS and VDL2) of the ADS-B tab.
 
 One SDR sees about 1 MHz at a time, so it takes turns between windows, or stays on one kind of signal.
 Formats: Vaisala RS41 from github.com/bazjo/RS41_Decoding, 406 MHz beacons from Cospas-Sarsat C/S T.001 issue 4,
@@ -31,7 +32,8 @@ class Window:
 
 ACARS_AT = (131.45e6, 131.55e6, 131.725e6, 131.85e6)
 VDL_AT = (136.9e6, 136.925e6, 136.95e6, 136.975e6)
-TYRES = [Window("tyres", 433.92e6, 15, "tyre sensors on 433.92 MHz"), Window("tyres", 315e6, 15, "tyre sensors on 315 MHz")]
+TYRES = [Window("tyres", 433.92e6, 15, "tyre sensors and home power monitors on 433.92 MHz"), Window("tyres", 315e6, 15, "tyre sensors on 315 MHz")]
+METERS = [Window("meters", 916.5e6, 12, "water, gas and power meters around 916.5 MHz")]
 TEXTS = [Window("acars", 131.66e6, 15, "aircraft messages (ACARS) on 131.45, 131.55, 131.725 and 131.85 MHz", ACARS_AT)]
 VDL = [Window("vdl", 137.1e6, 12, "aircraft messages (VDL2) on 136.9 to 136.975 MHz", VDL_AT)]
 BALLOONS = [Window("balloon", f, 4, f"weather balloons, {max(400.15e6, f - REACH) / 1e6:.2f} to {min(406e6, f + REACH) / 1e6:.2f} MHz")
@@ -40,19 +42,17 @@ BEACON = [Window("beacon", 406.25e6, 53, "distress beacons on 406.0 to 406.1 MHz
 HOMING = [Window("homing", 121.7e6, 4, "homing tones on 121.5 MHz", (121.5e6,)), Window("homing", 243.2e6, 4, "homing tones on 243 MHz", (243e6,))]
 PAGERS = [Window("pager", 148.53e6, 8, "pagers on 148.03 to 149.03 MHz"), Window("pager", 149.53e6, 6, "pagers on 149.03 to 150.03 MHz"),
           Window("pager", 450.53e6, 5, "pagers on 450.325 and 450.375 MHz"), Window("pager", 29.63e6, 5, "on-site pagers around 29.7 to 30 MHz")]
-CHOICES = [("Everything, in turn", TYRES + TEXTS + VDL + BALLOONS + HOMING + PAGERS + BEACON),
-           ("Tyre sensors, 433.92 MHz", TYRES[:1]), ("Tyre sensors, 315 MHz", TYRES[1:]), ("Tyre sensors, both in turn", TYRES),
-           ("Aircraft messages, ACARS", TEXTS), ("Aircraft messages, VDL2", VDL), ("Weather balloons", BALLOONS),
+CHOICES = [("Everything, in turn", TYRES + METERS + BALLOONS + HOMING + PAGERS + BEACON),
+           ("Tyre sensors and home power monitors, 433.92 MHz", TYRES[:1]), ("Tyre sensors, 315 MHz", TYRES[1:]), ("Tyre sensors, both in turn", TYRES),
+           ("Water, gas and power meters, 916.5 MHz", METERS), ("Weather balloons", BALLOONS),
            ("Distress beacons, 406 MHz", BEACON), ("Homing tones, 121.5 and 243 MHz", HOMING), ("Pagers", PAGERS)]
+AIR = [("ACARS, around 131.6 MHz", TEXTS), ("VDL2, around 137 MHz", VDL), ("ACARS and VDL2 in turn", TEXTS + VDL)]      # for the ADS-B tab
 
 
 def choice_for(f):
     """The entry of CHOICES that covers a frequency."""
-    if 121.4e6 < f < 121.6e6 or 242.9e6 < f < 243.1e6:
-        return 8
-    if 406e6 <= f <= 406.1e6:
-        return 7
-    return next((k for k, (_, ws) in enumerate(CHOICES) if k and any(abs(w.lo - f) <= REACH for w in ws)), 0)
+    kind = "beacon" if 406e6 <= f <= 406.1e6 else None              # a balloon window reaches these too
+    return next((k for k, (_, ws) in enumerate(CHOICES) if k and any(abs(w.lo - f) <= REACH and kind in (None, w.kind) for w in ws)), 0)
 
 
 # ---------------------------------------------------------------- shared pieces
@@ -335,31 +335,65 @@ class BalloonRadio:
 
 # ---------------------------------------------------------------- pagers, POCSAG
 class PagerRadio:
-    """Counts POCSAG sync words, which gives the speed. The messages themselves are not decoded."""
+    """Finds POCSAG data blocks and reads who each message is for and how long it is. What the messages say is not decoded."""
     RATE = 12000
     SYNC = np.array([int(b) for b in f"{0x7CD215D8:032b}"]) * 2.0 - 1
     WORDS = dict(zip((512, 1200, 2400), map(lambda s, w: w[(np.arange(int(32 * 12000 / s)) * s / 12000).astype(int)], (512, 1200, 2400), [SYNC] * 3)))
+    IDLE, GEN = 0x7A89C197, 0b11101101001
 
     def __init__(self):
         self.buf = np.zeros(0)
+        self.last = None                                # [pager number, kind, words] of a message that may go on in the next block
 
     def feed(self, hz):
-        """48 kHz samples in, [speed] for each sync word heard."""
+        """48 kHz samples in, (speed, [(pager number, kind, words, carried over)]) for each data block heard."""
         self.buf = np.concatenate([self.buf, hz[:len(hz) // 4 * 4].reshape(-1, 4).mean(1)])
-        need, out = len(self.WORDS[512]), []
+        need, out = int(544 * 12000 / 512) + 24, []     # one whole block at the slowest speed
         if len(self.buf) < need + 2048:
             return out
         n = len(self.buf) - need                        # starts looked at now; the rest wait for more samples
         for s, w in self.WORDS.items():
-            m = np.abs(match(self.buf[:n + len(w) - 1], w))
+            m = match(self.buf[:n + len(w) - 1], w)
             i = 0
             while True:
-                hit = np.flatnonzero(m[i:] > 0.82)
+                hit = np.flatnonzero(np.abs(m[i:]) > 0.82)
                 if not len(hit):
                     break
-                out.append(s)
-                i += hit[0] + len(w)
+                a = i + hit[0]
+                a += int(np.argmax(np.abs(m[a:a + 12000 // s])))        # the best fit within one bit
+                out.append((s, self.block(a, s, w, m[a])))
+                i = a + len(w)
         self.buf = self.buf[n:]
+        return out
+
+    def block(self, a, s, w, way):
+        """The 16 words after a sync word."""
+        step = 12000 / s
+        part = self.buf[a:a + len(w)]
+        zero = (part[w > 0].mean() + part[w < 0].mean()) / 2            # the sender is never exactly in the middle
+        half = max(1, int(step * 0.3))
+        mids = (a + (np.arange(32, 544) + 0.5) * step).astype(int)
+        v = np.mean([self.buf[mids + k] for k in range(-half, half + 1)], axis=0)
+        bits = (v > zero) == (way > 0)
+        out, now_on = [], self.last
+        self.last = None
+        carried = now_on is not None
+        for k in range(16):
+            word = int("".join("1" if b else "0" for b in bits[32 * k:32 * k + 32]), 2)
+            fixed, _ = bch_fix(word >> 1, 21, self.GEN, 1)
+            if fixed is None:
+                continue                                # damaged
+            if fixed == self.IDLE >> 1 or not fixed >> 30:
+                if now_on:
+                    out.append((*now_on, carried))
+                now_on, carried = None, False
+                if fixed != self.IDLE >> 1:
+                    now_on = [(fixed >> 12 & 0x3FFFF) << 3 | k // 2, fixed >> 10 & 3, 0]
+            elif now_on:
+                now_on[2] += 1
+        if now_on:
+            out.append((*now_on, carried))
+            self.last = now_on
         return out
 
 
@@ -652,15 +686,21 @@ class Helper(Piped):
         self.got(json.loads(s))
 
 
-class TyreTool(Helper):
-    """rtl_433 hears much weaker tyre sensors in 300 kHz than in the full 1.2 MHz, and they all sit close to the middle."""
+TPMS = r"TPMS|\btyres?\b|\btires?\b"
+HOME = r"Efergy e2|CurrentCost|emonTx|BlueLine|Cent-a-meter|Revolt NC|Mode F,"                      # power monitors sold for homes, on 433.92 MHz
+UTILITY = r"\bERT\b|Standard Consumption|Badger ORION|Neptune|Mueller|Master Meter|Gridstream|Flowis"  # on the meters themselves, 902 to 928 MHz
+
+
+class SensorTool(Helper):
+    """rtl_433, given only the kinds of sensor named by `want`. It hears much weaker tyre sensors in 300 kHz than in the full
+    1.2 MHz, and they all sit close to the middle. Meters spread out, so they get the full width."""
     tool, package, listening = "rtl_433", "rtl-433", ""
     known = None
 
-    def __init__(self, got, freq):
+    def __init__(self, got, freq, want=TPMS + "|" + HOME, narrow=4):
         super().__init__(got)
-        self.freq = freq
-        self.fir = Fir(signal.firwin(65, 140e3, fs=FS), 4)
+        self.freq, self.want, self.narrow = freq, want, narrow
+        self.fir = Fir(signal.firwin(65, 140e3, fs=FS), 4) if narrow > 1 else lambda iq: iq / 2
 
     def feed(self, iq):
         y = self.fir(iq) * 255
@@ -669,17 +709,17 @@ class TyreTool(Helper):
         self.push(b.tobytes())
 
     @classmethod
-    def protocols(cls):
-        """Every tyre sensor rtl_433 knows, including the ones it leaves off."""
+    def protocols(cls, want):
+        """The numbers of the decoders whose names match, including the ones rtl_433 leaves off."""
         if cls.known is None:
             p = subprocess.run(["rtl_433", "-R", "help"], capture_output=True, text=True, timeout=10)
-            cls.known = [m[1] for m in re.finditer(r"\[(\d+)\]\*?\s+(.*)", p.stdout + p.stderr) if re.search(r"TPMS|\btyres?\b|\btires?\b", m[2], re.I)]
-        return cls.known
+            cls.known = re.findall(r"\[(\d+)\]\*?\s+(.*)", p.stdout + p.stderr)
+        return [n for n, name in cls.known if re.search(want, name, re.I)]
 
     def command(self):
-        c = ["rtl_433", "-r", "cu8:-", "-s", str(FS // 4), "-f", str(int(self.freq)), "-F", "json", "-M", "level", "-C", "si",
+        c = ["rtl_433", "-r", "cu8:-", "-s", str(FS // self.narrow), "-f", str(int(self.freq)), "-F", "json", "-M", "level", "-C", "si",
              "-Y", "classic", "-Y", "minlevel=-30"]
-        for n in self.protocols():
+        for n in self.protocols(self.want):
             c += ["-R", n]
         return c
 
@@ -729,10 +769,7 @@ class VdlTool(Helper):
         self.push(z.tobytes())
 
 
-# ---------------------------------------------------------------- tyres
-WHEELS = OrderedDict((("FL", "Front left"), ("FR", "Front right"), ("RL", "Rear left"), ("RR", "Rear right")))
-
-
+# ---------------------------------------------------------------- tyres and meters
 def tyre(d):
     """The readings of one tyre sensor message, in kPa and Celsius."""
     out = {"model": str(d.get("model", "?")), "id": str(d.get("id", "?"))}
@@ -757,6 +794,38 @@ def pressure(kpa):
 
 
 # ---------------------------------------------------------------- the tab's source
+def meter(d):
+    """(kind of meter, its main readings, every other field) from one rtl_433 message."""
+    model = str(d.get("model", ""))
+    code = d.get("ert_type")
+    kind = ("Power meter" if code in (4, 5, 7, 8) or re.search(r"Efergy|Current|emon|BlueLine|CMR113|Revolt|Gridstream|LandisGyr|IDM", model, re.I) else
+            "Water meter" if code in (3, 11, 13) or re.search(r"ORION|Neptune|Mueller|HotRod|Master|Arad|Dialog", model, re.I) else
+            "Gas meter" if code in (2, 9, 12) else "Meter")
+    skip = {"time", "type", "model", "id", "ID", "mod", "freq", "freq1", "freq2", "rssi", "snr", "noise", "mic"}
+    units = {"W": "W", "kW": "kW", "kWh": "kWh", "Wh": "Wh", "A": "A", "V": "V", "m3": "m³", "L": "L", "gal": "gal"}
+    main, more = [], []
+    for k, v in d.items():
+        if k in skip or isinstance(v, (list, dict)):
+            continue
+        name, _, unit = k.rpartition("_")
+        if unit not in units:
+            name, unit = k, ""
+        name = name.replace("_", " ")
+        text = f"{v:,.2f}".rstrip("0").rstrip(".") if isinstance(v, float) else str(v)
+        text += f" {units[unit]}" if unit else ""
+        if isinstance(v, (int, float)) and re.search(r"power|current|energy|consumption|volume|reading|total", name, re.I):
+            main.append(f"{name.lower()} {text}")
+        more.append((name[:1].upper() + name[1:], text))
+    return kind, ", ".join(main[:3]) or "No reading in this message", more
+
+
+def page(kind, words):
+    """What sort of pager message it is, and how long, without what it says. The sort is by custom: 0 for digits, 3 for text."""
+    if not words:
+        return "a beep, no message"
+    return f"digits, up to {words * 5}" if kind == 0 else f"text, about {max(1, words * 20 // 7)} characters" if kind == 3 else f"a message, {words * 20} bits"
+
+
 class Channel:
     """One signal in the window being followed: its narrow samples, demodulated."""
 
@@ -779,7 +848,7 @@ class Finder(Packets):
     def __init__(self):
         super().__init__()
         self.windows, self.at, self.hold = CHOICES[0][1], 0, False
-        self.seen, self.tyres = OrderedDict(), OrderedDict()
+        self.seen = OrderedDict()
         self.q, self.ev = deque(maxlen=48), threading.Event()
         self.since = self.until = 0.0
         self.trouble = {}
@@ -846,7 +915,9 @@ class Finder(Packets):
         self.leave()
         self.lo, self.kind, self.ignore = lo, w, {}
         if w.kind == "tyres":
-            self.tool = TyreTool(self.got_tyre, lo)
+            self.tool = SensorTool(self.got_sensor, lo)
+        elif w.kind == "meters":
+            self.tool = SensorTool(self.got_sensor, lo, UTILITY, 1)
         elif w.kind == "acars":
             self.tool = AcarsTool(self.got_acars, lo)
         elif w.kind == "vdl":
@@ -961,14 +1032,20 @@ class Finder(Packets):
         t = tyre(d)
         f, snr = d.get("freq") or d.get("freq1") or self.window.lo / 1e6, d.get("snr")
         key = ("tyre", t["model"], t["id"])
-        with self.lock:
-            old = self.tyres.get(key, {})
-            self.tyres[key] = {**old, **t, "at": time.time(), "count": old.get("count", 0) + 1}
         read = [pressure(t["kpa"])] if "kpa" in t else []
         read += [f"{t['temp']:.0f} °C"] if "temp" in t else []
         self.note_signal(key, f"Tyre sensor ({t['model']})", f * 1e6, t["id"], ", ".join(read) or "No pressure in this message", snr,
                          [("Pressure", pressure(t["kpa"]) if "kpa" in t else ""), ("Temperature", f"{t['temp']:.0f} °C" if "temp" in t else ""),
                           ("Battery", t.get("battery", "")), *t["more"].items()])
+
+    def got_sensor(self, d):
+        if d.get("type") == "TPMS" or any(k.startswith("pressure_") for k in d):
+            self.got_tyre(d)
+            return
+        kind, text, more = meter(d)
+        f = d.get("freq") or d.get("freq1") or self.window.lo / 1e6
+        who = str(next((d[k] for k in ("id", "ID", "EndpointID", "ERTSerialNumber") if k in d), ""))
+        self.note_signal(("meter", str(d.get("model")), who), f"{kind} ({d.get('model', '?')})", f * 1e6, who, text, d.get("snr"), more)
 
     def got_acars(self, d):
         text = " ".join(str(d.get("text", "")).split())
@@ -976,7 +1053,8 @@ class Finder(Packets):
         k = d.get("channel")
         if not f and isinstance(k, int) and 0 <= k < len(ACARS_AT):
             f = ACARS_AT[k]
-        self.aircraft("ACARS", f, d.get("tail", ""), d.get("flight", ""), d.get("label", ""), text, None)
+        self.aircraft("ACARS", f, d.get("tail", ""), d.get("flight", ""), d.get("label", ""), text, None,
+                      "" if not d.get("block_id") else "The ground" if str(d["block_id"]).isalpha() else "The aircraft")
 
     def got_vdl(self, d):
         v = d["vdl2"]
@@ -992,7 +1070,7 @@ class Finder(Packets):
     def aircraft(self, how, f, tail, flight, label, text, level, sender=""):
         tail = str(tail).strip(". ")
         who = " ".join(x for x in (str(flight).strip(), tail) if x)
-        self.note_signal((how, tail, flight), f"Aircraft message ({how})", f, who, text or "(no text)", level,
+        self.note_signal((how, tail, flight, label, text), f"{how} message", f, who, text or "(no text)", level,
                          [("Aircraft", tail), ("Flight", flight), ("Sent by", sender), ("Label", label), ("Message", text or "(no text)")])
 
     def got_balloon(self, d, c):
@@ -1016,11 +1094,24 @@ class Finder(Packets):
             if "lat" in d:
                 self.seen[("balloon", d["serial"])]["spot"] = d["lat"], d["lon"]
 
-    def got_pager(self, speed, c):
+    def got_pager(self, got, c):
+        speed, pages = got
         f = round(c.f / 12500) * 12500
-        self.note_signal(("pager", f, speed), f"Pager transmitter (POCSAG {speed})", f, "", "Paging data", c.level,
+        key = ("pager", f, speed)
+        with self.lock:
+            last = list(self.seen.get(key, {}).get("pages", ()))
+        for number, kind, words, carried in pages:
+            if carried and last and last[-1][1] == number:
+                last.pop()                              # the rest of a message that began in the block before
+            last.append((now(), number, page(kind, words)))
+        last = last[-12:]
+        text = f"To pager {last[-1][1]}: {last[-1][2]}" if last else "Paging data"
+        self.note_signal(key, f"Pager transmitter (POCSAG {speed})", f, "", text, c.level,
                          [("Speed", f"{speed} bits a second"), ("Counted", "Data blocks, not messages"),
-                          ("Messages", "Not decoded: they are other people's, often medical")], linger=False)
+                          ("What they say", "Not shown: they are other people's messages, often medical"),
+                          *((at, f"To {number}: {what}") for at, number, what in reversed(last))], linger=False)
+        with self.lock:
+            self.seen[key]["pages"] = last
 
     def got_beacon(self, d, f, level):
         if d is None:
@@ -1041,23 +1132,3 @@ class Finder(Packets):
         left = max(0, self.until - time.time())
         turn = "" if len(self.windows) < 2 else ", staying here" if self.hold else f", {left:.0f} s left, then {self.windows[(self.at + 1) % len(self.windows)].name.split(',')[0].split(' (')[0]}"
         return f"Listening for {w.name}{turn}. {len(self.seen)} found" + (f". {self.trouble[w.kind]}" if w.kind in self.trouble else "")
-
-    # ---- the four wheels ----
-    def wheels(self, matched):
-        """{wheel: (sensor key, reading or None, is it matched)}. Empty wheels show the likeliest set of four that isn't matched yet."""
-        with self.lock:
-            heard = dict(self.tyres)
-        out = {w: (tuple(k), heard.get(tuple(k)), True) for w, k in matched.items() if w in WHEELS}
-        free = [w for w in WHEELS if w not in out]
-        used, sets = {k for k, _, _ in out.values()}, {}
-        for k, v in heard.items():
-            if k not in used:
-                sets.setdefault(k[1], []).append((v["count"], v["at"], k))
-        if free and sets:
-            same = next((k[1] for k, _, _ in out.values() if k[1] in sets), None)
-            if out and not same:
-                return out
-            best = sets[same] if same else max(sets.values(), key=lambda s: (sum(n for n, _, _ in s), len(s)))
-            for w, (_, _, k) in zip(free, sorted(best, reverse=True)):
-                out[w] = (k, heard[k], False)
-        return out

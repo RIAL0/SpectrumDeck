@@ -1,6 +1,7 @@
 import ctypes as C
 import gzip
 import importlib.util
+import io
 import json
 import os
 import re
@@ -342,19 +343,6 @@ class Decoders(unittest.TestCase):
         a.stop()
         self.assertEqual(a.rows()[0][1:3] + a.rows()[0][4:], ("VK3ABC-9", "APRS", "Position", "-37.8083, 144.9633",
                                                               "!3748.50S/14457.80E>testing"))
-
-    @unittest.skipUnless(shutil.which("acarsdec"), "acarsdec missing")
-    def test_acars_through_acarsdec(self):
-        x = acars_audio()
-        a = signals.Acars()
-        a.start()
-        self.until(a, lambda: hasattr(a, "q"))
-        for k in range(0, len(x), 2048):
-            a.feed(x[k:k + 2048])
-        self.until(a, a.rows)
-        a.stop()
-        self.assertIn("HELLO MELBOURNE", a.rows()[0][5])
-        self.assertIn("VH-ABC", a.rows()[0][1])
 
     @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
     def test_sub_ghz_sensor_through_rtl_433(self):
@@ -728,7 +716,9 @@ class Finds(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
     def test_rtl_433_knows_tyre_sensors(self):
         from spectrumdeck import finder as fi
-        self.assertGreater(len(fi.TyreTool.protocols()), 10)
+        self.assertGreater(len(fi.SensorTool.protocols(fi.TPMS)), 10)
+        self.assertGreaterEqual(len(fi.SensorTool.protocols(fi.HOME)), 5)
+        self.assertGreaterEqual(len(fi.SensorTool.protocols(fi.UTILITY)), 7)
 
     @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
     def test_tyre_sensor_through_rtl_433(self):
@@ -754,26 +744,70 @@ class Finds(unittest.TestCase):
             k = (k + 102400) % (len(raw) // 102400 * 102400)
             time.sleep(0.03)
         f.stop()
-        v = f.tyres[("tyre", "Toyota", "0abcde12")]
-        self.assertAlmostEqual(v["kpa"], 33 * 6.894757, 0)
-        self.assertEqual(v["temp"], 25)
+        self.assertEqual(f.rows()[0][1], "Tyre sensor (Toyota)")
         self.assertEqual(f.rows()[0][4], "228 kPa (33 psi), 25 °C")
 
-    def test_wheels(self):
+    @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
+    def test_meter_through_rtl_433(self):
+        # ERT standard consumption message: 96 bits of on-off Manchester, 32768 chips a second
+        from spectrumdeck import finder as fi
+        number, kind, used = 12345678, 13, 654321
+        body = bytes((number >> 24 << 1 & 6, kind << 2)) + used.to_bytes(3, "big") + (number & 0xFFFFFF).to_bytes(3, "big")
+        crc = 0
+        for v in body:
+            crc ^= v << 8
+            for _ in range(8):
+                crc = (crc << 1 ^ (0x6F63 if crc & 0x8000 else 0)) & 0xFFFF
+        bits = "".join(f"{v:08b}" for v in b"\xf9\x53" + body + crc.to_bytes(2, "big"))
+        chips = np.array([c for b in bits for c in ((1, 0) if b == "1" else (0, 1))])
+        t = (np.arange(int(len(chips) * self.FS / 32768)) * 32768 / self.FS).astype(int)
+        raw = self.raw([(0.2, 90000, 0.4 * chips[np.minimum(t, len(chips) - 1)])], 0.7, 0.01)
+        f, w = fi.Finder(), fi.METERS[0]
+        f.use([w])
+        f.start()
+        t, k = time.time(), 0
+        while not f.seen and time.time() - t < 20:
+            f.feed(raw[k:k + 102400].tobytes(), w.lo, self.FS)
+            k = (k + 102400) % (len(raw) // 102400 * 102400)
+            time.sleep(0.03)
+        f.stop()
+        row = f.rows()[0]
+        self.assertTrue(row[1].startswith("Water meter"), row)
+        self.assertEqual(row[3], "12345678")
+        self.assertIn("654321", row[4])
+
+    def test_home_power_monitor(self):
         from spectrumdeck import finder as fi
         f = fi.Finder()
-        for i, n in (("a1", 5), ("a2", 4), ("a3", 3), ("a4", 2)):
-            for _ in range(n):
-                f.got_tyre({"model": "Toyota", "id": i, "pressure_kPa": 230.0, "temperature_C": 25, "freq": 433.9, "snr": 20.0})
-        f.got_tyre({"model": "Ford", "id": "zz", "pressure_PSI": 32.0})
-        on = f.wheels({})
-        self.assertEqual({k[2] for k, _, _ in on.values()}, {"a1", "a2", "a3", "a4"})
-        self.assertFalse(any(sure for _, _, sure in on.values()))
-        on = f.wheels({"RL": ["tyre", "Toyota", "a1"], "FR": ["tyre", "Toyota", "gone"]})
-        self.assertEqual((on["RL"][0][2], on["RL"][2], on["FR"][1], on["FR"][2]), ("a1", True, None, True))
-        self.assertEqual({on["FL"][0][2], on["RR"][0][2]}, {"a2", "a3"})
-        self.assertAlmostEqual(f.tyres[("tyre", "Ford", "zz")]["kpa"], 220.6, 1)
-        self.assertEqual(f.rows()[0][3], "zz")
+        f.got_sensor({"model": "CurrentCost-TX", "id": 77, "power0_W": 1234, "power1_W": 0, "freq": 433.9, "snr": 12.0})
+        f.got_sensor({"model": "Ford", "type": "TPMS", "id": "zz", "pressure_PSI": 32.0})
+        self.assertEqual(f.rows()[1][1:5], ("Power meter (CurrentCost-TX)", "433.9", "77", "power0 1234 W, power1 0 W"))
+        self.assertEqual(f.rows()[0][1:5:2], ("Tyre sensor (Ford)", "zz"))
+
+    def test_pager_numbers_without_messages(self):
+        from spectrumdeck import finder as fi
+
+        def word(v):
+            v = v << 10 | fi.bch(v, 21, fi.PagerRadio.GEN)
+            return v << 1 | bin(v).count("1") % 2
+        idle = fi.PagerRadio.IDLE
+        self.assertEqual(word(idle >> 11), idle)
+        number = 1234560 + 3                                    # sent in frame 3
+        words = [idle] * 6 + [word(number >> 3 << 2 | 3)] + [word(1 << 20 | 0x5A5A5)] * 12 + [idle] * 13
+        bits = [1, 0] * 288
+        for k in (0, 16):
+            bits += [int(b) for v in [0x7CD215D8] + words[k:k + 16] for b in f"{v:032b}"]
+        f, w = fi.Finder(), fi.PAGERS[0]
+        f.lo, f.tool, f.channels, f.ignore = w.lo, None, [], {}
+        for speed in (512, 1200):
+            for turn in (0, 1):                                 # either way up
+                f.seen.clear()
+                f.channels = []
+                sent = self.fsk([b ^ turn for b in bits], speed, 4500, 0.15)
+                for iq in self.blocks(self.raw([(0.1, 148.5625e6 - w.lo + 250, sent)], len(sent) / self.FS + 1.5)):
+                    f.follow(iq, w)
+                v = f.seen[("pager", 148.5625e6, speed)]
+                self.assertEqual([(n, t) for _, n, t in v["pages"]], [(number, "text, about 34 characters")], (speed, turn))
 
     def test_taking_turns(self):
         from spectrumdeck import finder as fi
@@ -783,17 +817,46 @@ class Finds(unittest.TestCase):
         f.until = 0
         self.assertTrue(f.due())
         f.advance(lambda w: w.kind != "tyres")
-        self.assertEqual(f.window.kind, "acars")
+        self.assertEqual(f.window.kind, "meters")
         f.until, f.hold = 0, True
         self.assertFalse(f.due())
         f.since = time.time() - 80
         f.linger(60)
         self.assertLess(f.until - time.time(), 11)
-        for mhz, k in ((406.025, 7), (121.5, 8), (433.92, 1), (315, 2), (401.5, 6), (148.0875, 9), (131.55, 4), (136.975, 5)):
-            self.assertEqual(fi.choice_for(mhz * 1e6), k, mhz)
+        for mhz, k in ((406.025, "Distress beacons"), (121.5, "Homing tones"), (433.92, "Tyre sensors and home"), (315, "Tyre sensors, 315"),
+                       (401.5, "Weather balloons"), (148.0875, "Pagers"), (916.45, "Water, gas"), (100, "Everything")):
+            self.assertTrue(fi.CHOICES[fi.choice_for(mhz * 1e6)][0].startswith(k), mhz)
 
 
 class Flights(unittest.TestCase):
+    def test_routes(self):
+        import tarfile
+        from spectrumdeck import routes
+        files = {"x-main/routes/schema-01/Q/QFA-all.csv": "\ufeffCallsign,Code,Number,AirlineCode,AirportCodes\nQFA1,QFA,1,QFA,YSSY-WSSS-EGLL\n",
+                 "x-main/airports/schema-01/Y/YS.csv": "\ufeffCode,Name,ICAO,IATA,Location,CountryISO2\nYSSY,Kingsford Smith,YSSY,SYD,Sydney,AU\n",
+                 "x-main/airports/schema-01/E/EG.csv": "Code,Name,ICAO,IATA,Location,CountryISO2\nEGLL,Heathrow,EGLL,LHR,London,GB\n"}
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as tar:
+            for n, text in files.items():
+                m = tarfile.TarInfo(n)
+                m.size = len(text.encode())
+                tar.addfile(m, io.BytesIO(text.encode()))
+        with tempfile.TemporaryDirectory() as d:
+            old, routes.FOLDER = routes.FOLDER, os.path.join(d, "r")
+            routes.route.cache_clear()
+            try:
+                self.assertEqual(routes.ends("QFA1"), ("", ""))
+                u = routes.Updater()
+                u.run(lambda: b.getvalue())
+                self.assertEqual(routes.route("QFA0001"), [("Sydney", "SYD"), ("WSSS", "WSSS"), ("London", "LHR")])
+                self.assertEqual((routes.ends("QFA1"), routes.ends("JST51K"), routes.ends(None)), (("Sydney", "London"), ("", ""), ("", "")))
+                u.run(lambda: b"not an archive")               # a bad download leaves the good list alone
+                self.assertIn("No new route list", u.note)
+                self.assertEqual(routes.ends("QFA1"), ("Sydney", "London"))
+            finally:
+                routes.FOLDER = old
+                routes.route.cache_clear()
+
     def test_names(self):
         self.assertEqual(names.airline("QFA009"), ("Qantas Airways", "QF9"))
         self.assertEqual(names.airline("JST51K"), ("Jetstar Airways", ""))      # letters: not the number on the ticket
@@ -840,6 +903,7 @@ class AirSea(unittest.TestCase):
         self.assertEqual(a.seen["4840D6"]["name"], "KLM1023")
         p = a.seen["40621D"]
         self.assertEqual(p["alt"], 38000)
+        self.assertEqual(airsea.Adsb.texts(p)["alt"], "11,582 m")
         self.assertAlmostEqual(p["lat"], 52.2572, places=3)
         self.assertAlmostEqual(p["lon"], 3.9194, places=3)
         v = a.seen["485020"]

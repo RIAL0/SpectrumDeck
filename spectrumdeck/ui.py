@@ -46,16 +46,16 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>R</b></td><td>record what you hear</td></tr>
 <tr><td><b>Q</b></td><td>record the raw signal (about 140 MB a minute)</td></tr>
 <tr><td><b>C</b></td><td>recordings</td></tr>
-<tr><td><b>B</b></td><td>signals page: Wi-Fi, Bluetooth, LoRa, APRS, sub-GHz, finder, band sweep, ADS-B, ATC, AIS, GPS, satellites</td></tr>
+<tr><td><b>B</b></td><td>the decoder for this channel, or the last tab you used. <b>B</b> again comes back</td></tr>
 <tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
 <tr><td><b>F</b></td><td>full screen</td></tr></table>
 <p>Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
-<p>On the Signals page: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
-<b>Esc</b> goes back. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
+<p>In the other tabs: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
+<b>Esc</b> goes back to the main screen. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
 <b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.
-In the Finder tab, <b>N</b> goes to the next kind of signal.</p>"""
+In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>"""
 
 
 def font(size, mono=False, bold=False):
@@ -387,7 +387,7 @@ class Instruments(QWidget):
             return
         fr, live = self.fr, self.fr["open"]
         self.gauge(p, w, fr)
-        y, gap = 166, 42
+        y, gap = 118, 42
         mode = self.win.engine.mode
         wide = mode == "WFM"
         full = 50e3 if wide else 3e3
@@ -474,7 +474,7 @@ class Instruments(QWidget):
             p.fillRect(QRectF(r.left() + r.width() * m / top - 1, r.top() - 3, 2, 14), QColor(DIM))
 
     def gauge(self, p, w, fr):
-        cx, cy, rad, top = w / 2, 130, 106, 50.0
+        cx, cy, rad, top = w / 2, 90, 80, 50.0
 
         def ang(v):
             return math.radians(150 - 120 * max(0, min(top, v)) / top)
@@ -483,31 +483,35 @@ class Instruments(QWidget):
             return QPointF(cx + r * math.cos(ang(v)), cy - r * math.sin(ang(v)))
         box = QRectF(cx - rad, cy - rad, 2 * rad, 2 * rad)
         thr = self.win.engine.squelch.threshold
-        p.setPen(QPen(QColor(LINE), 5, cap=Qt.PenCapStyle.FlatCap))
+        p.setPen(QPen(QColor(LINE), 4, cap=Qt.PenCapStyle.FlatCap))
         p.drawArc(box, 30 * 16, 120 * 16)
-        p.setPen(QPen(QColor(GREEN), 5, cap=Qt.PenCapStyle.FlatCap))
+        p.setPen(QPen(QColor(GREEN), 4, cap=Qt.PenCapStyle.FlatCap))
         a0 = 150 - 120 * min(thr, top) / top
         if self.needle >= thr:
             p.drawArc(box, int((150 - 120 * min(self.needle, top) / top) * 16),
                       int((a0 - 150 + 120 * min(self.needle, top) / top) * 16))
-        p.setFont(font(12))
+        p.setFont(font(11))
         for v in range(0, 51, 10):
             p.setPen(QPen(QColor(DIM), 1.5))
-            p.drawLine(pt(v, rad - 5), pt(v, rad - 13))
-            q = pt(v, rad - 25)
+            p.drawLine(pt(v, rad - 4), pt(v, rad - 10))
+            q = pt(v, rad - 20)
             p.drawText(QRectF(q.x() - 15, q.y() - 9, 30, 18), Qt.AlignmentFlag.AlignCenter, str(v))
         p.setPen(QPen(QColor(AMBER), 3))
         p.drawLine(pt(thr, rad + 4), pt(thr, rad - 6))
         p.setPen(QPen(QColor("#6b7480"), 2))
         p.drawLine(pt(self.peak, rad + 4), pt(self.peak, rad - 4))
         p.setPen(QPen(QColor(TEXT), 2.4, cap=Qt.PenCapStyle.RoundCap))
-        p.drawLine(pt(self.needle, 34), pt(self.needle, rad - 8))
-        p.setFont(font(20, bold=True))
+        p.drawLine(pt(self.needle, 30), pt(self.needle, rad - 6))
+        p.setFont(font(17, bold=True))
         p.setPen(QColor(TEXT))
-        p.drawText(QRectF(0, cy - 22, w, 26), Qt.AlignmentFlag.AlignCenter, f"{fr['snr']:.0f} dB")
+        p.drawText(QRectF(0, cy - 20, w, 22), Qt.AlignmentFlag.AlignCenter, f"{fr['snr']:.0f} dB")
         p.setFont(font(13))
         p.setPen(QColor(DIM))
-        p.drawText(QRectF(0, cy + 4, w, 18), Qt.AlignmentFlag.AlignCenter, f"above noise, {fr['level']:.0f} dBFS")
+        p.drawText(QRectF(0, cy + 1, w, 18), Qt.AlignmentFlag.AlignCenter, f"above noise, {fr['level']:.0f} dBFS")
+
+
+TABS = (("Main", None), ("Wi-Fi", 0), ("BT", 1), ("ADS-B", 6), ("ATC", 7), ("AIS", 8), ("Satellites", 10), ("GPS", 9), ("Sub-GHz", 4),
+        ("Band sweep", 5), ("Finder", 11), ("APRS", 3), ("LoRa", 2))       # the top row, with SignalsPage's tab numbers
 
 
 class MainWindow(QMainWindow):
@@ -570,7 +574,25 @@ class MainWindow(QMainWindow):
             QScrollBar::add-line, QScrollBar::sub-line {{ height:0; width:0 }}""")
         root = QWidget()
         self.pages = QStackedWidget()
-        self.setCentralWidget(self.pages)
+        frame, strip = QWidget(), QHBoxLayout()
+        whole = QVBoxLayout(frame)
+        whole.setContentsMargins(0, 0, 0, 0)
+        whole.setSpacing(0)
+        strip.setContentsMargins(8, 6, 8, 2)
+        strip.setSpacing(4)
+        self.tabs = {}
+        for name, k in TABS:
+            b = self.button(name, lambda k=k: self.go_tab(k))
+            b.setCheckable(True)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide
+            b.setFixedHeight(28)
+            b.setStyleSheet("QPushButton { padding:2px; font-size:14px } QPushButton:checked { font-weight:bold }")
+            strip.addWidget(b, 1)
+            self.tabs[k] = b
+        self.tabs[None].setChecked(True)
+        whole.addLayout(strip)
+        whole.addWidget(self.pages, 1)
+        self.setCentralWidget(frame)
         self.pages.addWidget(root)
         outer = QHBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -616,46 +638,39 @@ class MainWindow(QMainWindow):
         self.freq_l = QLabel()
         self.freq_l.setFont(font(44, mono=True, bold=True))
         self.freq_l.setStyleSheet(f"font-family:'{MONO}'; font-size:44px; font-weight:bold; color:{AMBER}")
-        self.name_l, self.info_l = QLabel(), QLabel()
-        for x in (self.name_l, self.info_l):        # a long name is cut short; it must never widen the window
+        self.name_l, self.what_l, self.info_l = QLabel(), QLabel(), QLabel()
+        for x in (self.name_l, self.what_l, self.info_l):       # a long name is cut short; it must never widen the window
             x.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.name_size = 20
         self.name_l.setStyleSheet("font-size:20px; font-weight:bold")
-        self.info_l.setStyleSheet(f"color:{DIM}")
+        self.what_l.setStyleSheet("font-size:14px")
+        self.info_l.setStyleSheet(f"font-size:14px; color:{DIM}")
         self.name_l.setFixedHeight(25)              # the bar keeps its height whatever the size of the name
+        self.what_l.setFixedHeight(18)
+        self.info_l.setFixedHeight(18)
         self.state_l = QLabel()                     # only an indicator, so it is smaller than the buttons
         self.state_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.b_sig = self.button("Signals (B)", self.open_signals)
+        self.state_l.setFixedSize(100, 22)
         self.b_power = self.button("Radio on", self.toggle_power)
         self.b_rec = self.button("Record", self.toggle_record)
         for b in (self.b_power, self.b_rec):
             b.setCheckable(True)
+            b.setFixedHeight(29)
         self.b_power.setChecked(True)
         low = "QPushButton { padding:2px 6px }"
         self.b_power.setStyleSheet(low)
         self.b_rec.setStyleSheet(f"{low} QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
-        self.b_sig.setStyleSheet("QPushButton { padding:2px 6px; background:#1d6f86; border-color:#2f93ae; font-weight:bold } QPushButton:hover { background:#2684a0 }")
-        for b, wide in ((self.b_sig, 136), (self.b_power, 100), (self.b_rec, 100)):
-            b.setFixedSize(wide, 29)
-        self.state_l.setFixedSize(100, 22)
-        # the name and its note above, the buttons in one row below, the indicator over Record
-        words, row, side = QVBoxLayout(), QHBoxLayout(), QGridLayout()
-        words.setSpacing(0)
-        words.addWidget(self.name_l)
-        words.addWidget(self.info_l)
-        row.setSpacing(4)
-        row.addStretch()
-        for b in (self.b_sig, self.b_power, self.b_rec):
-            row.addWidget(b)
-        side.setHorizontalSpacing(10)
-        side.setVerticalSpacing(4)
-        side.addLayout(words, 0, 0)
-        side.addWidget(self.state_l, 0, 1, Qt.AlignmentFlag.AlignBottom)
-        side.addLayout(row, 1, 0, 1, 2)
-        side.setColumnStretch(0, 1)
+        words = QGridLayout()                       # what the channel is, right of the frequency
+        words.setHorizontalSpacing(8)
+        words.setVerticalSpacing(0)
+        words.addWidget(self.name_l, 0, 0)
+        words.addWidget(self.state_l, 0, 1)
+        words.addWidget(self.what_l, 1, 0, 1, 2)
+        words.addWidget(self.info_l, 2, 0, 1, 2)
+        words.setColumnStretch(0, 1)
         head.addWidget(self.freq_l)
         head.addSpacing(12)
-        head.addLayout(side, 1)
+        head.addLayout(words, 1)
         mid.addLayout(head)
         self.plot, self.fall = SpectrumPlot(self.view, self), Waterfall(self.view)
         for w in (self.plot, self.fall):
@@ -689,7 +704,19 @@ class MainWindow(QMainWindow):
         mid.addLayout(ctl)
         outer.addLayout(mid, 1)
         self.inst = Instruments(self)
-        outer.addWidget(self.inst)
+        side = QWidget()                            # the two buttons, then the meters
+        side.setObjectName("side")
+        side.setStyleSheet(f"#side {{ background:{PANEL} }}")
+        right, pair = QVBoxLayout(side), QHBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        pair.setContentsMargins(14, 6, 14, 2)
+        pair.setSpacing(6)
+        pair.addWidget(self.b_power, 1)
+        pair.addWidget(self.b_rec, 1)
+        right.addLayout(pair)
+        right.addWidget(self.inst, 1)
+        outer.addWidget(side)
         from .signals_ui import SignalsPage
         self.sig = SignalsPage(self)
         self.pages.addWidget(self.sig)
@@ -997,6 +1024,23 @@ class MainWindow(QMainWindow):
         self.stop_scan()
         self.sig.open(self.sig.tab_for(self.chan()))
 
+    def go_tab(self, tab):
+        """A button of the top row. None is the main screen."""
+        if tab is None or self.finding:
+            self.sig.close_page()
+        elif self.pages.currentIndex():
+            if tab != self.sig.tab:
+                self.sig.select(tab)
+        else:
+            self.stop_scan()
+            self.sig.open(tab)
+        self.mark_tab()
+
+    def mark_tab(self):
+        now_on = self.sig.tab if self.pages.currentIndex() else None
+        for k, b in self.tabs.items():
+            b.setChecked(k == now_on)
+
     def change_source(self, key):
         """Switch SDR. Channels out of the new one's reach go grey."""
         e = self.engine
@@ -1025,7 +1069,7 @@ class MainWindow(QMainWindow):
         if level:
             self.banner.setText(f"{text}   (click to hide)")
             self.banner.setStyleSheet(f"QPushButton {{ background:{'#c8372d' if level == 2 else AMBER}; color:{'#ffffff' if level == 2 else '#15171b'}; font-weight:bold; border:0 }}")
-            self.banner.setGeometry(0, 0, self.width(), 40)
+            self.banner.setGeometry(0, self.pages.y(), self.width(), 40)       # below the tabs, so they still work
             self.banner.raise_()
 
     def toggle_power(self):
@@ -1070,44 +1114,46 @@ class MainWindow(QMainWindow):
             live = fr["snr"] > 3
         key = c.freq if c else None
         if live:
-            h = self.heard.setdefault(key, {"n": 0, "best": 0.0, "t": 0})
+            h = self.heard.setdefault(key, {"n": 0, "best": 0.0, "t": 0, "on": 0.0, "sum": 0.0, "frames": 0})
             if self.was_open != key:
                 h["n"] += 1
-            h["t"], h["best"] = time.time(), max(h["best"], fr["snr"])
+            t = time.time()
+            h["on"] += min(1.0, t - h["t"]) if self.was_open == key else 0
+            h["t"], h["best"], h["sum"], h["frames"] = t, max(h["best"], fr["snr"]), h["sum"] + fr["snr"], h["frames"] + 1
         self.was_open = key if live else False
 
+    def channel_words(self):
+        """(mode and band, list and note) for the lines beside the frequency."""
+        e, c = self.engine, self.chan()
+        what = [f"{e.mode}, {e.bw / 1e3:g} kHz wide", ch.BANDS[ch.band_of(e.freq)][0]]
+        if not c:
+            return "   ".join(what), "Not in this list"
+        what.append(f"{c.step / 1e3:g} kHz steps")
+        return "   ".join(what), "   ".join(dict.fromkeys(x for x in (ch.title(c.path) if c.path else c.source, c.comment) if x))
+
     def channel_facts(self):
-        """(name, [(label, value)]) for the info box."""
+        """(title, [(label, value)]) for the info box: what isn't already beside the frequency."""
         e, c = self.engine, self.chan()
         f = e.freq
-        rows = [("Frequency", f"{f / 1e6:.4f} MHz" if f >= 30e6 else f"{f / 1e3:.1f} kHz"),
-                ("Mode", f"{e.mode}, {e.bw / 1e3:g} kHz wide"), ("Band", ch.BANDS[ch.band_of(f)][0])]
-        if c:
-            rows.append(("List", ch.title(c.path) if c.path else c.source))
-            if c.group:
-                rows.append(("Radio scan list", c.group))
-            if c.tx:
-                rows.append(("Radio transmits", f"{c.tx / 1e6:.4f} ({(c.tx - c.freq) / 1e6:+.3f})"))
-            if c.access:
-                rows.append(("Access tone", c.access))
-            if c.tone:
-                rows.append(("Receive tone", c.tone))
-            if c.comment:
-                rows.append(("Note", c.comment))
+        rows = []
         h = self.heard.get(f)
         if h:
             ago = int(time.time() - h["t"])
+            on = int(h["on"])
             rows += [("Last heard", "now" if ago < 2 else f"{ago} s ago" if ago < 90 else f"{ago // 60} min ago"),
-                     ("Times heard", str(h["n"])), ("Best signal", f"{h['best']:.0f} dB")]
-        elif c:
+                     ("Times heard", str(h["n"])), ("Time on air", f"{on // 3600}:{on // 60 % 60:02d}:{on % 60:02d}"),
+                     ("Average signal", f"{h['sum'] / h['frames']:.0f} dB"), ("Best signal", f"{h['best']:.0f} dB")]
+        else:
             rows.append(("Last heard", "not since start"))
+        if c:
+            rows += [(k, v) for k, v in (("Radio scan list", c.group), ("Access tone", c.access), ("Receive tone", c.tone),
+                                         ("Radio transmits", f"{c.tx / 1e6:.4f} ({(c.tx - c.freq) / 1e6:+.3f})" if c.tx else "")) if v]
         wave = 299.792458e6 / f
         rows += [("Wavelength", f"{wave:.2f} m" if wave < 100 else f"{wave:.0f} m"),
-                 ("1/4 wave antenna", f"{wave / 4 * 95:.0f} cm" if wave < 8 else f"{wave / 4 * 0.95:.1f} m")]
-        if c:
-            rows.append(("Tuning step", f"{c.step / 1e3:g} kHz"))
-        rows.append(("SDR", e.dev.name if e.source != "internal" else "HackerGadgets AIO v2"))
-        return (c.name if c else "Not in this list"), rows
+                 ("1/4 wave antenna", f"{wave / 4 * 95:.0f} cm" if wave < 8 else f"{wave / 4 * 0.95:.1f} m"),
+                 ("SDR", e.dev.name if e.source != "internal" else "HackerGadgets AIO v2"),
+                 ("SDR centre", f"{e.lo / 1e6:.4f} MHz"), ("SDR sees", f"{e.fs / 1e6:g} MHz at once"), ("Lost blocks", str(e.dropped))]
+        return "Reception", rows
 
     def start_fm(self):
         if self.finding:
@@ -1214,7 +1260,9 @@ class MainWindow(QMainWindow):
                 self.name_size = size
                 self.name_l.setStyleSheet(f"font-size:{size}px; font-weight:bold")
             self.cut(self.name_l, name)
-        self.cut(self.info_l, c.comment if c and c.comment else ch.BANDS[ch.band_of(e.freq)][0])
+        what, more = self.channel_words()
+        self.cut(self.what_l, what)
+        self.cut(self.info_l, more)
         self.b_mode.setText(e.mode)
         self.b_zoom.setText(f"Span {(self.view.span or e.fs) / 1e3:.0f}k")
         self.b_gain.setText(f"Gain {'auto ' if e.gain_mode == 'auto' else ''}{e.gain / 10:.0f}" if not e.dev.hf else "HF input")
@@ -1261,7 +1309,7 @@ class MainWindow(QMainWindow):
                 self.sig.step(-1 if k == K.Key_Up else 1)
             elif k == K.Key_Q:
                 self.toggle_raw()
-            elif k == K.Key_N and self.sig.tab == 11:
+            elif k == K.Key_N and self.sig.finds:
                 self.sig.next_one()
             elif k in (K.Key_N, K.Key_X, K.Key_R) and self.sig.tab == 7:
                 {K.Key_N: self.scan_next, K.Key_X: self.scan_skip, K.Key_R: self.toggle_record}[k]()

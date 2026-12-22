@@ -103,6 +103,38 @@ def draw_tile(got, z, x, y):
     return img, names
 
 
+NOSE = ((0, -10), (1.4, -7.5), (1.4, -2.6), (9.6, 3), (9.6, 5), (1.4, 2.8), (1, 6.8), (3.8, 8.8), (3.8, 10.2), (0, 9.3))      # half a plane, pointing up
+
+
+def plane(p, q, track, colour, size=1.0):
+    """A small aircraft at q, pointing the way it flies."""
+    p.save()
+    p.translate(q)
+    p.rotate(track)
+    p.scale(size, size)
+    p.setPen(QPen(QColor(0, 0, 0, colour.alpha() * 3 // 4), 1))
+    p.setBrush(colour)
+    p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in NOSE] + [QPointF(-x, y) for x, y in NOSE[-2:0:-1]]))
+    p.restore()
+
+
+def satellite(p, q, colour, size=1.0):
+    """A small satellite at q: a body between two solar panels."""
+    p.save()
+    p.translate(q)
+    p.rotate(-35)
+    p.scale(size, size)
+    p.setPen(QPen(colour, 1.4))
+    p.drawLine(QPointF(-4, 0), QPointF(4, 0))
+    p.setPen(QPen(QColor(0, 0, 0, colour.alpha() * 3 // 4), 0.8))
+    p.setBrush(colour)
+    for box in (QRectF(-2.4, -3.2, 4.8, 6.4), QRectF(-10, -2.6, 6, 5.2), QRectF(4, -2.6, 6, 5.2)):
+        p.drawRect(box)
+    for x in (-7, 7):
+        p.drawLine(QPointF(x, -2.6), QPointF(x, 2.6))
+    p.restore()
+
+
 class MapView(QWidget):
     """Drag to move, scroll or + and - to zoom. Follows what it shows until you move it. Click a dot to pick it."""
     drawn, picked = pyqtSignal(), pyqtSignal(object)
@@ -110,6 +142,7 @@ class MapView(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win, self.points, self.me = win, [], None
+        self.mark = ""                          # "plane" or "satellite". Anything else is drawn as a dot
         self.cx, self.cy, self.scale, self.auto = *maps.world(-37.81, 144.96), 512 * 2 ** 7.0, True
         self.tiles, self.want, self.grab, self.empty = OrderedDict(), [], None, "Positions appear here"
         self.lock, self.have, self.alive, self.fresh = threading.Lock(), threading.Event(), True, True
@@ -367,8 +400,9 @@ class MapView(QWidget):
         tags = []
         for q, name, *_ in shown:                             # these labels win over place names
             wide = fm.horizontalAdvance(name)
-            for box in (QRectF(q.x() + 8, q.y() - 19, wide, 16), QRectF(q.x() + 8, q.y() + 3, wide, 16), QRectF(q.x() - 8 - wide, q.y() - 19, wide, 16),
-                        QRectF(q.x() - 8 - wide, q.y() + 3, wide, 16)):
+            off = 11 if self.mark else 8
+            for box in (QRectF(q.x() + off, q.y() - 19, wide, 16), QRectF(q.x() + off, q.y() + 3, wide, 16), QRectF(q.x() - off - wide, q.y() - 19, wide, 16),
+                        QRectF(q.x() - off - wide, q.y() + 3, wide, 16)):
                 if name and 0 < box.left() and box.right() < w and not any(box.intersects(t) for t in taken):
                     taken.append(box)
                     tags.append(box)
@@ -402,13 +436,18 @@ class MapView(QWidget):
         for (q, name, track, age, key, _), box in zip(shown, tags):
             c = QColor(GREEN if key == self.pick else AMBER)
             c.setAlpha(255 if age < 30 else 110)
-            p.setPen(QPen(c, 2))
-            p.setBrush(c)
-            size = 5.5 if key == self.pick else 3.5
-            p.drawEllipse(q, size, size)
-            if track is not None:
-                r = math.radians(track)
-                p.drawLine(q, QPointF(q.x() + 16 * math.sin(r), q.y() - 16 * math.cos(r)))
+            if self.mark == "plane" and track is not None:      # one without a heading yet stays a dot
+                plane(p, q, track, c, 1.25 if key == self.pick else 0.95)
+            elif self.mark == "satellite":
+                satellite(p, q, c, 1.1 if key == self.pick else 0.8 if len(shown) <= 60 else 0.5)
+            else:
+                p.setPen(QPen(c, 2))
+                p.setBrush(c)
+                size = 5.5 if key == self.pick else 3.5
+                p.drawEllipse(q, size, size)
+                if track is not None:
+                    r = math.radians(track)
+                    p.drawLine(q, QPointF(q.x() + 16 * math.sin(r), q.y() - 16 * math.cos(r)))
             if box:
                 p.setPen(QColor(0, 0, 0, 190))
                 p.drawText(box.translated(1, 1), Qt.AlignmentFlag.AlignCenter, name)
@@ -681,12 +720,9 @@ class OrbitChart(SkyChart):
         for v in sorted(up, key=lambda v: (v["id"] != pick, -v["el"])):
             q = at(v["el"], v["az"])
             mine = v["id"] == pick
-            p.setPen(QPen(QColor(PANEL), 1))
-            p.setBrush(QColor(GREEN if mine else AMBER if v["lit"] else "#7f8792"))
-            size = 5.5 if mine else 2.5 if many else 4
-            p.drawEllipse(q, size, size)
+            satellite(p, q, QColor(GREEN if mine else AMBER if v["lit"] else "#7f8792"), 1.1 if mine else 0.45 if many else 0.8)
             wide = fm.horizontalAdvance(v["name"])
-            box = QRectF(q.x() + 8 if q.x() + 12 + wide < self.width() else q.x() - 8 - wide, q.y() - 9, wide, 18)
+            box = QRectF(q.x() + 11 if q.x() + 15 + wide < self.width() else q.x() - 11 - wide, q.y() - 9, wide, 18)
             if mine or not many and not any(box.intersects(t) for t in taken):
                 taken.append(box)
                 p.setPen(QColor(TEXT if mine or v["el"] > 10 else DIM))
