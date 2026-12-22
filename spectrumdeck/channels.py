@@ -42,7 +42,7 @@ PICKS = [
     ("Amateur", "2 m", "2 m", 144.0, 148.0, 146.5, "NFM", 12.5e3),
     ("Amateur", "70 cm", "70 cm", 430.0, 450.0, 439.0, "NFM", 12.5e3),
 ]
-MODES = ["NFM", "FM", "WFM", "AM", "USB", "LSB"]
+MODES = ["WFM", "FM", "NFM", "AM", "USB", "LSB"]     # from the widest to the narrowest, as the menus show them
 MODE_BW = {"NFM": 11000, "FM": 16000, "WFM": 180000, "AM": 8000, "USB": 2800, "LSB": 2800}
 MODE_USE = {"NFM": "two-way radio", "FM": "older, wider radios", "WFM": "FM stations", "AM": "airband, AM stations", "USB": "sideband", "LSB": "sideband"}
 RANGE = [100e3, 1766e6]                     # what the chosen SDR can tune; the engine updates it

@@ -1562,6 +1562,8 @@ class Window(unittest.TestCase):
             return [a.text().split("\t")[0] for a in m.actions() if a.isChecked()]
         w.tune_free(120.5e6, "AM")
         self.assertEqual(now(w.mode_menu()), ["AM"])
+        khz = [float(a.text().split("\t")[1].split()[0]) for a in w.mode_menu().actions()]
+        self.assertEqual(khz, sorted(khz, reverse=True))                # from the widest to the narrowest
         pick(w.mode_menu(), "USB")
         self.assertEqual((e.mode, e.freq), ("USB", 120.5e6))
         pick(w.span_menu(), "200 kHz")
@@ -1601,7 +1603,7 @@ class Window(unittest.TestCase):
             m = self.app.activePopupWidget()
             m.setActiveAction(m.actions()[row])
             QTest.keyClick(m, Qt.Key.Key_Return)
-        for b, row, get, want in ((w.b_mode, 0, lambda: e.mode, "NFM"), (w.b_zoom, 2, lambda: w.view.span, 500e3), (w.b_zoom, 0, lambda: w.view.span, None)):
+        for b, row, get, want in ((w.b_mode, 2, lambda: e.mode, "NFM"), (w.b_zoom, 2, lambda: w.view.span, 500e3), (w.b_zoom, 0, lambda: w.view.span, None)):
             b.setEnabled(True)
             QTimer.singleShot(100, lambda: enter(row))
             b.click()
