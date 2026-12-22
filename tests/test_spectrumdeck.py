@@ -1,0 +1,610 @@
+import ctypes as C
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import wave
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from spectrumdeck import channels as ch
+from spectrumdeck import devices, dsp, record, signals
+
+RNG = np.random.default_rng(1)
+
+
+def blocks(fs, seconds, make, noise=0.003):
+    n = {1200000: 51200, 2400000: 102400}[fs]
+    k = int(seconds * fs / n)
+    t = np.arange(k * n) / fs
+    x = make(t) + noise * (RNG.standard_normal(len(t)) + 1j * RNG.standard_normal(len(t)))
+    return x.astype(np.complex64).reshape(k, n)
+
+
+def fm(t, offset, msg_hz):
+    dt = t[1] - t[0]
+    return 0.2 * np.exp(2j * np.pi * (offset * t + np.cumsum(msg_hz) * dt))
+
+
+def peak_tone(a):
+    s = np.abs(np.fft.rfft(a * np.hanning(len(a))))
+    return np.argmax(s) * dsp.AUDIO_RATE / len(a)
+
+
+class Demods(unittest.TestCase):
+    def run_demod(self, fs, offset, mode, make, seconds=2.2):
+        d = dsp.Demod(fs, offset, mode)
+        out = [d(b) for b in blocks(fs, seconds, make)]
+        return np.concatenate([o[0] for o in out[8:]]), out[-1][1]
+
+    def test_nfm_tone_ctcss_deviation_and_offset(self):
+        for fs in (1200000, 2400000):
+            a, info = self.run_demod(fs, 212500, "NFM", lambda t: fm(
+                t, 212500 + 400, 1500 * np.sin(2 * np.pi * 1000 * t) + 400 * np.sin(2 * np.pi * 123.0 * t)))
+            self.assertAlmostEqual(peak_tone(a), 1000, delta=2)
+            self.assertEqual(info["tone"], 123.0)
+            self.assertAlmostEqual(info["dev"], 1750, delta=350)
+            self.assertAlmostEqual(info["ferr"], 400, delta=250)
+
+    def test_no_false_ctcss_on_noise_or_speech_only(self):
+        _, info = self.run_demod(1200000, 100000, "NFM", lambda t: fm(t, 100000, 1500 * np.sin(6283 * t)))
+        self.assertIsNone(info["tone"])
+        _, info = self.run_demod(1200000, 100000, "NFM", lambda t: 0 * t)
+        self.assertIsNone(info["tone"])
+
+    def every_tone(self, part):
+        for tone in dsp.CTCSS[part::4]:
+            _, info = self.run_demod(1200000, 50000, "NFM", lambda t: fm(t, 50000, 500 * np.sin(2 * np.pi * tone * t)))
+            self.assertEqual(info["tone"], tone)
+
+    def test_ctcss_tones_0(self):
+        self.every_tone(0)
+
+    def test_ctcss_tones_1(self):
+        self.every_tone(1)
+
+    def test_ctcss_tones_2(self):
+        self.every_tone(2)
+
+    def test_ctcss_tones_3(self):
+        self.every_tone(3)
+
+    def test_am(self):
+        a, info = self.run_demod(1200000, -150000, "AM", lambda t: 0.1 * (1 + 0.6 * np.sin(2 * np.pi * 700 * t))
+                                 * np.exp(-2j * np.pi * 150000 * t))
+        self.assertAlmostEqual(peak_tone(a), 700, delta=2)
+        self.assertAlmostEqual(info["dev"], 0.6, delta=0.08)
+
+    def test_wfm(self):
+        a, info = self.run_demod(1200000, 150000, "WFM", lambda t: fm(t, 150000, 60000 * np.sin(2 * np.pi * 2000 * t)))
+        self.assertAlmostEqual(peak_tone(a), 2000, delta=2)
+        self.assertAlmostEqual(info["dev"], 60000, delta=5000)
+
+    def test_ssb_picks_the_right_side(self):
+        tone = lambda t: 0.05 * np.exp(2j * np.pi * (80000 + 1200) * t)
+        up, _ = self.run_demod(1200000, 80000, "USB", tone)
+        self.assertAlmostEqual(peak_tone(up), 1200, delta=2)
+        d = dsp.Demod(1200000, 80000, "LSB")
+        lev = [np.abs(d.chan(d.stage2(d.stage1(b)))).mean() for b in blocks(1200000, 0.5, lambda t: 0 * t)]
+        self.assertLess(lev[-1], 0.01)
+
+    def test_audio_is_continuous_between_blocks(self):
+        a, _ = self.run_demod(1200000, 212500, "NFM", lambda t: fm(t, 212500, 1500 * np.sin(6283.185 * t)))
+        self.assertLess(np.abs(np.diff(a)).max(), 1.3 * 2 * np.pi * 1000 / 48000 * np.abs(a).max())
+
+
+class Measures(unittest.TestCase):
+    def test_level_and_snr(self):
+        s = dsp.Spectrum(1200000)
+        b = blocks(1200000, 0.1, lambda t: 0.1 * np.exp(2j * np.pi * 200000 * t))[0]
+        p = s(b)
+        power, bins = s.channel(p, 200000, 11000)
+        self.assertAlmostEqual(dsp.db(power), -20, delta=0.3)
+        q, bins = s.channel(p, -300000, 11000)
+        self.assertAlmostEqual(dsp.db(q / (s.floor(p) * bins)), 0, delta=1.2)
+
+    def test_squelch_hysteresis(self):
+        q = dsp.Squelch(6, hang_blocks=3)
+        self.assertEqual([q(v) for v in (0, 7, 4, 0, 0, 0, 5)], [False, True, True, True, True, False, False])
+        q.threshold = 0
+        self.assertTrue(q(-5))
+
+    def test_autogain(self):
+        g = dsp.AutoGain([0, 100, 200, 300, 400], 30)
+        self.assertEqual(g(0.01, -5), 200)
+        self.assertIsNone(g(0, -20))
+
+
+class Scanner(unittest.TestCase):
+    """Drives the scan logic with made-up signal levels; no hardware is opened."""
+
+    def engine(self, cs):
+        from spectrumdeck.sdr import Engine
+        e = Engine()
+        e.start_scan(ch.plan_windows(cs, e.fs), cs)
+        return e
+
+    def test_visits_every_window_and_stops_on_a_signal(self):
+        cs = [ch.Channel("a", 146.5e6), ch.Channel("b", 156.8e6), ch.Channel("c", 439e6)]
+        e, seen = self.engine(cs), set()
+        for _ in range(12):
+            seen.add(e.lo)
+            e._scan_step({i: 0.0 for i in e.scan["plan"][e.scan["w"]][1]})
+        self.assertEqual(len(seen), 3)
+        for _ in range(12):
+            if e.scan["i"] is None:
+                e._scan_step({i: 20.0 if i == 1 else 0.0 for i in e.scan["plan"][e.scan["w"]][1]})
+        self.assertEqual((e.scan["i"], e.freq), (1, 156.8e6))
+        for _ in range(300):
+            e._scan_step({1: 20.0})
+        self.assertEqual(e.scan["i"], 1)                    # stays while the signal is up
+        for _ in range(e.HOLD_BLOCKS + 3):
+            e._scan_step({1: 0.0})
+        self.assertIsNone(e.scan["i"])
+
+    def test_one_block_click_does_not_stop_the_scan(self):
+        e = self.engine([ch.Channel("a", 146.5e6), ch.Channel("b", 439e6)])
+        e._scan_step({0: 30.0})
+        e._scan_step({0: 0.0})
+        self.assertIsNone(e.scan["i"])
+
+    def test_broadcast_stations_rotate_and_skip_works(self):
+        cs = [ch.Channel(str(f), f * 1e6, "WFM") for f in (99.1, 99.5, 101.1, 102.7)]
+        e, heard = self.engine(cs), []
+        for _ in range(1500):
+            s = e.scan
+            e._scan_step({i: 15.0 for i in s["plan"][s["w"]][1]})
+            if s["i"] is not None and (not heard or heard[-1] != s["i"]):
+                heard.append(s["i"])
+                if s["i"] == 2:
+                    e.scan_skip()
+        self.assertEqual(set(heard), {0, 1, 2, 3})
+        self.assertEqual(heard.count(2), 1)
+
+
+class ScanNext(Scanner):
+    def test_next_moves_on_but_does_not_skip(self):
+        cs = [ch.Channel("a", 146.5e6), ch.Channel("b", 146.6e6), ch.Channel("c", 439e6)]
+        e = self.engine(cs)
+        for _ in range(4):
+            e._scan_step({0: 20.0, 1: 15.0})
+        self.assertEqual(e.scan["i"], 0)
+        e.scan_next()
+        for _ in range(4):
+            e._scan_step({0: 20.0, 1: 15.0})
+        self.assertEqual(e.scan["i"], 1)
+        e.scan_next()
+        for _ in range(20):
+            if e.scan["i"] is None:
+                e._scan_step({i: 20.0 if i == 0 else 0.0 for i in e.scan["plan"][e.scan["w"]][1]})
+        self.assertEqual((e.scan["i"], e.scan["skip"]), (0, set()))     # back on the next pass
+
+
+    def test_am_broadcast_does_not_park_the_scan(self):
+        e = self.engine([ch.Channel("a", 774e3, "AM"), ch.Channel("b", 855e3, "AM")])
+        heard = set()
+        for _ in range(2 * e.FM_BLOCKS + 10):
+            e._scan_step({0: 25.0, 1: 20.0})
+            heard.add(e.scan["i"])
+        self.assertLessEqual({0, 1}, heard)
+
+
+class Recording(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.home, record.HOME = record.HOME, self.d.name
+        self.free, record.MIN_FREE = record.MIN_FREE, 0
+
+    def tearDown(self):
+        record.HOME, record.MIN_FREE = self.home, self.free
+        self.d.cleanup()
+
+    def test_audio_skips_silence_and_splits_by_channel(self):
+        r, block = record.AudioRecorder(), bytes(4096)
+        r.feed(block, True, "x", 1e8, "FM")             # not started: ignored
+        r.start()
+        for opened, name, f in ((1, "A/B", 1e8), (0, "A/B", 1e8), (1, "A/B", 1e8), (1, "C", 2e8)):
+            r.feed(block, bool(opened), name, f, "FM")
+        files = r.stop()
+        self.assertEqual(len(files), 2)
+        with wave.open(files[0]) as w:
+            self.assertEqual((w.getnframes(), w.getframerate(), w.getnchannels()), (4096, 48000, 1))
+        self.assertEqual([k for k, *_ in record.listing()], ["Audio", "Audio"])
+
+    def test_raw_signal_is_sigmf(self):
+        r = record.SignalRecorder()
+        r.start("X", 145e6, "RTL")
+        for lo in (145.1e6, 145.1e6, 146e6):
+            r.feed(bytes(1000), lo, 1200000)
+        p = r.stop()
+        with open(p[:-4] + "meta") as f:
+            m = json.load(f)
+        self.assertEqual((os.path.getsize(p), m["global"]["core:sample_rate"], m["global"]["core:datatype"]),
+                         (3000, 1200000, "cu8"))
+        self.assertEqual([c["core:sample_start"] for c in m["captures"]], [0, 1000])
+        self.assertEqual(len(record.parts(p)), 2)
+
+
+def ax25(frm, to, info):
+    """AFSK1200 audio in Hz of deviation, 48 kHz, of one AX.25 UI frame."""
+    def addr(c, last):
+        call, _, ssid = c.partition("-")
+        return bytes(ord(x) << 1 for x in call.ljust(6)) + bytes([0x60 | int(ssid or 0) << 1 | last])
+    body = addr(to, 0) + addr(frm, 1) + b"\x03\xf0" + info.encode()
+    crc = 0xFFFF
+    for b in body:
+        for k in range(8):
+            crc = crc >> 1 ^ (0x8408 if (crc ^ b >> k) & 1 else 0)
+    body += (crc ^ 0xFFFF).to_bytes(2, "little")
+    flag, bits, ones = [0, 1, 1, 1, 1, 1, 1, 0], [], 0
+    for b in body:
+        for k in range(8):
+            v = b >> k & 1
+            bits.append(v)
+            ones = ones + 1 if v else 0
+            if ones == 5:
+                bits.append(0)
+                ones = 0
+    level, tones = 0, []
+    for v in flag * 40 + bits + flag * 8:
+        level ^= not v
+        tones.append(2200 if level else 1200)
+    return 3000 * np.sin(2 * np.pi * np.cumsum(np.repeat(tones, 40)) / 48000)
+
+
+class Decoders(unittest.TestCase):
+    def until(self, src, ready, seconds=8):
+        t = time.time()
+        while not ready() and time.time() - t < seconds:
+            time.sleep(0.05)
+        self.assertTrue(ready(), src.note)
+
+    @unittest.skipUnless(shutil.which("multimon-ng"), "multimon-ng missing")
+    def test_aprs_packet_through_multimon(self):
+        a = signals.Aprs()
+        a.start()
+        self.until(a, lambda: hasattr(a, "q"))
+        x = np.concatenate([np.zeros(9600), ax25("VK3ABC-9", "APRS", "!3748.50S/14457.80E>testing"), np.zeros(48000)])
+        x += RNG.normal(0, 150, len(x))
+        for k in range(0, len(x), 2048):
+            a.feed(x[k:k + 2048])
+        self.until(a, a.rows)
+        a.stop()
+        self.assertEqual(a.rows()[0][1:3] + a.rows()[0][4:], ("VK3ABC-9", "APRS", "Position", "-37.8083, 144.9633",
+                                                              "!3748.50S/14457.80E>testing"))
+
+    @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
+    def test_sub_ghz_sensor_through_rtl_433(self):
+        # Nexus temperature sensor: 36 bits, 500 us pulses, 1000/2000 us gaps, 4000 us between repeats
+        bits = f"{0x5A:08b}" + "1" + "0" + "00" + f"{215:012b}" + "1111" + f"{48:08b}"
+        fs, on = 1200000, []
+        for _ in range(12):
+            for b in bits:
+                on += [(1, 500), (0, 2000 if b == "1" else 1000)]
+            on += [(1, 500), (0, 4000)]
+        env = np.concatenate([np.zeros(fs // 10)] + [np.full(int(us * fs / 1e6), v) for v, us in on] + [np.zeros(fs)])
+        t = np.arange(len(env)) / fs
+        sig = 0.5 * env * np.exp(-2j * np.pi * 150000 * t) + 0.01 * (RNG.standard_normal(len(t))
+                                                                   + 1j * RNG.standard_normal(len(t)))
+        raw = np.empty(2 * len(t), np.uint8)
+        raw[0::2], raw[1::2] = (np.clip(p * 127 + 127.5, 0, 255) for p in (sig.real, sig.imag))
+        s = signals.SubGhz()
+        s.start()
+        self.until(s, lambda: hasattr(s, "q"))
+        for k in range(0, len(raw), 102400):
+            while len(s.q) > 30:
+                time.sleep(0.01)
+            s.feed(raw[k:k + 102400].tobytes(), 434070000, fs)
+        self.until(s, s.rows)
+        s.stop()
+        self.assertIn("Nexus", s.rows()[0][1])
+        self.assertIn("21.5", s.rows()[0][4])
+
+    def test_meshtastic_packet(self):
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        frm, pid = 0x1234ABCD, 0x55667788
+        nonce = pid.to_bytes(8, "little") + frm.to_bytes(4, "little") + bytes(4)
+        enc = Cipher(algorithms.AES(signals.PUBLIC_KEY), modes.CTR(nonce)).encryptor()
+        head = b"\xff" * 4 + frm.to_bytes(4, "little") + pid.to_bytes(4, "little") + bytes([0x62, 8, 0, 0])
+        raw = head + enc.update(b"\x08\x01\x12\x05hello")
+        self.assertEqual(signals.mesh_packet(raw), ("!1234abcd", "everyone", "1 of 3", "Text", "hello"))
+        self.assertEqual(signals.mesh_packet(head + b"\x99" * 20)[3], "Private channel")
+        self.assertEqual(signals.mesh_packet(b"abc")[3], "Unknown LoRa")
+
+    def test_meshtastic_frequencies(self):
+        # The published US LongFast default is slot 20, 906.875 MHz
+        self.assertAlmostEqual(signals.meshtastic_slot("LongFast", 902e6, 928e6, 250e3), 906.875e6)
+        self.assertAlmostEqual(signals.PRESETS["Meshtastic LongFast (ANZ)"][0], 919.875e6)
+
+    def test_shipped_lists_load_and_jump_to_a_tab(self):
+        lists, bad = ch.load_dir(os.path.join(os.path.dirname(__file__), "..", "channels"))
+        self.assertEqual(bad, [])
+        lora = {c.freq for c in lists["Signals"] if c.comment.startswith("LoRa mesh:")}
+        self.assertEqual(lora, {round(p[0]) for p in signals.PRESETS.values()})
+        self.assertTrue(all(c.skip for c in lists["Signals"]))          # nothing to hear: scans pass over them
+        self.assertTrue(all(c.receivable for n in ("More HF channels", "SpectrumDeck list", "Additional channels") for c in lists[n]))
+
+    def test_wifi_table(self):
+        w = signals.Wifi()
+        w.parse("Home\\:net:AA\\:BB\\:CC\\:DD\\:EE\\:FF:6:2437 MHz:40 MHz:77:WPA2\n"
+                ":11\\:22\\:33\\:44\\:55\\:66:36:5180 MHz:80 MHz:40:\n")
+        self.assertEqual([r[:6] for r in w.rows()], [("Home:net", 6, 2437, "40 MHz", "77 %", "WPA2"),
+                                                     ("(hidden)", 36, 5180, "80 MHz", "40 %", "open")])
+        self.assertEqual(w.rows()[0][6:8], ("AA:BB:CC:DD:EE:FF", "Built-in"))
+        w.radios = [("wlan0", "Built-in"), ("wlan1", "AC1200")]
+        w.parse("Home\\:net:AA\\:BB\\:CC\\:DD\\:EE\\:FF:6:2437 MHz:40 MHz:90:WPA2\n", "AC1200")
+        self.assertEqual([r[7] for r in w.rows()], ["AC1200", "Built-in", "Built-in"])
+        self.assertEqual(w.note, "2 access points: 1 on 2.4 GHz, 1 on 5 or 6 GHz. Built-in hears 2, AC1200 hears 1")
+
+    def test_wifi_adapters_built_in_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n, bus, ids in (("wlan0", "usb", ("0e8d", "7961")), ("wlan1", "pci", None), ("eth0", "pci", None)):
+                dev = os.path.join(d, "devs", n, "if")
+                os.makedirs(dev)
+                os.makedirs(os.path.join(d, "bus", bus), exist_ok=True)
+                os.symlink(os.path.join(d, "bus", bus), os.path.join(dev, "subsystem"))
+                for name, v in zip(("idVendor", "idProduct"), ids or ()):
+                    self.put(os.path.join(d, "devs", n, name), v + "\n")
+                os.makedirs(os.path.join(d, "net", n))
+                os.symlink(dev, os.path.join(d, "net", n, "device"))
+                if n != "eth0":
+                    os.mkdir(os.path.join(d, "net", n, "phy80211"))
+            self.assertEqual(signals.wifi_adapters(os.path.join(d, "net")), [("wlan1", "Built-in"), ("wlan0", "AC1200")])
+
+    @staticmethod
+    def put(path, text):
+        with open(path, "w") as f:
+            f.write(text)
+
+    def test_a_finder_can_restart_and_reports_failure(self):
+        class Slow(signals.Source):
+            runs = live = most = 0
+
+            def run(self):
+                self.runs += 1
+                self.live += 1
+                self.most = max(self.most, self.live)
+                self.halt.wait(5)
+                time.sleep(0.1)
+                self.live -= 1
+        s = Slow()
+        for _ in range(3):
+            s.start()
+            time.sleep(0.05)
+            s.stop()
+        s.start()
+        self.until(s, lambda: s.live == 1 and s.running)
+        self.assertEqual(s.most, 1)                     # never two at once: they'd fight over the radio
+        s.stop()
+
+        class Bad(signals.Source):
+            def run(self):
+                raise RuntimeError("no radio")
+        b = Bad()
+        b.start()
+        self.until(b, lambda: not b.running)
+        self.assertEqual(b.note, "Stopped: no radio")
+
+    def test_sweep_peaks(self):
+        row = RNG.normal(-90, 0.5, 1000)
+        row[300], row[301], row[700] = -50, -55, -70
+        got = signals.peaks(row, 430e6, 440e6)
+        self.assertEqual([round(f / 1e6, 2) for f, *_ in got], [433.0, 437.0])
+
+
+class Devices(unittest.TestCase):
+    def test_engine_sweep_covers_the_band_once(self):
+        from spectrumdeck.sdr import Engine
+        e = Engine()
+        e.start_sweep(430e6, 440e6)
+        n = len(e.sweep["los"])
+        for k in range(n):
+            f = e.lo + (np.arange(dsp.FFT_N) - dsp.FFT_N // 2) * e.fs / dsp.FFT_N
+            e._sweep_step(np.where(np.abs(f - 433.92e6) < 5e3, 1.0, 1e-9), e.lo)
+        fr = e.frames.pop()
+        at = 430e6 + (np.argmax(fr["sweep"]) + 0.5) * 10e6 / len(fr["sweep"])
+        self.assertAlmostEqual(at, 433.92e6, delta=12e3)
+        self.assertEqual(int((fr["sweep"] > -40).sum()) <= 5, True)
+
+    def test_pan_keeps_the_channel_until_it_leaves_the_view(self):
+        from spectrumdeck.sdr import Engine
+        e = Engine()
+        e.tune(433.92e6, "AM")
+        lo = e.lo
+        e.pan(-2e5)
+        self.assertEqual((e.lo, e.freq), (lo - 200000, 433.92e6))
+        e.pan(5e6)
+        self.assertEqual(e.lo, lo + 4800000)
+        self.assertLessEqual(abs(e.freq - e.lo) + e.bw / 2, e.fs * 0.43 + 1)
+        e.pan(-9e9)
+        self.assertGreaterEqual(e.lo, e.dev.lo_hz)
+
+    def test_unknown_dongle_offers_hf_and_nesdr_does_not(self):
+        found = [(0, "Acme", "RTL2838UHIDIR", "7"), (1, "NooElec", "NESDR Nano 3", "8"), (2, "RTLSDRBlog", "Blog V4", "9")]
+        with mock.patch.object(devices.RtlSdr, "found", classmethod(lambda c: found)), \
+                mock.patch.object(devices, "usb_has", lambda *a: False):
+            self.assertEqual([k for k, _ in devices.choices()], ["internal", "rtl:7", "rtlhf:7", "rtl:8", "rtl:9"])
+
+    def test_hackrf_gain_split(self):
+        for t in range(0, 1021, 40):
+            lna, vga = devices.HackRf.split(t)
+            self.assertTrue(lna % 8 == 0 and vga % 2 == 0 and lna <= 40 and vga <= 62)
+            self.assertLessEqual(abs(lna + vga - t / 10), 2)
+
+    HDR = "/usr/local/include/libhackrf/hackrf.h"
+
+    @unittest.skipUnless(shutil.which("gcc") and os.path.exists(HDR), "no gcc or hackrf.h")
+    def test_hackrf_against_the_real_header(self):
+        """A stand-in library compiled from the real hackrf.h, so a wrong struct or signature fails here."""
+        code = """#include <libhackrf/hackrf.h>
+        #include <stdlib.h>
+        #include <pthread.h>
+        #include <unistd.h>
+        #include <stdio.h>
+        static int on; static pthread_t th; static hackrf_sample_block_cb_fn cb; static FILE* lg;
+        int hackrf_init(void){lg=fopen(getenv("HRF_LOG"),"w");return 0;}
+        int hackrf_open(hackrf_device** d){*d=(hackrf_device*)&on;return 0;}
+        int hackrf_close(hackrf_device* d){fprintf(lg,"close\\n");fflush(lg);return 0;}
+        int hackrf_set_sample_rate(hackrf_device* d,const double r){fprintf(lg,"rate %.0f\\n",r);return 0;}
+        int hackrf_set_freq(hackrf_device* d,const uint64_t f){fprintf(lg,"freq %llu\\n",(unsigned long long)f);return 0;}
+        int hackrf_set_lna_gain(hackrf_device* d,uint32_t v){fprintf(lg,"lna %u\\n",v);return 0;}
+        int hackrf_set_vga_gain(hackrf_device* d,uint32_t v){fprintf(lg,"vga %u\\n",v);return 0;}
+        int hackrf_set_amp_enable(hackrf_device* d,const uint8_t v){fprintf(lg,"amp %u\\n",v);return 0;}
+        int hackrf_set_antenna_enable(hackrf_device* d,const uint8_t v){fprintf(lg,"ant %u\\n",v);return 0;}
+        int hackrf_is_streaming(hackrf_device* d){return on?HACKRF_TRUE:HACKRF_ERROR_STREAMING_STOPPED;}
+        static void* run(void* x){static uint8_t b[262144];for(int i=0;i<262144;i++)b[i]=(uint8_t)(i%2?-128:127);
+          hackrf_transfer t={(hackrf_device*)&on,b,262144,262144,x,0};while(on){if(cb(&t))break;usleep(5000);}return 0;}
+        int hackrf_start_rx(hackrf_device* d,hackrf_sample_block_cb_fn c,void* x){cb=c;on=1;return pthread_create(&th,0,run,x);}
+        int hackrf_stop_rx(hackrf_device* d){on=0;pthread_join(th,0);return 0;}
+        """
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "h.c"), "w") as f:
+                f.write(code)
+            so = os.path.join(d, "libhackrf.so.0")
+            subprocess.run(["gcc", "-shared", "-fPIC", "-I/usr/local/include", "-o", so, os.path.join(d, "h.c"),
+                            "-lpthread"], check=True)
+            os.environ["HRF_LOG"] = os.path.join(d, "log")
+            real = C.CDLL
+            with mock.patch.object(devices.C, "CDLL", lambda n: real(so if "hackrf" in str(n) else n)):
+                h, got = devices.HackRf(), []
+                h.open(2400000, 2441000000)
+                h.set_gain(400)
+
+                def cb(raw):
+                    got.append(raw)
+                    if len(got) == 5:
+                        h.cancel()
+                h.read(cb, 204800)
+                h.close()
+            with open(os.path.join(d, "log")) as f:
+                log = f.read().split("\n")
+        self.assertEqual({len(x) for x in got}, {204800})
+        self.assertEqual(got[0][:4], bytes([255, 0, 255, 0]))           # +127, -128 as unsigned
+        for want in ("rate 2400000", "freq 2441000000", "amp 0", "ant 0", "lna 16", "vga 24", "close"):
+            self.assertIn(want, log)
+
+
+class Lists(unittest.TestCase):
+    CSV = ("Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment\n"
+           "1,ONE,476.425000,+,0.750000,TSQL,88.5,123.0,023,NN,NFM,12.50,,first\n"
+           "2,,121.5,,,,,,,,AM,25,S,\n3,EMPTY,,,,,,,,,,,,\n4,BAD,abc,,,,,,,,FM,5,,\n5,FMR,99.3,,,,,,,,FM,5,,\n")
+
+    @staticmethod
+    def put(path, text):
+        with open(path, "w") as f:
+            f.write(text)
+
+    def test_mode_rules(self):
+        self.assertEqual([ch.map_mode(m, f) for m, f in (("FM", 121.5e6), ("FM", 99e6), ("NFM", 145e6), ("DMR", 440e6),
+                                                         ("CW", 144e6), ("WFM", 600e6))],
+                         ["AM", "WFM", "NFM", "NFM", "USB", "WFM"])
+
+    def test_chirp_csv(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "20 My radio.csv")
+            self.put(p, self.CSV)
+            lists, bad = ch.load_dir(d)
+            c = lists["My radio"]
+            self.assertEqual([x.name for x in c], ["ONE", "CH 2", "FMR"])
+            self.assertEqual((c[0].freq, c[0].mode, c[0].tone), (476425000, "NFM", "123.0"))
+            self.assertEqual((c[1].mode, c[1].skip, c[2].mode), ("AM", True, "WFM"))
+            self.assertEqual(len(bad), 1)
+            ch.append_csv(p, ch.Channel("NEW", 145500000, "FM"))
+            self.assertEqual(ch.load_csv(p)[0][-1].name, "NEW")
+
+    def test_uvk10_cps_export(self):
+        head = "No.,Name,RX Freq[MHZ],TX Freq[MHZ],QT Encode Type,QT Encode,QT Decode Type,QT Decode,Band,Power,Busy Lock,ScanList,Demode"
+        rows = ["1,CB 01R,476.425,477.175,Null,Null,Null,Null,12.5K,LowPower,OFF,1,FM",
+                "2,ML TWR,120.5,120.5,Null,Null,Null,Null,25K,LowPower,OFF,2,AM",
+                "3,VK3RMH,438.325,433.325,Ctcss,91.5,Ctcss,91.5,25K,LowPower,OFF,2,FM",
+                "4,PAGER,148.5625,148.5625,Null,Null,Null,Null,12.5K,LowPower,OFF,Scan all CH,FM", "5" + "," * 12]
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "k10.csv")
+            self.put(p, "\n".join([head] + rows) + "\n")
+            c, bad = ch.load_csv(p)
+            self.assertEqual(([x.mode for x in c], bad), (["NFM", "AM", "FM", "NFM"], []))
+            self.assertEqual((c[0].freq, c[0].comment, c[0].step), (476425000, "", 12500))
+            self.assertEqual((c[2].tone, c[2].access, c[2].tx, c[0].tx), ("91.5", "91.5", 433325000, 477175000))
+            self.assertEqual({k: len(v) for k, v in ch.scan_lists("k10", c).items()},
+                             {"Scan 1: CB 01R...": 1, "Scan 2: ML TWR...": 2, "Scan all CH: PAGER...": 1})
+
+    def test_edit_delete_and_add_keep_the_radio_columns(self):
+        head = ("No.,Name,RX Freq[MHZ],TX Freq[MHZ],QT Encode Type,QT Encode,QT Decode Type,QT Decode,Band,Power,"
+                "Busy Lock,ScanList,Demode,Extra")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "00 k10.csv")
+            self.put(p, head + "\n1,A,476.425,477.175,Null,Null,Null,Null,12.5K,LowPower,OFF,1,FM,x1\n"
+                     "2,B,120.5,120.5,Null,Null,Null,Null,25K,LowPower,OFF,2,AM,x2\n3" + "," * 13 + "\n")
+            c = ch.load_csv(p)[0]
+            ch.edit_csv(c[0], ch.Channel("A2", c[0].freq, "FM"))
+            with open(p) as f:
+                self.assertEqual(f.read().splitlines()[1],
+                                 "1,A2,476.425,477.175,Null,Null,Null,Null,25K,LowPower,OFF,1,FM,x1")
+            ch.append_csv(p, ch.Channel("N", 156800000, "NFM"))
+            c = ch.load_csv(p)[0]
+            self.assertEqual([(x.name, x.freq, x.mode, x.row) for x in c][2], ("N", 156800000, "NFM", 2))
+            ch.edit_csv(c[1], None)
+            self.assertEqual([x.name for x in ch.load_csv(p)[0]], ["A2", "N"])
+            with self.assertRaises(ValueError):
+                ch.edit_csv(c[2], None)                 # the row has moved: refuse, don't guess
+
+    def test_plain_reference_table(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "05 ref.csv")
+            self.put(p, "List,Frequency (MHz),Demod,BFO,Name,Area / type\nLW,0.20300,AM,0,HML NDB,VIC\n"
+                        "SW,2.05600,USB,0,VMW,marine wx\n")
+            c, bad = ch.load_csv(p)
+            self.assertEqual([(x.name, x.freq, x.mode, x.comment, x.group, x.step) for x in c],
+                             [("HML NDB", 203000, "AM", "VIC", "LW", 9000), ("VMW", 2056000, "USB", "marine wx", "SW", 5000)])
+            self.assertEqual(list(ch.scan_lists("ref", c)), ["Long wave", "Short wave"])
+            ch.edit_csv(c[0], ch.Channel("HML", 203000, "AM", comment="VIC"))
+            ch.append_csv(p, ch.Channel("NEW", 7100000, "LSB"))
+            self.assertEqual([(x.name, x.freq, x.mode) for x in ch.load_csv(p)[0]],
+                             [("HML", 203000, "AM"), ("VMW", 2056000, "USB"), ("NEW", 7100000, "LSB")])
+            with open(p) as f:
+                self.assertEqual(f.readline().strip(), "List,Frequency (MHz),Demod,BFO,Name,Area / type")
+
+    def test_no_channel_twice_across_the_shipped_lists(self):
+        lists, _ = ch.load_dir(os.path.join(os.path.dirname(__file__), "..", "channels"))
+        f = [c.freq for v in lists.values() for c in v]
+        self.assertEqual(sorted({x for x in f if f.count(x) > 1}), [])
+
+    def test_import_replaces_and_keeps_a_backup(self):
+        with tempfile.TemporaryDirectory() as d:
+            lists = os.path.join(d, "channels")
+            os.mkdir(lists)
+            self.put(os.path.join(lists, "00 Mine.csv"), self.CSV)
+            src = os.path.join(d, "edited.csv")
+            self.put(src, self.CSV.replace("ONE", "UNO"))
+            name, chans, _, kept = ch.import_file(src, lists, "Mine")
+            self.assertEqual((name, os.listdir(lists), ch.title(kept)), ("Mine", ["00 Mine.csv"], "Mine"))
+            self.assertEqual((ch.load_dir(lists)[0]["Mine"][0].name, ch.load_csv(kept)[0][0].name), ("UNO", "ONE"))
+            with open(src, "rb") as a, open(os.path.join(lists, "00 Mine.csv"), "rb") as b:
+                self.assertEqual(a.read(), b.read())    # byte for byte, so the radio's software can read it
+            self.assertEqual(ch.import_file(src, lists)[0], "edited")
+
+    def test_not_a_chirp_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.put(os.path.join(d, "x.csv"), "a,b\n1,2\n")
+            lists, bad = ch.load_dir(d)
+            self.assertEqual((lists, len(bad)), ({}, 1))
+
+    def test_plan_covers_every_channel_inside_the_span(self):
+        cs = [ch.Channel(str(i), 476425000 + 12500 * i) for i in range(80)]
+        cs += [ch.Channel("a", 121.5e6, "AM"), ch.Channel("m", 156.8e6, "FM"), ch.Channel("above", 2.4e9)]
+        plan = ch.plan_windows(cs, 1200000)
+        self.assertEqual(sorted(i for _, g in plan for i in g), list(range(82)))
+        self.assertEqual(len(plan), 3)
+        for lo, g in plan:
+            for i in g:
+                self.assertLessEqual(abs(cs[i].freq - lo) + ch.MODE_BW[cs[i].mode] / 2, 1200000 * 0.43 + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

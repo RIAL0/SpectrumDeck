@@ -1,0 +1,176 @@
+"""Recording: audio as WAV, raw signals as SigMF, tables as CSV. Everything lands in ~/Documents/SpectrumDeck."""
+import csv
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import wave
+
+HOME = os.path.expanduser("~/Documents/SpectrumDeck")
+MIN_FREE = 2 * 1024 ** 3
+WAV_MAX = 1800 * 1024 ** 2         # start a new file well before the 4 GB limit of WAV
+
+
+def folder(kind):
+    d = os.path.join(HOME, kind)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def stamp(t=None):
+    return time.strftime("%Y-%m-%d %H.%M.%S", time.localtime(t))
+
+
+def safe(name):
+    return re.sub(r"[^\w .+-]+", "-", name).strip(" .-")[:60] or "unnamed"
+
+
+def unique(path):
+    root, ext = os.path.splitext(path)
+    n, out = 2, path
+    while os.path.exists(out):
+        out, n = f"{root} ({n}){ext}", n + 1
+    return out
+
+
+class AudioRecorder:
+    """Writes what you hear. Silence behind a closed squelch is left out; each channel gets its own file."""
+
+    def __init__(self, rate=48000):
+        self.rate, self.on, self.seconds, self.files = rate, False, 0.0, []
+        self.w, self.key, self.lock = None, None, threading.Lock()
+        self.error, self.size = "", 0
+
+    def start(self):
+        with self.lock:
+            self.on, self.seconds, self.files, self.error = True, 0.0, [], ""
+
+    def feed(self, pcm, opened, name, freq, mode):
+        if not self.on:
+            return
+        with self.lock:
+            if self.key != (freq, mode) or self.size > WAV_MAX:
+                self._close()
+                self.key = (freq, mode)
+            if not opened or not self.on:
+                return
+            try:
+                if self.w is None:
+                    if shutil.disk_usage(folder("Audio")).free < MIN_FREE:
+                        self.on, self.error = False, "Recording stopped: less than 2 GB of disk is free"
+                        return
+                    self.size = 0
+                    p = unique(os.path.join(folder("Audio"), f"{stamp()} {safe(name)} {freq / 1e6:.4f} {mode}.wav"))
+                    self.w = wave.open(p, "wb")
+                    self.w.setnchannels(1)
+                    self.w.setsampwidth(2)
+                    self.w.setframerate(self.rate)
+                    self.files.append(p)
+                self.w.writeframes(pcm)
+                self.size += len(pcm)
+                self.seconds += len(pcm) / 2 / self.rate
+            except OSError as e:
+                self.on, self.error = False, f"Recording stopped: {e.strerror}"
+                self._close()
+
+    def _close(self):
+        if self.w:
+            try:
+                self.w.close()
+            except OSError:
+                pass
+        self.w = None
+
+    def stop(self):
+        with self.lock:
+            self.on, self.key = False, None
+            self._close()
+            return list(self.files)
+
+
+class SignalRecorder:
+    """Raw I/Q in SigMF: a .sigmf-data file of unsigned bytes and a .sigmf-meta file that describes it."""
+
+    def __init__(self):
+        self.on, self.f, self.lock, self.bytes, self.path, self.error = False, None, threading.Lock(), 0, "", ""
+
+    def start(self, name, freq, hw):
+        with self.lock:
+            base = os.path.join(folder("Signals"), f"{stamp()} {safe(name)} {freq / 1e6:.4f}")
+            self.path = unique(base + ".sigmf-data")
+            self.f, self.bytes, self.error = open(self.path, "wb"), 0, ""
+            self.meta = {"global": {"core:datatype": "cu8", "core:version": "1.0.0", "core:hw": hw,
+                                    "core:recorder": "SpectrumDeck", "core:description": name},
+                         "captures": [], "annotations": [{"core:sample_start": 0, "core:label": name,
+                                                          "core:comment": f"tuned to {freq / 1e6:.6f} MHz"}]}
+            self.fs, self.lo, self.on = None, None, True
+
+    def feed(self, raw, lo, fs):
+        if not self.on:
+            return
+        with self.lock:
+            if not self.on:
+                return
+            if self.fs is None:
+                self.fs = self.meta["global"]["core:sample_rate"] = fs
+            if fs != self.fs:
+                self._finish("the sample rate changed")
+                return
+            if lo != self.lo:
+                self.lo = lo
+                self.meta["captures"].append({"core:sample_start": self.bytes // 2, "core:frequency": lo,
+                                              "core:datetime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            try:
+                if self.bytes % (len(raw) * 128) == 0 and shutil.disk_usage(HOME).free < MIN_FREE:
+                    self._finish("less than 2 GB of disk is free")
+                    return
+                self.f.write(raw)
+                self.bytes += len(raw)
+            except OSError as e:
+                self._finish(e.strerror)
+
+    def _finish(self, why=""):
+        self.on = False
+        self.error = f"Signal recording stopped: {why}" if why else ""
+        if self.f:
+            self.f.close()
+            self.f = None
+            with open(self.path[:-4] + "meta", "w") as m:
+                json.dump(self.meta, m, indent=1)
+
+    def stop(self):
+        with self.lock:
+            if self.on:
+                self._finish()
+            return self.path
+
+
+def save_table(name, header, rows):
+    p = unique(os.path.join(folder("Logs"), f"{stamp()} {safe(name)}.csv"))
+    with open(p, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(rows)
+    return p
+
+
+def listing():
+    """[(kind, name, path, size, mtime)], newest first. A SigMF pair is one entry."""
+    out = []
+    for kind in ("Audio", "Signals", "Logs"):
+        d = os.path.join(HOME, kind)
+        for n in os.listdir(d) if os.path.isdir(d) else []:
+            if n.endswith(".sigmf-meta"):
+                continue
+            p = os.path.join(d, n)
+            s = os.stat(p)
+            out.append((kind, n, p, s.st_size, s.st_mtime))
+    return sorted(out, key=lambda x: -x[4])
+
+
+def parts(path):
+    """Every file that belongs to a recording."""
+    meta = path[:-4] + "meta"
+    return [path, meta] if path.endswith(".sigmf-data") and os.path.exists(meta) else [path]

@@ -1,0 +1,111 @@
+# SpectrumDeck
+
+Preset-channel receiver for the uConsole CM5 and the RTL-SDR on the HackerGadgets AIO v2. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+
+Start it from the desktop menu, or run `spectrumdeck` in a terminal.
+
+![SpectrumDeck](screenshot.png)
+
+## What it does
+
+| Part | Behaviour |
+|---|---|
+| Channel lists | CSV files: CHIRP, UV-K10 Pro CPS or a plain frequency table, grouped by band. Every channel inside the visible span shows a live level bar |
+| Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, USB, LSB. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
+| HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
+| Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
+| Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise |
+| Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box of facts about the channel |
+| Scanner | Measures all the channels in one span at once, stops on a signal, moves on 2 s after it drops (6 s on broadcast stations). Next moves on now, Skip leaves the channel out until the scan restarts |
+| Recording | What you hear (WAV, one file per channel, silence left out), or the raw signal (SigMF, about 140 MB a minute). Stops with 2 GB of disk left |
+| Radio on/off | `P` switches the SDR and its power rail off and on. SpectrumDeck also turns the rail on at start if needed, and leaves it as it found it |
+
+Levels are in dBFS and are not calibrated to dBm.
+
+## Channel lists
+
+Lists are CSV files in `~/.config/spectrumdeck/channels/`, one per list. A number at the start of the file name sets the order and is not shown. Everything can be done in the app with `L`: import, export, open, remove, backups.
+
+To edit in bulk: Export, change the file in a spreadsheet, save it as CSV, Import it and choose the list to replace. The old version goes to `~/.config/spectrumdeck/backups/`. A file saved straight into the channels folder is picked up within a few seconds.
+
+Columns are found by the names in the first row. Order doesn't matter and unknown columns are ignored, but they are kept when SpectrumDeck edits a file, so an export can go back into the radio's software.
+
+| Format | Needed | Also used |
+|---|---|---|
+| UV-K10 CPS | `RX Freq[MHZ]` | `Name`, `Demode`, `Band`, `ScanList`, `TX Freq[MHZ]`, `QT Encode`, `QT Decode` and their types |
+| CHIRP | `Frequency` | `Name`, `Mode`, `Comment`, `TStep`, `Skip`, `Duplex`, `Offset`, `Tone`, `rToneFreq`, `cToneFreq`, `DtcsCode` |
+| Plain table | `Frequency (MHz)` | `Name`, `Demod`, `Area / type`, `List`, `Skip` |
+
+A CPS file also adds the radio's own scan lists as "Scan 1", "Scan 2" and so on, and the `List` column of a plain table does the same (LW, MW and SW become Long, Medium and Short wave). Comma or semicolon separators both work. DMR and other digital voice modes are not decoded.
+
+Lists included:
+
+The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own. No frequency is in two lists.
+
+- `00 SpectrumDeck list.csv`: two-way radio, airband, marine, CB and amateur repeaters, in UV-K10 CPS format, trimmed for listening. Channels that only carry data are removed, duplicates merged, marine 68, 69, 71 and 74 added.
+- `05 Additional channels.csv`: long wave navigation beacons, AM radio in Victoria and further away, and short wave. Beacons send a slow Morse identifier. Scans pass over the "band start" markers.
+- `10 Melbourne FM.csv`: 33 stations from Wikipedia's Melbourne list. Find FM (in Lists) writes what your antenna actually picks up to its own list.
+- `20 More HF channels.csv`: more Melbourne AM, RNZ Pacific, VKS737, HF aircraft, marine distress, time signals, amateur voice. Shortwave users change frequency with the time of day and season. The aircraft entries come from an old list, and those marked "not verified" have no current source.
+- `30 Signals.csv`: LoRa, APRS, sub-GHz, Wi-Fi and Bluetooth frequencies. On one of these, `B` opens the matching decoder. Scans pass over them.
+
+## Signals page
+
+| Tab | Uses | Shows |
+|---|---|---|
+| Wi-Fi | built-in Wi-Fi, the AC1200 card (2.4, 5 and 6 GHz), or both together | access points, channel, width, signal |
+| Bluetooth | built-in Bluetooth | devices, signal, maker |
+| LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria) packets. Only Meshtastic's public default channel is readable |
+| APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
+| Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
+| Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a table of its signals. Double-click one to listen |
+
+![Band sweep](screenshot-sweep.png)
+
+Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio is driven over GPIO (18 to 21 and 24 to 26), so no SPI overlay is needed; close meshtasticd first.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| Up / Down, Left / Right | previous / next channel, tune one step |
+| Tab, / | next list, search |
+| digits, then Enter | tune to a frequency in MHz |
+| Space, N, X | scan, next, skip |
+| [ ] and - = | squelch (0 is always open; FM broadcast ignores it), volume |
+| M, Z, W | mode, zoom, 1.2 / 2.4 MHz |
+| G, A | manual gain step, automatic gain |
+| L, S, E | lists, save this frequency, edit or delete this channel |
+| P, O | radio on / off, choose the SDR |
+| R, Q, C | record audio, record the raw signal, recordings |
+| B | Signals page (there, Left / Right moves along the band) |
+| F, ? | full screen, key list |
+
+## Install, test, remove
+
+```bash
+./install.sh
+```
+```bash
+./run-tests.sh
+```
+```bash
+./uninstall.sh
+```
+
+Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng and rtl-433, and says so if one is missing. Everything goes in the user's home folder, no sudo.
+
+Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed.
+
+## Other RTL-SDR dongles
+
+Plug it in and press `O`. A dongle that SpectrumDeck doesn't recognise is listed twice: from 24 MHz, and "with HF direct sampling" from 100 kHz. Choose the second one if yours has HF on the Q input, as the HackerGadgets mini RTL-SDR should (its maker lists 100 kHz to 28.8 MHz direct sampling). SpectrumDeck never turns a bias tee on.
+
+## Limits
+
+- One program at a time can use the SDR. Close SDR++ or gqrx first.
+- The internal SDR hears the uConsole's own electronics. Steady lines at even spacing (1.92 MHz apart around 433 MHz, 200 kHz apart on HF) are probably that and not stations.
+- `ucpower` does not list `spectrumdeck` among its SDR programs, so a profile that switches the SDR rail off will interrupt it. SpectrumDeck then switches the rail back on. To stop that, add `"spectrumdeck"` to `SDR_APPS` in `/usr/local/sbin/ucpower`.
+
+## Licence
+
+GPL-3.0, see [LICENSE](LICENSE).

@@ -1,0 +1,66 @@
+Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment
+1,2MM Greek,1.557000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+2,Vision Christian,1.611000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+3,3CW Chinese,1.620000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+4,3CW Chinese,1.629000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+5,2ME Arabic,1.638000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+6,Rythmos,1.656000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+7,Vision Christian,1.665000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+8,Haanji Punjabi,1.674000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+9,Hellenic Radio,1.683000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+10,Islamic Voice,1.701000,,0.000000,,88.5,88.5,023,NN,AM,9.00,,Melbourne AM
+11,WWVH time signal 2.5 MHz,2.500000,,0.000000,,88.5,88.5,023,NN,AM,5.00,,"Hawaii, best at night"
+12,Air HF 3452,3.452000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+13,Air HF 3461,3.461000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+14,80 m amateur 3650,3.650000,,0.000000,,88.5,88.5,023,NN,LSB,1.00,,Tune around: voice is spread over the band
+15,VKS737 3995,3.995000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Outback travellers network
+16,HF marine distress 4125,4.125000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Voice distress and calling, not verified"
+17,Air HF 4684,4.684000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+18,Air HF 4693,4.693000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+19,VKS737 5455,5.455000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Outback travellers network
+20,Shortwave 49 m band,6.050000,,0.000000,,88.5,88.5,023,NN,AM,5.00,S,Broadcast band 5900 to 6200 kHz: tune with Left and Right
+21,HF marine distress 6215,6.215000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Voice distress and calling, not verified"
+22,Air HF 6541,6.541000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+23,Air HF 6565,6.565000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+24,Air HF 6580,6.580000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+25,Air HF 6604,6.604000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+26,Air HF 6610,6.610000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+27,Air HF 6616,6.616000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+28,Pacific VOLMET 6679,6.679000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Aviation weather, not verified"
+29,VKS737 6796,6.796000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Outback travellers network
+30,40 m amateur 7110,7.110000,,0.000000,,88.5,88.5,023,NN,LSB,1.00,,Tune around: voice is spread over the band
+31,40 m amateur 7150,7.150000,,0.000000,,88.5,88.5,023,NN,LSB,1.00,,Tune around: voice is spread over the band
+32,Shortwave 41 m band,7.325000,,0.000000,,88.5,88.5,023,NN,AM,5.00,S,Broadcast band 7200 to 7450 kHz: tune with Left and Right
+33,RNZ Pacific 7390,7.390000,,0.000000,,88.5,88.5,023,NN,AM,5.00,,"Radio New Zealand Pacific, times vary"
+34,CHU time signal 7850,7.850000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Canada
+35,VKS737 8022,8.022000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Outback travellers network
+36,HF marine distress 8291,8.291000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Voice distress and calling, not verified"
+37,Air HF 8822,8.822000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+38,Pacific VOLMET 8828,8.828000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Aviation weather, not verified"
+39,Air HF 8831,8.831000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+40,Air HF 8843,8.843000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+41,Air HF 8858,8.858000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Australian aircraft, from an older list"
+42,Shortwave 31 m band,9.650000,,0.000000,,88.5,88.5,023,NN,AM,5.00,S,Broadcast band 9400 to 9900 kHz: tune with Left and Right
+43,RNZ Pacific 9700,9.700000,,0.000000,,88.5,88.5,023,NN,AM,5.00,,"Radio New Zealand Pacific, times vary"
+44,VKS737 10180,10.180000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Outback travellers network
+45,VKS737 11612,11.612000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Outback travellers network
+46,RNZ Pacific 11725,11.725000,,0.000000,,88.5,88.5,023,NN,AM,5.00,,"Radio New Zealand Pacific, times vary"
+47,Shortwave 25 m band,11.850000,,0.000000,,88.5,88.5,023,NN,AM,5.00,S,Broadcast band 11600 to 12100 kHz: tune with Left and Right
+48,HF marine distress 12290,12.290000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Voice distress and calling, not verified"
+49,Pacific VOLMET 13282,13.282000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Aviation weather, not verified"
+50,RNZ Pacific 13690,13.690000,,0.000000,,88.5,88.5,023,NN,AM,5.00,,"Radio New Zealand Pacific, times vary"
+51,Shortwave 22 m band,13.720000,,0.000000,,88.5,88.5,023,NN,AM,5.00,S,Broadcast band 13570 to 13870 kHz: tune with Left and Right
+52,20 m amateur 14125,14.125000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Tune around: voice is spread over the band
+53,20 m amateur 14300,14.300000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Tune around: voice is spread over the band
+54,CHU time signal 14670,14.670000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Canada
+55,VKS737 14977,14.977000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Outback travellers network
+56,Shortwave 19 m band,15.450000,,0.000000,,88.5,88.5,023,NN,AM,5.00,S,Broadcast band 15100 to 15800 kHz: tune with Left and Right
+57,RNZ Pacific 15720,15.720000,,0.000000,,88.5,88.5,023,NN,AM,5.00,,"Radio New Zealand Pacific, times vary"
+58,HF marine distress 16420,16.420000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,"Voice distress and calling, not verified"
+59,RNZ Pacific 17675,17.675000,,0.000000,,88.5,88.5,023,NN,AM,5.00,,"Radio New Zealand Pacific, times vary"
+60,Shortwave 16 m band,17.690000,,0.000000,,88.5,88.5,023,NN,AM,5.00,S,Broadcast band 17480 to 17900 kHz: tune with Left and Right
+61,17 m amateur 18130,18.130000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Tune around: voice is spread over the band
+62,15 m amateur 21190,21.190000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Tune around: voice is spread over the band
+63,15 m amateur 21250,21.250000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Tune around: voice is spread over the band
+64,12 m amateur 24950,24.950000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Tune around: voice is spread over the band
+65,10 m amateur 28400,28.400000,,0.000000,,88.5,88.5,023,NN,USB,1.00,,Tune around: voice is spread over the band

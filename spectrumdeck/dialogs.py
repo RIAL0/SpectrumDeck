@@ -1,0 +1,379 @@
+"""The smaller windows: channel lists, channel editor, recordings and SDR picker."""
+import os
+import shutil
+import subprocess
+import time
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+                             QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScroller, QTableWidget,
+                             QTableWidgetItem, QTextBrowser, QVBoxLayout)
+
+from . import channels as ch
+from . import devices, record
+
+YES = QMessageBox.StandardButton.Yes
+MINE = "My channels"
+
+
+def table(headers, stretch=0):
+    t = QTableWidget(0, len(headers))
+    t.setHorizontalHeaderLabels(headers)
+    t.verticalHeader().hide()
+    t.verticalHeader().setDefaultSectionSize(28)
+    t.setShowGrid(False)
+    t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    h = t.horizontalHeader()
+    h.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    h.setHighlightSections(False)
+    for i in range(len(headers)):
+        h.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == stretch
+                               else QHeaderView.ResizeMode.ResizeToContents)
+    return t
+
+
+def fill(t, rows):
+    keep, scroll = t.currentRow(), t.verticalScrollBar().value()
+    t.setRowCount(len(rows))
+    for r, row in enumerate(rows):
+        for c, v in enumerate(row):
+            it = t.item(r, c)
+            if it is None:
+                t.setItem(r, c, QTableWidgetItem(str(v)))
+            elif it.text() != str(v):
+                it.setText(str(v))
+    if 0 <= keep < len(rows):
+        t.setCurrentCell(keep, 0)
+    t.verticalScrollBar().setValue(scroll)
+
+
+def start(*cmd):
+    """Run a desktop program on its own. Returns False if it is missing."""
+    if not shutil.which(cmd[0]):
+        return False
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    return True
+
+
+def open_folder(path):
+    os.makedirs(path, exist_ok=True)
+    return start("pcmanfm", path) or start("xdg-open", path)
+
+
+def open_table(path):
+    return any(start(p, path) for p in ("localc", "gnumeric", "mousepad", "xdg-open"))
+
+
+class Box(QDialog):
+    def __init__(self, win, title, w=860, h=520):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle(title)
+        self.resize(w, h)
+        self.v = QVBoxLayout(self)
+        self.v.setSpacing(8)
+
+    def buttons(self, *items):
+        """items: (text, slot) or None for a gap"""
+        row, out = QHBoxLayout(), []
+        for it in items:
+            if it is None:
+                row.addStretch()
+                continue
+            b = QPushButton(it[0])
+            b.setAutoDefault(False)
+            b.clicked.connect(lambda _, f=it[1]: f())
+            row.addWidget(b)
+            out.append(b)
+        self.v.addLayout(row)
+        return out
+
+    def ask(self, title, text):
+        return QMessageBox.question(self, title, text) == YES
+
+    def warn(self, title, text):
+        QMessageBox.warning(self, title, text)
+
+
+class KeysBox(Box):
+    """The key list. Scrolls with the arrows, Page Up/Down, the trackball or a finger."""
+
+    def __init__(self, win, html):
+        super().__init__(win, "Keys", 720, 560)
+        t = QTextBrowser()
+        t.setHtml(html)
+        t.setStyleSheet("QTextBrowser { border:0; font-size:16px }")
+        QScroller.grabGesture(t.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
+        self.text = t
+        self.v.addWidget(t, 1)
+        self.buttons(None, ("Close", self.accept))
+        t.setFocus()
+
+
+class ListsBox(Box):
+    def __init__(self, win):
+        super().__init__(win, "Channel lists")
+        self.t = table(["List", "Channels", "File", "Changed"])
+        self.t.cellDoubleClicked.connect(lambda *_: self.show_it())
+        self.v.addWidget(self.t, 1)
+        self.note = QLabel(f"Lists are CSV files in {win.folder}\nTo edit in bulk: Export, change the file in a "
+                           "spreadsheet, then Import it over the same list. The old version is kept as a backup.")
+        self.note.setWordWrap(True)
+        self.v.addWidget(self.note)
+        self.buttons(("Import...", self.import_), ("Export...", self.export), ("Open file", self.edit), None,
+                     ("Remove", self.remove), ("Backups...", self.backups))
+        self.buttons(("Open folder", lambda: open_folder(win.folder)), ("Find FM stations", self.fm), None,
+                     ("Show list", self.show_it), ("Close", self.accept))
+        self.refresh()
+
+    def refresh(self, select=None):
+        files = ch.files(self.win.folder)
+        self.names = list(files)
+        fill(self.t, [(n, len(self.win.lists.get(n, [])) or "unreadable", os.path.basename(p),
+                       time.strftime("%d %b %Y %H:%M", time.localtime(os.path.getmtime(p)))) for n, p in files.items()])
+        if self.names:
+            k = self.names.index(select) if select in self.names else max(0, self.t.currentRow())
+            self.t.setCurrentCell(min(k, len(self.names) - 1), 0)
+
+    def chosen(self):
+        r = self.t.currentRow()
+        if not 0 <= r < len(self.names):
+            return None, None
+        return self.names[r], ch.files(self.win.folder).get(self.names[r])
+
+    def import_(self, where=None):
+        path, _ = QFileDialog.getOpenFileName(self, "Import a channel list (CSV)",
+                                              where or os.path.expanduser("~/Documents"), "Channel files (*.csv *.CSV)")
+        if not path:
+            return
+        try:
+            n = len(ch.load_csv(path)[0])
+        except (OSError, ValueError) as e:
+            self.warn("Not imported", f"{os.path.basename(path)}: {e}")
+            return
+        name, new = ch.title(path), f'As a new list, "{ch.title(path)}"'
+        opts = [f'Replace "{x}"' for x in self.names]
+        if name not in self.names:
+            opts.insert(0, new)
+        pick, ok = QInputDialog.getItem(self, "Import", f"{os.path.basename(path)} has {n} channels. Import it:", opts,
+                                        self.names.index(name) if name in self.names else 0, False)
+        if not ok:
+            return
+        target = name if pick == new else pick[len('Replace "'):-1]
+        try:
+            name, chans, bad, kept = ch.import_file(path, self.win.folder, target)
+        except (OSError, ValueError) as e:
+            self.warn("Not imported", str(e))
+            return
+        self.win.reload(name)
+        self.refresh(name)
+        self.note.setText(f"Imported {len(chans)} channels into {name}."
+                          + (f" {len(bad)} lines were skipped: {'; '.join(bad[:3])}." if bad else "")
+                          + (f" The old version is in {kept}" if kept else ""))
+
+    def export(self):
+        name, src = self.chosen()
+        if not src:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, f"Export {name}", os.path.expanduser(f"~/Documents/{name}.csv"),
+                                              "Channel files (*.csv)")
+        if not path:
+            return
+        path += "" if path.lower().endswith(".csv") else ".csv"
+        try:
+            if os.path.realpath(path) != os.path.realpath(src):
+                shutil.copyfile(src, path)
+        except OSError as e:
+            self.warn("Not exported", e.strerror)
+            return
+        self.note.setText(f"Exported to {path}\nIt keeps the format it came in, so the radio's software can read it too.")
+
+    def edit(self):
+        name, src = self.chosen()
+        if src:
+            self.note.setText(f"Opened {src}\nSpectrumDeck reloads it when you save." if open_table(src)
+                              else f"No program found to open it. The file is {src}")
+
+    def remove(self):
+        name, src = self.chosen()
+        if src and self.ask("Remove list?", f'Remove "{name}" from SpectrumDeck? A copy stays in Backups.'):
+            kept = ch.backup(src)
+            os.remove(src)
+            self.win.reload()
+            self.refresh()
+            self.note.setText(f"Removed {name}. The copy is {kept}")
+
+    def backups(self):
+        d = os.path.join(os.path.dirname(self.win.folder.rstrip("/")), "backups")
+        os.makedirs(d, exist_ok=True)
+        self.import_(d)
+
+    def show_it(self):
+        name, _ = self.chosen()
+        if name:
+            self.win.show_list(name)
+            self.accept()
+
+    def fm(self):
+        self.accept()
+        self.win.start_fm()
+
+
+class ChannelBox(Box):
+    """Save a new channel, or edit or delete one in its own file."""
+
+    def __init__(self, win, channel, editing):
+        super().__init__(win, "Edit channel" if editing else "Save channel", 460, 260)
+        self.c, self.editing = channel, editing
+        form = QFormLayout()
+        self.name, self.freq = QLineEdit(channel.name), QLineEdit(f"{channel.freq / 1e6:.6f}".rstrip("0").rstrip("."))
+        self.mode, self.where = QComboBox(), QComboBox()
+        self.mode.addItems(ch.MODES)
+        self.mode.setCurrentText(channel.mode)
+        form.addRow("Name", self.name)
+        form.addRow("Frequency, MHz", self.freq)
+        form.addRow("Mode", self.mode)
+        if editing:
+            form.addRow("List", QLabel(ch.title(channel.path)))
+        else:
+            names = list(ch.files(win.folder))
+            self.where.addItems(names + ([] if MINE in names else [MINE]))
+            self.where.setCurrentText(MINE)
+            form.addRow("Save in", self.where)
+        self.v.addLayout(form)
+        self.v.addStretch()
+        self.buttons(*([("Delete channel", self.delete)] if editing else []), None, ("Cancel", self.reject),
+                     ("Save", self.save))
+        self.name.returnPressed.connect(self.save)
+        self.name.selectAll()
+
+    def save(self):
+        try:
+            f = round(float(self.freq.text().replace(",", ".")) * 1e6)
+            if not 0 < f < 7e9:
+                raise ValueError
+        except ValueError:
+            self.warn("Not saved", "Type the frequency in MHz, such as 156.8")
+            return
+        c = ch.Channel(self.name.text().strip() or f"{f / 1e6:.4f}", f, self.mode.currentText(), step=self.c.step,
+                       comment=self.c.comment)
+        try:
+            if self.editing:
+                ch.edit_csv(self.c, c)
+                name = ch.title(self.c.path)
+            else:
+                name = self.where.currentText()
+                ch.append_csv(ch.files(self.win.folder).get(name) or os.path.join(self.win.folder, f"10 {name}.csv"), c)
+        except (OSError, ValueError) as e:
+            self.warn("Not saved", str(e))
+            return
+        self.done_with(name, f"Saved {c.name} in {name}.", f)
+
+    def delete(self):
+        name = ch.title(self.c.path)
+        if not self.ask("Delete channel?", f'Delete "{self.c.name}" from {name}? The current list is backed up first.'):
+            return
+        try:
+            ch.backup(self.c.path)
+            ch.edit_csv(self.c, None)
+        except (OSError, ValueError) as e:
+            self.warn("Not deleted", str(e))
+            return
+        self.done_with(name, f"Deleted {self.c.name} from {name}.")
+
+    def done_with(self, name, text, freq=None):
+        self.win.reload(self.win.pick.currentText() if self.editing else name)
+        if freq:
+            self.win.engine.tune(freq, self.mode.currentText())
+            self.win.match()
+            self.win.reveal()
+        self.win.say(text)
+        self.accept()
+
+
+class RecordingsBox(Box):
+    def __init__(self, win):
+        super().__init__(win, "Recordings")
+        self.t = table(["Name", "Kind", "Size", "Recorded"])
+        self.t.cellDoubleClicked.connect(lambda *_: self.play())
+        self.v.addWidget(self.t, 1)
+        self.note = QLabel(f"Saved in {record.HOME}\nAudio is WAV. Raw signals are SigMF, which SDR++, GNU Radio and "
+                           "inspectrum can open. Logs are CSV.")
+        self.note.setWordWrap(True)
+        self.v.addWidget(self.note)
+        self.player = None
+        self.buttons(("Play", self.play), ("Export...", self.export), ("Delete", self.delete), None,
+                     ("Open folder", lambda: open_folder(record.HOME)), ("Close", self.accept))
+        self.refresh()
+
+    def refresh(self):
+        self.items = record.listing()
+        fill(self.t, [(n, {"Audio": "Audio", "Signals": "Raw signal", "Logs": "Log"}[k],
+                       f"{s / 1e6:.1f} MB" if s > 1e5 else f"{s / 1e3:.0f} kB", time.strftime("%d %b %H:%M", time.localtime(t)))
+                      for k, n, _, s, t in self.items])
+        if self.items:
+            self.t.setCurrentCell(max(0, min(self.t.currentRow(), len(self.items) - 1)), 0)
+
+    def chosen(self):
+        r = self.t.currentRow()
+        return self.items[r] if 0 <= r < len(self.items) else None
+
+    def halt(self):
+        if self.player and self.player.poll() is None:
+            self.player.terminate()
+        self.player = None
+
+    def play(self):
+        it, busy = self.chosen(), self.player and self.player.poll() is None
+        self.halt()
+        if not it or busy:                  # a second press stops
+            return
+        if it[0] == "Audio":
+            self.player = subprocess.Popen([shutil.which("pw-play") or "paplay", it[2]], stderr=subprocess.DEVNULL)
+            self.note.setText(f"Playing {it[1]}. Press Play again to stop. Turn SpectrumDeck's volume down to hear it alone.")
+        elif it[0] == "Logs":
+            open_table(it[2])
+        else:
+            self.note.setText("Raw signals can't be played here. Open the file in SDR++ or GNU Radio.")
+
+    def export(self):
+        it = self.chosen()
+        if not it:
+            return
+        d = QFileDialog.getExistingDirectory(self, "Copy to folder", os.path.expanduser("~"))
+        if not d:
+            return
+        try:
+            for p in record.parts(it[2]):
+                shutil.copyfile(p, record.unique(os.path.join(d, os.path.basename(p))))
+        except OSError as e:
+            self.warn("Not exported", e.strerror)
+            return
+        self.note.setText(f"Copied {it[1]} to {d}")
+
+    def delete(self):
+        it = self.chosen()
+        if it and self.ask("Delete recording?", f"Delete {it[1]}? This can't be undone."):
+            self.halt()
+            for p in record.parts(it[2]):
+                os.remove(p)
+            self.refresh()
+
+    def done(self, r):
+        self.halt()
+        super().done(r)
+
+
+def pick_source(win):
+    opts = devices.choices()
+    keys = [k for k, _ in opts]
+    cur = keys.index(win.engine.source) if win.engine.source in keys else 0
+    pick, ok = QInputDialog.getItem(win, "Choose the SDR", "Receive with (plug an external SDR in first):",
+                                    [t for _, t in opts], cur, False)
+    if ok:
+        k = keys[[t for _, t in opts].index(pick)]
+        if k != win.engine.source:
+            win.change_source(k)

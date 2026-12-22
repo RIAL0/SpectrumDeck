@@ -1,0 +1,1225 @@
+"""SpectrumDeck window: channel list, spectrum, waterfall and instruments. Laid out for 1280x720."""
+import math
+import os
+import threading
+import time
+from collections import deque
+
+import numpy as np
+from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QMainWindow, QPushButton, QSlider, QStackedWidget,
+                             QStyledItemDelegate, QVBoxLayout, QWidget)
+
+from . import channels as ch
+from . import dialogs
+from .dsp import FFT_N
+from .fmfind import find_fm
+
+BG, PANEL, RAISED, LINE = "#15171b", "#1c1f25", "#272b33", "#343944"
+TEXT, DIM, AMBER, CYAN, GREEN, RED = "#eceae4", "#a0a5ae", "#ffb03a", "#6cc7dc", "#7bd88f", "#ff6b5e"
+SANS, MONO = "Lato", "DejaVu Sans Mono"
+SPANS = [None, 500e3, 200e3, 50e3]
+ALL = "All lists"
+HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
+<tr><td><b>Up / Down</b></td><td>previous / next channel</td></tr>
+<tr><td><b>Left / Right</b></td><td>tune down / up one step</td></tr>
+<tr><td><b>Tab</b></td><td>next channel list</td></tr>
+<tr><td><b>0-9 and .</b></td><td>type a frequency in MHz, then Enter</td></tr>
+<tr><td><b>Space</b></td><td>start / stop scanning this list</td></tr>
+<tr><td><b>N</b></td><td>scanning: move on now, and check this channel again next time round</td></tr>
+<tr><td><b>X</b></td><td>scanning: skip this channel until the scan restarts</td></tr>
+<tr><td><b>[ &nbsp; ]</b></td><td>squelch down / up (0 is always open)</td></tr>
+<tr><td><b>- &nbsp; =</b></td><td>volume down / up</td></tr>
+<tr><td><b>M</b></td><td>change mode</td></tr>
+<tr><td><b>Z</b></td><td>zoom the spectrum</td></tr>
+<tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
+<tr><td><b>G / A</b></td><td>step the gain by hand / automatic gain</td></tr>
+<tr><td><b>/</b></td><td>search channels</td></tr>
+<tr><td><b>S / E</b></td><td>save this frequency to a list / edit or delete this channel</td></tr>
+<tr><td><b>L</b></td><td>channel lists: import, export, backups</td></tr>
+<tr><td><b>P</b></td><td>radio on / off</td></tr>
+<tr><td><b>R</b></td><td>record what you hear</td></tr>
+<tr><td><b>Q</b></td><td>record the raw signal (about 140 MB a minute)</td></tr>
+<tr><td><b>C</b></td><td>recordings</td></tr>
+<tr><td><b>B</b></td><td>signals page: Wi-Fi, Bluetooth, LoRa, APRS, sub-GHz, band sweep</td></tr>
+<tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
+<tr><td><b>F</b></td><td>full screen</td></tr></table>
+<p>Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
+<p>On the Signals page: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
+<b>Esc</b> goes back.</p>"""
+
+
+def font(size, mono=False, bold=False):
+    f = QFont(MONO if mono else SANS)
+    f.setPixelSize(size)
+    f.setBold(bold)
+    return f
+
+
+STOPS = [(0, (12, 14, 20)), (38, (22, 34, 74)), (82, (24, 92, 150)), (122, (32, 168, 160)), (160, (126, 211, 96)),
+         (196, (255, 202, 58)), (228, (255, 112, 60)), (255, (255, 240, 226))]
+FULL_DB = 36.0              # signal above the noise floor that reaches the top of the colour scale
+
+
+def _colormap():
+    xs = [s[0] for s in STOPS]
+    rgb = [np.interp(np.arange(256), xs, [s[1][k] for s in STOPS]).astype(np.uint32) for k in range(3)]
+    return (0xFF << 24 | rgb[0] << 16 | rgb[1] << 8 | rgb[2]).astype(np.uint32)
+
+
+CMAP = _colormap()
+
+
+def heat(db_above):
+    """Colour index 0-255 of a level above the noise floor. The curve lifts weak signals."""
+    return np.clip((db_above - 1.0) / FULL_DB, 0, 1) ** 0.8 * 255
+
+
+def heat_brush(y, floor, alpha=255):
+    """Vertical gradient that gives a trace the waterfall's colours. y maps dB to pixels."""
+    g = QLinearGradient(0, y(floor + 1 + FULL_DB), 0, y(floor + 1))
+    for k in range(13):
+        v = int(CMAP[int((1 - k / 12) ** 0.8 * 255)])
+        c = QColor(v >> 16 & 255, v >> 8 & 255, v & 255, alpha)
+        if k >= 10:                         # keep the noise itself readable on the dark panel
+            c = QColor(58, 110, 150, alpha)
+        g.setColorAt(k / 12, c)
+    return QBrush(g)
+
+
+def to_pixels(row, a, b, width):
+    """Max-pool bins a..b of a spectrum row onto `width` pixels. Bins outside the row read as 0."""
+    idx = np.floor(np.linspace(a, b, width + 1)).astype(int)
+    out = np.zeros(width, row.dtype)
+    ok = (idx[:-1] >= 0) & (idx[:-1] < len(row))
+    if not ok.any():
+        return out
+    if b - a <= width:
+        out[ok] = row[idx[:-1][ok]]
+    else:
+        s = idx[:-1][ok]
+        end = min(idx[np.nonzero(ok)[0][-1] + 1], len(row))
+        out[ok] = np.maximum.reduceat(row[:end], s)
+    return out
+
+
+def polyline(ys):
+    """QPolygonF with x = 0, 1, 2..., filled through its buffer: far faster than a list of points."""
+    n = len(ys)
+    poly = QPolygonF([QPointF()] * n)
+    ptr = poly.data()
+    ptr.setsize(n * 16)
+    xy = np.frombuffer(ptr, np.float64).reshape(n, 2)
+    xy[:, 0] = np.arange(n)
+    xy[:, 1] = ys
+    return poly
+
+
+class ChannelDelegate(QStyledItemDelegate):
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def sizeHint(self, opt, index):
+        return QSize(100, 30 if index.data(Qt.ItemDataRole.UserRole) is None else 46)
+
+    def paint(self, p, opt, index):
+        i, r = index.data(Qt.ItemDataRole.UserRole), opt.rect
+        if i is None:
+            p.setFont(font(13, bold=True))
+            p.setPen(QColor(DIM))
+            p.drawText(r.adjusted(12, 6, -8, 0), Qt.AlignmentFlag.AlignVCenter, index.data())
+            return
+        c, current = self.win.chans[i], i == self.win.current
+        if current:
+            p.fillRect(r, QColor(RAISED))
+            p.fillRect(QRect(r.left(), r.top(), 4, r.height()), QColor(AMBER))
+        body = QColor(TEXT if c.receivable else "#6d727c")
+        p.setPen(body)
+        p.setFont(font(16, bold=current))
+        name = p.fontMetrics().elidedText(c.name, Qt.TextElideMode.ElideRight, r.width() - 146)
+        p.drawText(r.adjusted(14, 4, -130, -14), Qt.AlignmentFlag.AlignVCenter, name)
+        p.setFont(font(15, mono=True))
+        p.setPen(QColor(AMBER) if current else body)
+        p.drawText(r.adjusted(0, 4, -12, -14), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                   f"{c.freq / 1e6:.4f}")
+        bar = QRectF(r.left() + 14, r.bottom() - 9, r.width() - 100, 4)
+        p.setFont(font(12))
+        p.setPen(QColor(DIM))
+        p.drawText(QRect(r.right() - 92, r.bottom() - 17, 80, 15), Qt.AlignmentFlag.AlignRight,
+                   ("skip " if c.skip else "") + c.mode if c.receivable else "no RX")
+        snr = self.win.near.get(i)
+        p.fillRect(bar, QColor("#262a31"))
+        if snr is not None and snr > 1:
+            hot = snr >= max(self.win.engine.squelch.threshold, 4)
+            p.fillRect(QRectF(bar.left(), bar.top(), bar.width() * min(1, snr / 40), 4),
+                       QColor(GREEN if hot else "#4b6470"))
+
+
+class View:
+    """The visible frequency range, shared by the spectrum and the waterfall."""
+
+    def __init__(self):
+        self.lo, self.fs, self.freq, self.span = 1e8, 1200000, 1e8, None
+
+    def range(self):
+        if self.span is None or self.span >= self.fs:
+            return self.lo - self.fs / 2, self.lo + self.fs / 2
+        half = self.span / 2
+        c = min(max(self.freq, self.lo - self.fs / 2 + half), self.lo + self.fs / 2 - half)
+        return c - half, c + half
+
+    def bins(self, lo=None):
+        a, b = self.range()
+        lo = self.lo if lo is None else lo
+        return tuple((f - lo) / self.fs * FFT_N + FFT_N / 2 for f in (a, b))
+
+
+class Tunable(QWidget):
+    tuned = pyqtSignal(float, float)            # frequency, Hz per pixel
+    panned = pyqtSignal(float)                  # Hz to move the view by, after a drag
+
+    def __init__(self, view):
+        super().__init__()
+        self.view = view
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.grab_x = None
+
+    def x_of(self, f):
+        a, b = self.view.range()
+        return (f - a) / (b - a) * self.width()
+
+    def mousePressEvent(self, e):
+        self.grab_x = e.position().x()
+
+    def mouseMoveEvent(self, e):
+        if self.grab_x is not None and abs(e.position().x() - self.grab_x) > 10:
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+
+    def mouseReleaseEvent(self, e):
+        if self.grab_x is None:
+            return
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        (a, b), moved = self.view.range(), e.position().x() - self.grab_x
+        self.grab_x, per_px = None, (b - a) / self.width()
+        if abs(moved) > 10:
+            self.panned.emit(-moved * per_px)
+        else:
+            self.tuned.emit(a + per_px * e.position().x(), per_px)
+
+
+class SpectrumPlot(Tunable):
+    labels = True               # draw the channel names
+
+    def __init__(self, view, win):
+        super().__init__(view)
+        self.win, self.avg, self.peak, self.floor, self.bw = win, None, None, -90.0, 11000
+        self.setMinimumHeight(150)
+
+    def reset(self):
+        self.avg = self.peak = None
+
+    def feed(self, psd, floor):
+        if self.avg is None:
+            self.avg, self.peak, self.floor = psd.copy(), psd.copy(), floor
+        self.avg += (psd - self.avg) * 0.35
+        self.peak = np.maximum(self.peak - 0.12, psd)
+        self.floor += (floor - self.floor) * 0.1
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        axis = h - 22
+        p.fillRect(self.rect(), QColor(PANEL))
+        top_db, bot_db = self.floor + 55, self.floor - 8
+
+        def y(v):
+            return 4 + (top_db - v) / (top_db - bot_db) * (axis - 4)
+        p.setFont(font(12))
+        for v in range(int(bot_db // 10 * 10) + 10, int(top_db), 10):
+            p.setPen(QColor("#2a2e36"))
+            p.drawLine(0, int(y(v)), w, int(y(v)))
+            p.setPen(QColor(DIM))
+            p.drawText(6, int(y(v)) - 2, f"{v}")
+        a, b = self.view.range()
+        step = next(s for s in (5e3, 10e3, 25e3, 50e3, 100e3, 200e3, 500e3, 1e6) if (b - a) / s <= 9)
+        f = math.ceil(a / step) * step
+        while f < b:
+            x = self.x_of(f)
+            p.setPen(QColor("#2a2e36"))
+            p.drawLine(int(x), 0, int(x), axis)
+            p.setPen(QColor(DIM))
+            if 30 < x < w - 30:
+                p.drawText(QRectF(x - 45, axis + 3, 90, 18), Qt.AlignmentFlag.AlignCenter, f"{f / 1e6:.3f}")
+            f += step
+        # tuned channel
+        fr, side = self.view.freq, {"USB": 1, "LSB": -1}.get(self.win.engine.mode, 0)
+        left = fr - self.bw / 2 if side == 0 else (fr if side > 0 else fr - self.bw)
+        x0, x1 = self.x_of(left), self.x_of(left + self.bw)
+        p.fillRect(QRectF(x0, 0, max(2, x1 - x0), axis), QColor(255, 176, 58, 46))
+        if self.avg is not None:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            ba, bb = self.view.bins()
+            pk = to_pixels(self.peak + 200, ba, bb, w) - 200
+            av = to_pixels(self.avg + 200, ba, bb, w) - 200
+            p.setPen(QPen(QColor("#4d5b66"), 1))
+            p.drawPolyline(polyline(y(np.clip(pk, bot_db, top_db))))
+            pts = polyline(y(np.clip(av, bot_db, top_db)))
+            path = QPainterPath()
+            path.addPolygon(pts)
+            path.lineTo(w, axis)
+            path.lineTo(0, axis)
+            p.fillPath(path, heat_brush(y, self.floor, 105))
+            p.setPen(QPen(heat_brush(y, self.floor), 1.4))
+            p.drawPolyline(pts)
+            thr = self.win.engine.squelch.threshold
+            if thr > 0:
+                yy = y(self.floor + thr)
+                p.setPen(QPen(QColor(AMBER), 1, Qt.PenStyle.DashLine))
+                p.drawLine(QPointF(max(0, x0 - 26), yy), QPointF(min(w, x1 + 26), yy))
+        # channel markers, labelled while there is room
+        p.setFont(font(12))
+        last = -99
+        for c in self.win.chans_sorted if self.labels else ():
+            if a < c.freq < b:
+                x = self.x_of(c.freq)
+                p.setPen(QColor(DIM))
+                p.drawLine(QPointF(x, 0), QPointF(x, 6))
+                tw = p.fontMetrics().horizontalAdvance(c.name)
+                if x - tw / 2 > last + 8 and x - tw / 2 > 34 and x + tw / 2 < w:
+                    p.drawText(QPointF(x - tw / 2, 19), c.name)
+                    last = x + tw / 2
+
+
+class Waterfall(Tunable):
+    KEEP = 420
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.rows, self.img, self.key, self.floor = deque(maxlen=self.KEEP), None, None, -90.0
+
+    @staticmethod
+    def pack(psd):
+        return np.clip((psd + 140) * 1.7, 1, 255).astype(np.uint8)
+
+    def shade(self, px):
+        v = px / 1.7 - 140 - self.floor
+        return np.where(px == 0, 0, heat(v)).astype(np.uint8)
+
+    def line(self, item, w):
+        lo, fs, row = item
+        if fs != self.view.fs:
+            return np.zeros(w, np.uint8)
+        a, b = self.view.bins(lo)
+        return self.shade(to_pixels(row, a, b, w))
+
+    def feed(self, psd, lo, fs, floor):
+        self.floor += (floor - self.floor) * (1.0 if not self.rows or self.rows[0][0] != lo else 0.1)
+        self.rows.appendleft((lo, fs, self.pack(psd)))
+        w, h = self.width(), self.height()
+        key = (w, h, self.view.range())
+        if self.img is None or key != self.key:
+            self.key, self.img = key, np.zeros((h, w), np.uint8)
+            for k, item in enumerate(self.rows):
+                if k >= h:
+                    break
+                self.img[k] = self.line(item, w)
+        else:
+            self.img[1:] = self.img[:-1].copy()
+            self.img[0] = self.line(self.rows[0], w)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        if self.img is None:
+            p.fillRect(self.rect(), QColor(BG))
+            return
+        h, w = self.img.shape
+        buf = CMAP[self.img]
+        p.drawImage(0, 0, QImage(buf.tobytes(), w, h, w * 4, QImage.Format.Format_RGB32))
+        x = self.x_of(self.view.freq)
+        p.setPen(QPen(QColor(255, 176, 58, 150), 1))
+        p.drawLine(QPointF(x, 0), QPointF(x, 10))
+
+
+class Instruments(QWidget):
+    """Signal needle, frequency error, deviation, CTCSS, converter load, audio scope and channel facts."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win, self.fr = win, None
+        self.needle = self.peak = 0.0
+        self.err = self.dev = 0.0
+        self.scope = np.zeros(1024)
+        self.setFixedWidth(262)
+
+    def feed(self, fr):
+        self.fr = fr
+        snr = max(0.0, fr["snr"])
+        self.needle += (snr - self.needle) * (0.5 if snr > self.needle else 0.2)
+        self.peak = max(self.peak - 0.25, snr)
+        if fr["open"] and fr["ferr"] is not None:
+            self.err += (fr["ferr"] - self.err) * 0.15
+            self.dev = max(fr["dev"], self.dev * 0.93)
+            if self.win.engine.mode == "AM":        # a carrier that fades to nothing reads as endless depth
+                self.dev = min(self.dev, 1.5)
+        self.scope = fr["audio"][:1024]
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor(PANEL))
+        w, h = self.width(), self.height()
+        if not self.fr:
+            return
+        fr, live = self.fr, self.fr["open"]
+        self.gauge(p, w, fr)
+        y, gap = 166, 42
+        mode = self.win.engine.mode
+        wide = mode == "WFM"
+        full = 50e3 if wide else 3e3
+        self.title(p, y, "Off frequency", f"{self.err / 1e3:+.2f} kHz" if live else "no signal", live)
+        bar = QRectF(14, y + 22, w - 28, 7)
+        p.fillRect(bar, QColor(RAISED))
+        mid = bar.center().x()
+        if live:
+            x = mid + max(-1, min(1, self.err / full)) * bar.width() / 2
+            good = abs(self.err) < full / 3
+            p.fillRect(QRectF(min(mid, x), bar.top(), max(2, abs(x - mid)), 8), QColor(CYAN if good else RED))
+        p.fillRect(QRectF(mid - 1, bar.top() - 3, 2, 14), QColor(DIM))
+        y += gap
+        if mode in ("USB", "LSB"):
+            self.title(p, y, "Deviation", "not used in SSB", False)
+        elif mode == "AM":
+            self.bar(p, y, "AM depth", f"{self.dev * 100:.0f} %", self.dev, [1.0], 1.2, live)
+        else:
+            top, marks = (100e3, [75e3]) if wide else (6e3, [2.5e3, 5e3])
+            self.bar(p, y, "Deviation", f"{self.dev / 1e3:.1f} kHz", self.dev, marks, top, live)
+        y += gap
+        tone, want = fr["tone"] if live else None, self.win.expected_tone()
+        text = f"{tone:.1f} Hz" if tone else "none"
+        self.title(p, y, "CTCSS tone", text, bool(tone))
+        if want:
+            p.setFont(font(13))
+            p.setPen(QColor(GREEN if tone and f"{tone:.1f}" == want else DIM))
+            p.drawText(QRectF(14, y + 18, w - 28, 18), Qt.AlignmentFlag.AlignRight, f"list says {want}")
+        y += gap - 4
+        load = fr["adc"]
+        self.bar(p, y, "Converter load", "overload" if fr["clip"] > 1e-3 else f"{load:.0f} dBFS", load + 60, [54], 60,
+                 True, bad=fr["clip"] > 1e-3)
+        y += gap
+        box = QRectF(14, y, w - 28, 50)
+        p.fillRect(box, QColor(BG))
+        p.setPen(QColor(DIM))
+        p.setFont(font(12))
+        p.drawText(box.adjusted(6, 2, 0, 0), "Audio")
+        p.setPen(QPen(QColor(GREEN if live else "#4b525c"), 1.2))
+        s = self.scope[::4]
+        k = box.height() / 2 * 0.92
+        p.drawPolyline(QPolygonF([QPointF(box.left() + i * box.width() / (len(s) - 1),
+                                          box.center().y() - float(v) * k) for i, v in enumerate(s)]))
+        self.facts(p, QRectF(14, y + 58, w - 28, h - y - 66))
+
+    def facts(self, p, box):
+        p.fillRect(box, QColor(BG))
+        name, rows = self.win.channel_facts()
+        p.setFont(font(15, bold=True))
+        p.setPen(QColor(AMBER))
+        inner = box.adjusted(8, 5, -8, 0)
+        p.drawText(inner, Qt.AlignmentFlag.AlignTop, p.fontMetrics().elidedText(
+            name, Qt.TextElideMode.ElideRight, int(inner.width())))
+        y, step = inner.top() + 23, 18
+        for k, v in rows:
+            if y + step > box.bottom():
+                break
+            p.setFont(font(13))
+            p.setPen(QColor(DIM))
+            p.drawText(QRectF(inner.left(), y, inner.width(), step), k)
+            left = p.fontMetrics().horizontalAdvance(k) + 10
+            p.setPen(QColor(TEXT))
+            p.drawText(QRectF(inner.left(), y, inner.width(), step), Qt.AlignmentFlag.AlignRight,
+                       p.fontMetrics().elidedText(v, Qt.TextElideMode.ElideRight, int(inner.width() - left)))
+            y += step
+
+    def title(self, p, y, name, value, on):
+        w = self.width()
+        p.setFont(font(14))
+        p.setPen(QColor(DIM))
+        p.drawText(QRectF(14, y, w, 20), name)
+        p.setFont(font(15, bold=on))
+        p.setPen(QColor(TEXT if on else DIM))
+        p.drawText(QRectF(14, y, w - 28, 20), Qt.AlignmentFlag.AlignRight, value)
+
+    def bar(self, p, y, name, value, v, marks, top, on, bad=False):
+        self.title(p, y, name, value if on else "no signal", on)
+        r = QRectF(14, y + 22, self.width() - 28, 7)
+        p.fillRect(r, QColor(RAISED))
+        if on:
+            p.fillRect(QRectF(r.left(), r.top(), r.width() * max(0, min(1, v / top)), 8),
+                       QColor(RED if bad or v > marks[-1] * 1.05 else CYAN))
+        for m in marks:
+            p.fillRect(QRectF(r.left() + r.width() * m / top - 1, r.top() - 3, 2, 14), QColor(DIM))
+
+    def gauge(self, p, w, fr):
+        cx, cy, rad, top = w / 2, 130, 106, 50.0
+
+        def ang(v):
+            return math.radians(150 - 120 * max(0, min(top, v)) / top)
+
+        def pt(v, r):
+            return QPointF(cx + r * math.cos(ang(v)), cy - r * math.sin(ang(v)))
+        box = QRectF(cx - rad, cy - rad, 2 * rad, 2 * rad)
+        thr = self.win.engine.squelch.threshold
+        p.setPen(QPen(QColor(LINE), 5, cap=Qt.PenCapStyle.FlatCap))
+        p.drawArc(box, 30 * 16, 120 * 16)
+        p.setPen(QPen(QColor(GREEN), 5, cap=Qt.PenCapStyle.FlatCap))
+        a0 = 150 - 120 * min(thr, top) / top
+        if self.needle >= thr:
+            p.drawArc(box, int((150 - 120 * min(self.needle, top) / top) * 16),
+                      int((a0 - 150 + 120 * min(self.needle, top) / top) * 16))
+        p.setFont(font(12))
+        for v in range(0, 51, 10):
+            p.setPen(QPen(QColor(DIM), 1.5))
+            p.drawLine(pt(v, rad - 5), pt(v, rad - 13))
+            q = pt(v, rad - 25)
+            p.drawText(QRectF(q.x() - 15, q.y() - 9, 30, 18), Qt.AlignmentFlag.AlignCenter, str(v))
+        p.setPen(QPen(QColor(AMBER), 3))
+        p.drawLine(pt(thr, rad + 4), pt(thr, rad - 6))
+        p.setPen(QPen(QColor("#6b7480"), 2))
+        p.drawLine(pt(self.peak, rad + 4), pt(self.peak, rad - 4))
+        p.setPen(QPen(QColor(TEXT), 2.4, cap=Qt.PenCapStyle.RoundCap))
+        p.drawLine(pt(self.needle, 34), pt(self.needle, rad - 8))
+        p.setFont(font(20, bold=True))
+        p.setPen(QColor(TEXT))
+        p.drawText(QRectF(0, cy - 22, w, 26), Qt.AlignmentFlag.AlignCenter, f"{fr['snr']:.0f} dB")
+        p.setFont(font(13))
+        p.setPen(QColor(DIM))
+        p.drawText(QRectF(0, cy + 4, w, 18), Qt.AlignmentFlag.AlignCenter, f"above noise, {fr['level']:.0f} dBFS")
+
+
+class MainWindow(QMainWindow):
+    fm_done = pyqtSignal(object)
+    fm_step = pyqtSignal(int)
+
+    def __init__(self, engine, folder, settings):
+        super().__init__()
+        self.engine, self.folder, self.settings = engine, folder, settings
+        self.view = View()
+        self.chans, self.chans_sorted, self.current, self.near, self.entry = [], [], None, {}, ""
+        self.finding, self.ticks = False, 0
+        self.heard, self.was_open, self.sig_files = {}, False, None
+        self.notice, self.notice_ticks = "", 0
+        self.setWindowTitle("SpectrumDeck")
+        self.build()
+        self.fm_done.connect(self.fm_finished)
+        self.fm_step.connect(lambda n: self.say(f"Searching for FM stations: {n} %"))
+        self.reload(settings.get("list"))
+        engine.volume = settings.get("volume", 0.6)
+        engine.squelch.threshold = settings.get("squelch", 6)
+        self.vol.setValue(int(engine.volume * 100))
+        self.sql.setValue(int(engine.squelch.threshold))
+        self.restore(settings.get("freq"), settings.get("mode"))
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(40)
+
+    # ---- layout ----
+    def build(self):
+        self.setStyleSheet(f"""
+            QWidget {{ background:{BG}; color:{TEXT}; font-family:{SANS}; font-size:15px }}
+            QListWidget {{ background:{PANEL}; border:0; outline:0 }}
+            QComboBox, QLineEdit {{ background:{RAISED}; border:1px solid {LINE}; border-radius:4px; padding:5px 8px }}
+            QLineEdit:focus, QComboBox:focus {{ border-color:{AMBER} }}
+            QComboBox QAbstractItemView {{ background:{RAISED}; selection-background-color:{LINE} }}
+            QPushButton {{ background:{RAISED}; border:1px solid {LINE}; border-radius:4px; padding:6px 11px }}
+            QPushButton:hover {{ border-color:{DIM} }} QPushButton:pressed {{ background:{LINE} }}
+            QPushButton:checked {{ background:{AMBER}; color:#1a1206; border-color:{AMBER} }}
+            QPushButton:disabled {{ color:#6d727c }}
+            QSlider::groove:horizontal {{ height:6px; background:{RAISED}; border-radius:3px }}
+            QSlider::sub-page:horizontal {{ background:{AMBER}; border-radius:3px }}
+            QSlider::handle:horizontal {{ width:16px; margin:-6px 0; border-radius:8px; background:{TEXT} }}
+            QTableWidget {{ background:{PANEL}; border:0; gridline-color:{LINE} }}
+            QTableWidget::item:selected {{ background:{RAISED}; color:{AMBER} }}
+            QHeaderView::section {{ background:{BG}; color:{DIM}; border:0; padding:5px 6px }}
+            QScrollBar:vertical {{ background:{PANEL}; width:10px }}
+            QScrollBar::handle:vertical {{ background:{LINE}; min-height:30px; border-radius:5px }}
+            QScrollBar::add-line, QScrollBar::sub-line {{ height:0 }}""")
+        root = QWidget()
+        self.pages = QStackedWidget()
+        self.setCentralWidget(self.pages)
+        self.pages.addWidget(root)
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        left = QVBoxLayout()
+        left.setContentsMargins(8, 8, 0, 8)
+        left.setSpacing(6)
+        self.pick = QComboBox()
+        self.pick.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.pick.activated.connect(lambda: self.show_list(self.pick.currentText()))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search  ( / )")
+        self.search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.search.textChanged.connect(self.fill)
+        self.search.returnPressed.connect(self.search_done)
+        self.list = QListWidget()
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.setItemDelegate(ChannelDelegate(self))
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.list.itemClicked.connect(self.clicked)
+        files = QGridLayout()
+        files.setSpacing(5)
+        for k, (text, slot) in enumerate((("Lists (L)", self.open_lists), ("Edit (E)", self.edit_channel),
+                                          ("Signals (B)", self.open_signals), ("SDR (O)", self.open_source),
+                                          ("Files (C)", self.open_recordings), ("Keys (?)", self.help))):
+            files.addWidget(self.button(text, slot), k // 3, k % 3)
+        for w in (self.pick, self.search):
+            left.addWidget(w)
+        left.addWidget(self.list, 1)
+        left.addLayout(files)
+        lw = QWidget()
+        lw.setLayout(left)
+        lw.setFixedWidth(312)
+        outer.addWidget(lw)
+
+        mid = QVBoxLayout()
+        mid.setContentsMargins(8, 6, 8, 8)
+        mid.setSpacing(6)
+        head = QHBoxLayout()
+        self.freq_l = QLabel()
+        self.freq_l.setFont(font(44, mono=True, bold=True))
+        self.freq_l.setStyleSheet(f"font-family:'{MONO}'; font-size:44px; font-weight:bold; color:{AMBER}")
+        side = QVBoxLayout()
+        side.setSpacing(0)
+        self.name_l, self.info_l = QLabel(), QLabel()
+        self.name_l.setStyleSheet("font-size:20px; font-weight:bold")
+        self.info_l.setStyleSheet(f"color:{DIM}")
+        side.addStretch()
+        side.addWidget(self.name_l)
+        side.addWidget(self.info_l)
+        side.addStretch()
+        self.state_l = QLabel()
+        self.state_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.b_power = self.button("Radio on", self.toggle_power)
+        self.b_rec = self.button("Record", self.toggle_record)
+        for b in (self.b_power, self.b_rec):
+            b.setCheckable(True)
+            b.setMinimumWidth(92)
+        self.b_power.setChecked(True)
+        self.b_rec.setStyleSheet(f"QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
+        corner = QGridLayout()
+        corner.setSpacing(4)
+        corner.addWidget(self.state_l, 0, 0, 1, 2)
+        corner.addWidget(self.b_power, 1, 0)
+        corner.addWidget(self.b_rec, 1, 1)
+        head.addWidget(self.freq_l)
+        head.addSpacing(12)
+        head.addLayout(side, 1)
+        head.addLayout(corner)
+        mid.addLayout(head)
+        self.plot, self.fall = SpectrumPlot(self.view, self), Waterfall(self.view)
+        for w in (self.plot, self.fall):
+            w.tuned.connect(self.click_tune)
+            w.panned.connect(self.pan)
+        mid.addWidget(self.plot, 5)
+        mid.addWidget(self.fall, 6)
+        self.msg = QLabel()
+        self.msg.setWordWrap(True)
+        self.msg.setStyleSheet(f"background:{RAISED}; border-radius:4px; padding:7px 10px")
+        self.msg.hide()
+        mid.addWidget(self.msg)
+
+        ctl = QHBoxLayout()
+        ctl.setSpacing(6)
+        self.b_scan = self.button("Scan", self.toggle_scan)
+        self.b_scan.setCheckable(True)
+        self.b_next = self.button("Next (N)", self.scan_next)
+        self.b_skip = self.button("Skip (X)", self.scan_skip)
+        self.b_mode = self.button("", self.next_mode)
+        self.b_zoom = self.button("", self.next_span)
+        self.b_gain = self.button("", self.next_gain)
+        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_zoom, self.b_gain):
+            ctl.addWidget(b)
+        self.sql_l, self.sql = self.slider(ctl, 0, 30, self.set_sql)
+        self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
+        mid.addLayout(ctl)
+        outer.addLayout(mid, 1)
+        self.inst = Instruments(self)
+        outer.addWidget(self.inst)
+        from .signals_ui import SignalsPage
+        self.sig = SignalsPage(self)
+        self.pages.addWidget(self.sig)
+
+    def button(self, text, slot):
+        b = QPushButton(text)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.clicked.connect(lambda: slot())
+        return b
+
+    def slider(self, row, lo, hi, slot):
+        lab, s = QLabel(), QSlider(Qt.Orientation.Horizontal)
+        lab.setMinimumWidth(80)
+        lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        s.setRange(lo, hi)
+        s.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        s.valueChanged.connect(slot)
+        row.addWidget(lab)
+        row.addWidget(s, 1)
+        return lab, s
+
+    # ---- lists ----
+    def stamp(self):
+        """Changes whenever a list file does, so edits made in another program are picked up."""
+        out = []
+        for p in ch.files(self.folder).values():
+            try:
+                st = os.stat(p)
+                out.append((p, st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+        return out
+
+    def watch_files(self):
+        now = self.stamp()
+        if now != self.sig_files and now == getattr(self, "sig_last", None) and not self.finding:   # settled
+            self.reload(self.pick.currentText())
+            self.say("Channel lists reloaded.")
+        self.sig_last = now
+
+    def reload(self, want=None):
+        self.sig_files = self.stamp()
+        self.lists, bad = ch.load_dir(self.folder)
+        if bad:
+            self.say("Channel files: " + "; ".join(bad[:3]) + (f" and {len(bad) - 3} more" if len(bad) > 3 else ""), 250)
+        if not self.lists:
+            self.say(f"No channel lists yet. Press L to import a CHIRP or CPS file", 500)
+        self.pick.clear()
+        self.menu = {}                      # each radio list, followed by the radio's own scan lists
+        for n, v in self.lists.items():
+            self.menu[n] = v
+            for g, members in ch.scan_lists(n, v).items():
+                self.menu[g if g not in self.menu else f"{g} ({n})"] = members
+        self.pick.addItems(list(self.menu) + ([ALL] if len(self.lists) > 1 else []))
+        names = [self.pick.itemText(i) for i in range(self.pick.count())]
+        self.show_list(want if want in names else (names[0] if names else ""))
+
+    def show_list(self, name):
+        self.stop_scan()
+        self.pick.setCurrentText(name)
+        self.chans = [c for v in self.lists.values() for c in v] if name == ALL else list(self.menu.get(name, []))
+        self.chans_sorted = sorted(self.chans, key=lambda c: c.freq)
+        self.plan = ch.plan_windows(self.chans, self.engine.fs)
+        self.near = {}
+        self.engine.watch = [(c.freq, ch.MODE_BW[c.mode], {"USB": 1, "LSB": -1}.get(c.mode, 0)) for c in self.chans]
+        self.match()
+        self.fill()
+
+    def fill(self):
+        words = self.search.text().lower().split()
+        self.list.clear()
+        self.items, self.order = {}, []
+        by_band = {}
+        for i, c in enumerate(self.chans):
+            hay = f"{c.name} {c.freq / 1e6:.4f} {c.comment} {c.mode} {c.source}".lower()
+            if all(w in hay for w in words):
+                by_band.setdefault(ch.band_of(c.freq), []).append(i)
+        for b in sorted(by_band):
+            self.list.addItem(QListWidgetItem(ch.BANDS[b][0]))
+            for i in by_band[b]:
+                it = QListWidgetItem(self.chans[i].name)
+                it.setData(Qt.ItemDataRole.UserRole, i)
+                self.list.addItem(it)
+                self.items[i] = it
+                self.order.append(i)
+        self.reveal()
+
+    def reveal(self):
+        if self.current in self.items:
+            self.list.scrollToItem(self.items[self.current])
+
+    def match(self):
+        """Point `current` at the list entry for the tuned frequency, if there is one."""
+        cur = self.current
+        if cur is not None and cur < len(self.chans) and abs(self.chans[cur].freq - self.engine.freq) < 1:
+            return
+        self.current = next((i for i, c in enumerate(self.chans) if abs(c.freq - self.engine.freq) < 1), None)
+
+    def clicked(self, item):
+        i = item.data(Qt.ItemDataRole.UserRole)
+        if i is not None:
+            self.go(i)
+
+    def search_done(self):
+        self.setFocus()
+        if self.order:
+            self.go(self.order[0])
+
+    # ---- tuning ----
+    def go(self, i):
+        self.stop_scan()
+        c = self.chans[i]
+        self.current = i
+        if not c.receivable and self.sig.tab_for(c) in (0, 1):
+            self.sig.open(self.sig.tab_for(c))      # no SDR here for 2.4/5 GHz: show the finder instead
+            self.say(f"Seeing the spectrum at {c.freq / 1e6:.0f} MHz needs a HackRF (press O).", 200)
+            return
+        if not c.receivable:
+            self.say(f"{c.name} is outside this SDR's range ({self.reach()}). Press O to choose another.")
+            return
+        lo = next((lo for lo, group in self.plan if i in group), None)
+        self.engine.tune(c.freq, c.mode, lo=lo)
+        self.reveal()
+
+    @staticmethod
+    def reach():
+        return " to ".join(f"{f / 1e6:g} MHz" if f < 2e9 else f"{f / 1e9:g} GHz" for f in ch.RANGE)
+
+    def restore(self, freq, mode):
+        if freq and mode in ch.MODES and ch.RANGE[0] <= freq <= ch.RANGE[1]:
+            self.engine.tune(freq, mode)
+            self.match()
+            if self.current is not None:
+                self.go(self.current)
+        elif any(c.receivable for c in self.chans):
+            self.go(next(i for i in self.order if self.chans[i].receivable))
+
+    def tune_free(self, f, mode=None):
+        self.stop_scan()
+        if not ch.RANGE[0] <= f <= ch.RANGE[1]:
+            self.say(f"This SDR covers {self.reach()}.")
+            return
+        self.engine.tune(f, mode or self.engine.mode)
+        self.current = None
+        self.match()
+        self.reveal()
+
+    def click_tune(self, f, per_px):
+        near = min(self.chans_sorted, key=lambda c: abs(c.freq - f), default=None)
+        if near and abs(near.freq - f) < max(5 * per_px, 3000):
+            i = next(i for i, c in enumerate(self.chans) if c is near)
+            self.stop_scan()
+            self.current = i
+            self.engine.tune(near.freq, near.mode)
+            self.reveal()
+            return
+        grid = 100e3 if self.engine.mode == "WFM" else (100 if self.engine.mode in ("USB", "LSB") else
+                                                        1000 if f < 30e6 else 2500)
+        self.tune_free(round(f / grid) * grid)
+
+    def pan(self, delta):
+        """Drag the spectrum sideways. Zoomed in, the view follows the tuned frequency, so that moves instead."""
+        self.stop_scan()
+        if self.view.span and self.view.span < self.engine.fs:
+            self.tune_free(round((self.engine.freq + delta) / 100) * 100)
+            return
+        self.engine.pan(delta)
+        self.current = None
+        self.match()
+
+    def expected_tone(self):
+        return self.chans[self.current].tone if self.current is not None and self.current < len(self.chans) else ""
+
+    def move(self, d):
+        if not self.order:
+            return
+        k = self.order.index(self.current) + d if self.current in self.order else 0
+        self.go(self.order[k % len(self.order)])
+
+    def nudge(self, d):
+        step = 100e3 if self.engine.mode == "WFM" else (
+            self.chans[self.current].step if self.current is not None else (9e3 if self.engine.freq < 1.8e6 else 5e3 if self.engine.freq < 30e6 else 12500))
+        if self.engine.mode in ("USB", "LSB"):
+            step = 100
+        self.tune_free(self.engine.freq + d * step)
+
+    # ---- controls ----
+    def next_mode(self):
+        self.stop_scan()
+        m = ch.MODES[(ch.MODES.index(self.engine.mode) + 1) % len(ch.MODES)]
+        self.engine.tune(self.engine.freq, m, lo=self.engine.lo)
+
+    def next_span(self):
+        self.view.span = SPANS[(SPANS.index(self.view.span) + 1) % len(SPANS)]
+
+    def next_rate(self):
+        self.stop_scan()
+        if len(self.engine.dev.rates) < 2:
+            self.say("This SDR always shows 2.4 MHz.")
+            return
+        self.engine.set_rate(2400000 if self.engine.fs == 1200000 else 1200000)
+        self.plan = ch.plan_windows(self.chans, self.engine.fs)
+        self.engine.tune(self.engine.freq, self.engine.mode)
+        self.plot.reset()
+
+    def next_gain(self):
+        if self.engine.dev.hf:
+            self.say("The internal SDR has no gain control below 24 MHz.")
+            return
+        g = self.engine.dev.gains
+        if g:
+            higher = [x for x in g if x > self.engine.gain]
+            self.engine.set_gain("manual", (higher or g)[0])
+
+    def set_sql(self, v):
+        self.engine.squelch.threshold = float(v)
+        self.sql_l.setText(f"Squelch {v}" if v else "Squelch off")
+
+    def set_vol(self, v):
+        self.engine.volume = v / 100
+        self.vol_l.setText(f"Volume {v}")
+
+    def toggle_scan(self):
+        if self.engine.scan:
+            self.stop_scan()
+            return
+        usable = [i for i, c in enumerate(self.chans) if c.receivable and not c.skip]
+        if len(usable) < 2:
+            self.b_scan.setChecked(False)
+            self.say("Pick a list with at least two channels to scan.")
+            return
+        if not self.engine.radio_on:
+            self.b_scan.setChecked(False)
+            self.say("The radio is off. Press P to turn it on.")
+            return
+        self.engine.start_scan(self.plan, self.chans)
+
+    def stop_scan(self):
+        self.engine.stop_scan()
+        self.b_scan.setChecked(False)
+
+    def scan_next(self):
+        self.engine.scan_next()
+
+    def scan_skip(self):
+        self.engine.scan_skip()
+
+    def chan(self):
+        return self.chans[self.current] if self.current is not None and self.current < len(self.chans) else None
+
+    def save_channel(self):
+        e = self.engine
+        self.stop_scan()
+        c = self.chan()
+        dialogs.ChannelBox(self, ch.Channel(c.name if c else "", e.freq, e.mode), False).exec()
+
+    def edit_channel(self):
+        self.stop_scan()
+        c = self.chan()
+        if c:
+            dialogs.ChannelBox(self, c, True).exec()
+        else:
+            self.say("This frequency is not in the list. Press S to save it.")
+
+    def open_lists(self):
+        self.stop_scan()
+        dialogs.ListsBox(self).exec()
+
+    def open_recordings(self):
+        dialogs.RecordingsBox(self).exec()
+
+    def open_source(self):
+        dialogs.pick_source(self)
+
+    def open_signals(self):
+        self.stop_scan()
+        self.sig.open(self.sig.tab_for(self.chan()))
+
+    def change_source(self, key):
+        """Switch SDR. Channels out of the new one's reach go grey."""
+        e = self.engine
+        self.stop_scan()
+        e.set_source(key)
+        ch.RANGE[:] = [e.dev.lo_hz, e.dev.hi_hz] if key != "internal" else [100e3, 1766e6]
+        self.plan = ch.plan_windows(self.chans, e.fs)
+        self.plot.reset()
+        self.settings["source"] = key
+        self.list.viewport().update()
+        self.say(f"Receiving with {'the internal SDR' if key == 'internal' else e.dev.name}.")
+
+    def toggle_power(self):
+        on = not self.engine.radio_on
+        self.stop_scan()
+        if not on:
+            self.stop_records()
+            self.inst.fr, self.near = None, {}
+            self.plot.reset()
+            for w in (self.inst, self.plot, self.list.viewport()):
+                w.update()
+        self.engine.power(on)
+
+    def toggle_record(self):
+        w = self.engine.wav
+        if w.on:
+            files = w.stop()
+            self.say(f"Saved {len(files)} recording{'s' * (len(files) != 1)}. Press C to see them."
+                     if files else "Nothing was recorded: no signal opened the squelch.", 200)
+        elif self.engine.radio_on:
+            w.start()
+
+    def toggle_raw(self):
+        q, e = self.engine.iq, self.engine
+        if q.on:
+            self.say(f"Saved {os.path.basename(q.stop())}. Press C to see it.", 200)
+        elif e.radio_on:
+            c = self.chan()
+            q.start(c.name if c else "signal", e.freq, e.dev.name)
+
+    def stop_records(self):
+        if self.engine.wav.on:
+            self.toggle_record()
+        if self.engine.iq.on:
+            self.toggle_raw()
+
+    def note_heard(self, fr):
+        """Keep count of what has been received since the app started."""
+        e, c = self.engine, self.chan()
+        live = bool(fr["open"]) and c is not None and fr["freq"] == c.freq and not (e.scan and e.scan["i"] is None)
+        if live and c.mode == "WFM":
+            live = fr["snr"] > 3
+        key = c.freq if c else None
+        if live:
+            h = self.heard.setdefault(key, {"n": 0, "best": 0.0, "t": 0})
+            if self.was_open != key:
+                h["n"] += 1
+            h["t"], h["best"] = time.time(), max(h["best"], fr["snr"])
+        self.was_open = key if live else False
+
+    def channel_facts(self):
+        """(name, [(label, value)]) for the info box."""
+        e, c = self.engine, self.chan()
+        f = e.freq
+        rows = [("Frequency", f"{f / 1e6:.4f} MHz" if f >= 30e6 else f"{f / 1e3:.1f} kHz"),
+                ("Mode", f"{e.mode}, {e.bw / 1e3:g} kHz wide"), ("Band", ch.BANDS[ch.band_of(f)][0])]
+        if c:
+            rows.append(("List", ch.title(c.path) if c.path else c.source))
+            if c.group:
+                rows.append(("Radio scan list", c.group))
+            if c.tx:
+                rows.append(("Radio transmits", f"{c.tx / 1e6:.4f} ({(c.tx - c.freq) / 1e6:+.3f})"))
+            if c.access:
+                rows.append(("Access tone", c.access))
+            if c.tone:
+                rows.append(("Receive tone", c.tone))
+            if c.comment:
+                rows.append(("Note", c.comment))
+        h = self.heard.get(f)
+        if h:
+            ago = int(time.time() - h["t"])
+            rows += [("Last heard", "now" if ago < 2 else f"{ago} s ago" if ago < 90 else f"{ago // 60} min ago"),
+                     ("Times heard", str(h["n"])), ("Best signal", f"{h['best']:.0f} dB")]
+        elif c:
+            rows.append(("Last heard", "not since start"))
+        wave = 299.792458e6 / f
+        rows += [("Wavelength", f"{wave:.2f} m" if wave < 100 else f"{wave:.0f} m"),
+                 ("1/4 wave antenna", f"{wave / 4 * 95:.0f} cm" if wave < 8 else f"{wave / 4 * 0.95:.1f} m")]
+        if c:
+            rows.append(("Tuning step", f"{c.step / 1e3:g} kHz"))
+        rows.append(("SDR", e.dev.name if e.source != "internal" else "Internal (AIO v2)"))
+        return (c.name if c else "Not in this list"), rows
+
+    def start_fm(self):
+        if self.finding:
+            return
+        if not self.engine.radio_on:
+            self.say("The radio is off. Press P to turn it on.")
+            return
+        self.stop_scan()
+        self.finding = True
+        back = (self.engine.freq, self.engine.mode, self.engine.volume)
+        self.engine.volume = 0
+
+        def work():
+            try:
+                found = find_fm(self.engine, self.fm_step.emit)
+            except RuntimeError as e:
+                found = str(e)
+            self.engine.volume = back[2]
+            self.engine.tune(back[0], back[1])
+            self.fm_done.emit(found)
+        threading.Thread(target=work, daemon=True).start()
+
+    def fm_finished(self, found):
+        self.finding = False
+        if isinstance(found, str):
+            self.say(f"FM search failed: {found}.")
+        elif not found:
+            self.say("No FM stations stood clear of the noise. Check the antenna on the SDR port.")
+        else:
+            ch.write_csv(os.path.join(self.folder, "15 FM stations here.csv"), found)
+            self.reload("FM stations here")
+            self.say(f"Found {len(found)} FM stations.")
+
+    def help(self):
+        dialogs.KeysBox(self, HELP).exec()
+
+    def say(self, text, ticks=120):
+        self.notice, self.notice_ticks = text, ticks
+
+    # ---- refresh ----
+    def tick(self):
+        e = self.engine
+        last = None
+        page = self.sig if self.pages.currentIndex() else self
+        plot, fall = page.plot, page.fall
+        while e.frames:
+            fr = e.frames.popleft()
+            if "sweep" in fr:
+                self.sig.sweep_frame(fr)
+                continue
+            last = fr
+            if last["lo"] != self.view.lo or last["fs"] != self.view.fs:
+                plot.reset()
+            self.view.lo, self.view.fs, self.view.freq = last["lo"], last["fs"], e.freq
+            plot.feed(last["psd"], last["floor"])
+            fall.feed(last["psd"], last["lo"], last["fs"], last["floor"])
+            self.inst.feed(last)
+            self.note_heard(last)
+        if e.scan and e.scan["i"] is not None and e.scan["i"] != self.current:
+            self.current = e.scan["i"]
+            self.reveal()
+        if last:
+            old = self.near
+            self.near = {i: max(v, old.get(i, 0) * 0.85) for i, v in last["near"].items() if i < len(self.chans)}
+            plot.bw = e.bw
+            for w in (plot, fall, self.inst):
+                w.update()
+            self.ticks = (self.ticks + 1) % 5
+            if not self.ticks:
+                self.list.viewport().update()
+        if page is self:
+            c = self.chan()
+            e.label = c.name if c and abs(c.freq - e.freq) < 1 else "Manual"
+        self.labels(last)
+        self.beat = (getattr(self, "beat", 0) + 1) % 50
+        if not self.beat:
+            self.watch_files()
+        self.sig.tick()
+        status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wav.error or e.iq.error or e.audio.error
+        self.notice_ticks -= 1
+        self.msg.setText(status)
+        self.msg.setVisible(bool(status))
+
+    def labels(self, fr):
+        e = self.engine
+        c = self.chans[self.current] if self.current is not None and self.current < len(self.chans) else None
+        if self.entry:
+            self.freq_l.setText(f"{self.entry}_")
+            self.name_l.setText("Enter to tune")
+        else:
+            self.freq_l.setText(f"{e.freq / 1e6:.4f}")
+            self.name_l.setText(c.name if c else "Not in this list")
+        self.info_l.setText((c.comment[:46] if c and c.comment else ch.BANDS[ch.band_of(e.freq)][0]))
+        self.b_mode.setText(e.mode)
+        self.b_zoom.setText(f"Span {(self.view.span or e.fs) / 1e3:.0f}k")
+        self.b_gain.setText(f"Gain {'auto ' if e.gain_mode == 'auto' else ''}{e.gain / 10:.0f}" if not e.dev.hf else "HF input")
+        scan = bool(e.scan)
+        for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_zoom, not scan)):
+            if b.isHidden() == show:
+                b.setVisible(show)
+        self.b_power.setChecked(e.radio_on)
+        self.b_power.setText("Radio on" if e.radio_on else "Turn on")
+        sec = int(e.wav.seconds)
+        self.b_rec.setChecked(e.wav.on)
+        self.b_rec.setText(f"Rec {sec // 60}:{sec % 60:02d}" if e.wav.on else "Record")
+        if not fr and e.radio_on:
+            return
+        scanning = e.scan and e.scan["i"] is None
+        text, fg, bg = ("Radio off", DIM, RAISED) if not e.radio_on else (
+            f"Raw signal {e.iq.bytes / 1e6:.0f} MB", "#210806", RED) if e.iq.on else ("Scanning", TEXT, RAISED) if scanning else (
+            ("Receiving", "#0d1f12", GREEN) if fr["open"] else ("Quiet", DIM, RAISED))
+        if self.state_l.text() == text:
+            return
+        self.state_l.setText(text)
+        self.state_l.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:4px; padding:7px 10px; font-weight:bold")
+
+    # ---- keyboard ----
+    def event(self, ev):
+        if ev.type() == ev.Type.KeyPress and ev.key() == Qt.Key.Key_Tab and not self.pages.currentIndex() and not self.search.hasFocus():
+            n = self.pick.count()
+            if n:
+                self.show_list(self.pick.itemText((self.pick.currentIndex() + 1) % n))
+            return True
+        return super().event(ev)
+
+    def keyPressEvent(self, ev):
+        k, t = ev.key(), ev.text()
+        K = Qt.Key
+        if self.finding:
+            return
+        if self.pages.currentIndex():
+            if k in (K.Key_Escape, K.Key_B):
+                self.sig.close_page()
+            elif k in (K.Key_Left, K.Key_Right):
+                self.sig.pan(-6e5 if k == K.Key_Left else 6e5)
+            elif k == K.Key_Q:
+                self.toggle_raw()
+            elif t in ("-", "_", "=", "+"):
+                self.vol.setValue(self.vol.value() + (5 if t in "=+" else -5))
+            return
+        if self.search.hasFocus():
+            if k == K.Key_Escape:
+                self.search.clear()
+                self.setFocus()
+            return
+        if t and t in "0123456789.":
+            self.entry = (self.entry + t)[:9]
+        elif self.entry and k in (K.Key_Return, K.Key_Enter):
+            try:
+                f = round(float(self.entry) * 1e6)
+                self.tune_free(f, ch.map_mode("", f))
+            except ValueError:
+                self.say("Type a frequency in MHz, such as 156.8")
+            self.entry = ""
+        elif self.entry and k == K.Key_Backspace:
+            self.entry = self.entry[:-1]
+        elif k == K.Key_Escape:
+            if self.entry:
+                self.entry = ""
+            elif self.isFullScreen():
+                self.showMaximized()
+        elif k in (K.Key_Up, K.Key_Down):
+            self.move(-1 if k == K.Key_Up else 1)
+        elif k in (K.Key_Left, K.Key_Right):
+            self.nudge(-1 if k == K.Key_Left else 1)
+        elif k == K.Key_Space:
+            self.toggle_scan()
+            self.b_scan.setChecked(bool(self.engine.scan))
+        elif t == "[":
+            self.sql.setValue(self.sql.value() - 1)
+        elif t == "]":
+            self.sql.setValue(self.sql.value() + 1)
+        elif t in ("-", "_"):
+            self.vol.setValue(self.vol.value() - 5)
+        elif t in ("=", "+"):
+            self.vol.setValue(self.vol.value() + 5)
+        elif t == "/":
+            self.search.setFocus()
+            self.search.selectAll()
+        elif t == "?":
+            self.help()
+        elif k == K.Key_F or k == K.Key_F11:
+            self.showMaximized() if self.isFullScreen() else self.showFullScreen()
+        elif k == K.Key_A:
+            self.engine.set_gain("auto")
+        else:
+            act = {K.Key_M: self.next_mode, K.Key_Z: self.next_span, K.Key_W: self.next_rate, K.Key_G: self.next_gain,
+                   K.Key_S: self.save_channel, K.Key_E: self.edit_channel, K.Key_L: self.open_lists,
+                   K.Key_X: self.scan_skip, K.Key_N: self.scan_next, K.Key_P: self.toggle_power,
+                   K.Key_R: self.toggle_record, K.Key_Q: self.toggle_raw, K.Key_C: self.open_recordings,
+                   K.Key_B: self.open_signals, K.Key_O: self.open_source}.get(k)
+            if act:
+                act()
+            else:
+                super().keyPressEvent(ev)
+
+    def closeEvent(self, ev):
+        e = self.engine
+        self.sig.close_page()
+        self.stop_records()
+        self.settings.update(source=e.source, list=self.pick.currentText(), freq=e.freq, mode=e.mode, volume=self.vol.value() / 100,
+                             squelch=self.sql.value(), gain_mode=e.gain_mode, gain=e.gain, rate=e.fs)
+        super().closeEvent(ev)
