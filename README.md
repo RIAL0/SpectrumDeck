@@ -57,7 +57,7 @@ The Signals button is at the top right, or press `B`. Click a table row to see e
 | Wi-Fi | built-in Wi-Fi, the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
 | Wi-Fi, Monitor mode | the AC1200 only | also the devices on each network, what networks they look for, frame counts, Wi-Fi generation, load, uptime |
 | Bluetooth | built-in Bluetooth, the AC1200's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
-| LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria) packets. Only Meshtastic's public default channel is readable |
+| LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a table of its signals. Double-click one to listen |

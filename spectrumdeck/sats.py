@@ -5,6 +5,10 @@ import io
 import json
 import math
 import os
+import pickle
+import signal
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -194,6 +198,80 @@ def day(t):
     return time.strftime("%H:%M" if a.tm_yday == time.localtime().tm_yday else "%a %H:%M", a)
 
 
+class Sums:
+    """The heavy arithmetic. python3-sgp4 on Debian is pure Python, so inside the app it would hold up the window: see Helper."""
+
+    def load(self, texts):
+        data = {}
+        for t in texts:
+            data.update(orbits(t))
+        self.sats = [v[2] for v in data.values()]
+        self.sky = Sky(self.sats) if data else None
+        return (list(data), [v[0] for v in data.values()], [v[1] for v in data.values()],
+                [2 * math.pi / s.no_kozai * 60 for s in self.sats], [math.degrees(s.inclo) for s in self.sats])
+
+    def at(self, which, times, place=None):
+        q = (self.sky if which is None else Sky([self.sats[k] for k in which])).at(times, place)
+        q["below"] = below(q.pop("r"))
+        return q
+
+    def passes(self, which, times, place):
+        return [passes(e, times) for e in Sky([self.sats[k] for k in which]).at(times, place)["el"]]
+
+
+class Helper:
+    """Sums in a process of its own. Closing it stops the work at once."""
+
+    def __init__(self):
+        home = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.p = subprocess.Popen([sys.executable, "-m", __name__], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env={**os.environ, "PYTHONPATH": home, "OPENBLAS_NUM_THREADS": "1"})
+
+    def __getattr__(self, name):
+        def ask(*args):
+            try:
+                pickle.dump((name, args), self.p.stdin)
+                self.p.stdin.flush()
+                good, answer = pickle.load(self.p.stdout)
+            except (EOFError, OSError, ValueError, pickle.UnpicklingError):
+                raise RuntimeError("the satellite calculator stopped") from None
+            if not good:
+                raise RuntimeError(answer)
+            return answer
+        return ask
+
+    def close(self):
+        self.p.kill()
+        self.p.wait()
+        for f in (self.p.stdin, self.p.stdout):
+            try:
+                f.close()
+            except OSError:
+                pass
+
+
+def serve():
+    """What the helper process runs, until the app closes its end."""
+    os.nice(5)
+    out, sys.stdout = sys.stdout.buffer, sys.stderr
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    s = Sums()
+    while True:
+        try:
+            name, args = pickle.load(sys.stdin.buffer)
+        except EOFError:
+            return
+        try:
+            answer = True, getattr(s, name)(*args)
+        except Exception as e:
+            answer = False, f"{type(e).__name__}: {e}"
+        try:
+            pickle.dump(answer, out)
+            out.flush()
+        except BrokenPipeError:
+            return
+
+
 class Satellites(Source):
     columns = ("Satellite", "Now", "Direction", "Next", "Highest", "Distance", "Altitude", "Speed", "Sunlight", "Radio to try")
 
@@ -201,10 +279,11 @@ class Satellites(Source):
         super().__init__()
         self.place, self.group, self.pick, self.force = place, 0, None, False
         self.now, self.path, self.track, self.again = [], None, None, threading.Event()
+        self.sums, self.worked, self.radio, self.radio_at = None, {}, {}, None
 
     # ---- working ----
     def load(self):
-        data, stamps, wrong = {}, [], ""
+        texts, stamps, wrong = [], [], ""
         older, self.force = LEAST if self.force else FRESH, False
         name, groups = GROUPS[self.group]
         self.note = f"Getting orbits: {name.lower()}"
@@ -212,20 +291,24 @@ class Satellites(Source):
             raw, when, bad = cached(g + ".csv", ORBITS.format(g), older)
             wrong = bad or wrong
             if raw:
-                data.update(orbits(raw.decode("utf-8", "replace")))
+                texts.append(raw.decode("utf-8", "replace"))
                 stamps.append(when)
-        raw, _, _ = cached("radios.json", RADIOS, 7 * 86400)
-        try:
-            self.radio = radios(raw) if raw else {}
-        except (ValueError, TypeError, AttributeError):
-            self.radio = {}
-        if not data:
+        raw, when, _ = cached("radios.json", RADIOS, 7 * 86400)
+        if when != self.radio_at:
+            try:
+                self.radio, self.radio_at = radios(raw) if raw else {}, when
+            except (ValueError, TypeError, AttributeError):
+                self.radio = {}
+        self.ids, self.names, self.launch, self.loop, self.tilt = self.sums.load(texts)
+        if not self.ids:
             raise RuntimeError(f"no orbits yet: {wrong or 'nothing came back'}. Connect to the internet and press Start")
         self.stamp, self.wrong = min(stamps), wrong
-        self.ids = list(data)
-        self.names, self.launch = [data[k][0] for k in self.ids], [data[k][1] for k in self.ids]
-        self.sats = [data[k][2] for k in self.ids]
-        self.sky = Sky(self.sats)
+
+    def stop(self):
+        super().stop()
+        if self.sums and hasattr(self.sums, "close"):
+            self.sums.close()                       # a long sum must not outlive the tab
+        self.again.set()
 
     def run(self):
         try:
@@ -233,35 +316,43 @@ class Satellites(Source):
         except ImportError:
             raise RuntimeError("sgp4 is missing. Install it with: sudo apt install python3-sgp4") from None
         self.now, self.path, self.track = [], None, None
+        mine = self.sums = Helper()
+        try:
+            self.follow()
+        except RuntimeError:
+            if not self.halt.is_set():
+                raise
+        finally:
+            mine.close()
+
+    def follow(self):
         self.load()
-        coming, worked, where = {}, 0, None
         while not self.halt.is_set():
             if self.force:
                 self.load()
-                worked = 0
+                self.worked.pop(self.group, None)
             t, place = time.time(), self.place()
             if place is None:
                 self.note = "Your position isn't known yet. Wait for the GPS, or press Set place"
                 self.halt.wait(1)
                 continue
-            if where is None or maps.distance(where, place[:2])[0] > 20:
-                where, worked = place[:2], 0
-            if t - worked > 600 and len(self.ids) <= 700:           # every pass in the next day
-                self.note = "Working out the passes"
-                times = np.arange(t - 1200, t + 86400, 60.0)
-                coming = {}
-                for a in range(0, len(self.ids), 100):              # in parts, to keep memory small
-                    el = Sky(self.sats[a:a + 100]).at(times, place)["el"]
-                    coming.update({self.ids[a + k]: passes(e, times) for k, e in enumerate(el)})
-                worked = t
-            self.step(t, place, coming)
-            self.again.wait(1)
+            w = self.worked.get(self.group)                         # kept while you look at other tabs
+            if not w or w["stamp"] != self.stamp or t - w["from"] > 3 * 3600 or maps.distance(w["place"], place[:2])[0] > 20:
+                w = self.worked[self.group] = {"from": t, "stamp": self.stamp, "place": place[:2], "coming": {}, "next": 0}
+            many = len(self.ids) if len(self.ids) <= 700 else 0     # every pass in the next day, a few satellites at a time
+            self.step(t, place, w["coming"], f". Working out passes, {w['next']} of {many}" if w["next"] < many else "")
+            times = np.arange(w["from"] - 1200, w["from"] + 97200, 60.0)
+            while w["next"] < many and time.time() - t < 1 and not self.again.is_set() and not self.halt.is_set():
+                some = range(w["next"], min(many, w["next"] + 4))
+                w["coming"].update(zip([self.ids[k] for k in some], self.sums.passes(some, times, place)))
+                w["next"] = some.stop
+            self.again.wait(max(0.02, 1 - (time.time() - t)))
             self.again.clear()
 
-    def step(self, t, place, coming):
-        s = self.sky.at([t], place)
+    def step(self, t, place, coming, more=""):
+        s = self.sums.at(None, [t], place)
         el = s["el"][:, 0]
-        la, lo, high = below(s["r"][:, 0])
+        la, lo, high = (v[:, 0] for v in s["below"])
         out = []
         for k in np.flatnonzero(s["ok"][:, 0]):
             n = self.ids[k]
@@ -275,20 +366,18 @@ class Satellites(Source):
         up = [v for v in out if v["el"] > 0]
         shown = up[:60]
         if shown:                                                   # where each came from and is going
-            some = Sky([self.sats[v["k"]] for v in shown]).at(t + np.arange(-180, 301, 30), place)
+            some = self.sums.at([v["k"] for v in shown], t + np.arange(-180, 301, 30), place)
             for v, e, a in zip(shown, some["el"], some["az"]):
                 v["trail"] = list(zip(e.tolist(), a.tolist()))
         path = track = None
         v = next((v for v in out if v["id"] == self.pick), None)
         if v:
-            one = Sky([self.sats[v["k"]]])
-            loop = min(86400, 2 * math.pi / self.sats[v["k"]].no_kozai * 60)        # one trip around, in seconds
-            q = one.at(t + np.linspace(-0.25 * loop, loop, 200))
-            a, b, _ = below(q["r"][0])
-            track = list(zip(a.tolist(), b.tolist()))
+            loop = min(86400, self.loop[v["k"]])                    # one trip around, in seconds
+            a, b, _ = self.sums.at([v["k"]], t + np.linspace(-0.25 * loop, loop, 200))["below"]
+            track = list(zip(a[0].tolist(), b[0].tolist()))
             if v["next"]:
                 a, b = v["next"][0] or t - 1200, v["next"][1] or t + 7200
-                q = one.at(np.linspace(a, b, 60), place)
+                q = self.sums.at([v["k"]], np.linspace(a, b, 60), place)
                 path = list(zip(q["el"][0].tolist(), q["az"][0].tolist()))
         with self.lock:
             self.now, self.path, self.track, self.coming = out, path, track, coming
@@ -297,7 +386,7 @@ class Satellites(Source):
         eye = sum(v["seen"] for v in up)
         self.note = (f"{len(up)} of {len(self.ids)} overhead now" + (f", {eye} bright enough to look for" if eye else "")
                      + f". Orbits are {age} old" + (", too old to trust: update them" if old > 10 * 86400 else "")
-                     + (f" ({self.wrong})" if self.wrong else "") + ("" if place[2] else ". Using your last or set place, not live GPS"))
+                     + (f" ({self.wrong})" if self.wrong else "") + ("" if place[2] else ". Using your last or set place, not live GPS") + more)
         self.changed += 1
 
     def update(self):
@@ -352,7 +441,7 @@ class Satellites(Source):
             more = getattr(self, "coming", {}).get(key, ())
         if v is None:
             return []
-        s, t = self.sats[v["k"]], time.time()
+        t = time.time()
         out = [("Satellite", v["name"]), ("Now", f"{v['el']:.1f}° up, {v['az']:.0f}° {maps.compass(v['az'])}" if v["el"] > 0 else "below the horizon"),
                ("Distance", f"{v['far']:,.0f} km, {'coming closer' if v['rate'] < 0 else 'going away'}"),
                ("Over", f"{v['lat']:.1f}, {v['lon']:.1f}"), ("Altitude", f"{v['high']:,.0f} km"),
@@ -364,8 +453,7 @@ class Satellites(Source):
             shift = -f * v["rate"] / LIGHT
             hear = "" if ch.RANGE[0] <= f <= ch.RANGE[1] else ", out of this SDR's range"
             out.append((mode or "Radio", f"{f / 1e6:.4f} MHz {text}{hear}" + (f". Tune {(f + shift) / 1e6:.4f} now" if v["el"] > 0 and not hear else "")))
-        period = 2 * math.pi / s.no_kozai
-        return out + [("Orbit", f"{period:.0f} min, tilted {math.degrees(s.inclo):.1f}°"), ("Catalogue number", key), ("Launch", self.launch[v["k"]]),
+        return out + [("Orbit", f"{self.loop[v['k']] / 60:.0f} min, tilted {self.tilt[v['k']]:.1f}°"), ("Catalogue number", key), ("Launch", self.launch[v["k"]]),
                       ("Orbit data from", clock(self.stamp) + time.strftime(" %d %b", time.localtime(self.stamp)))]
 
     def tuning(self, key):
@@ -382,3 +470,7 @@ class Satellites(Source):
         """For the map: what is overhead, and the picked one."""
         up = sorted((v for v in self.listed() if v["el"] > 0 or v["id"] == self.pick), key=lambda v: v["id"] != self.pick)
         return [(v["name"] if n < 40 else "", v["lat"], v["lon"], None, 0) for n, v in enumerate(up)]
+
+
+if __name__ == "__main__":
+    serve()

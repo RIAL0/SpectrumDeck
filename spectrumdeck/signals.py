@@ -3,6 +3,8 @@
 A source has: columns, start(), stop(), rows() (newest state of the table), note (one line of status).
 """
 import base64
+import glob
+import hmac
 import json
 import os
 import re
@@ -42,11 +44,12 @@ class Source:
         self.note, self.running, self.thread, self.lock = "", False, None, threading.Lock()
         self.halt = threading.Event()
         self.changed = 0                    # goes up when the table changes
+        self.failed = False                 # it stopped by itself, and the note says why
 
     def start(self):
         if self.running:
             return
-        self.running, self.note = True, "Starting"
+        self.running, self.failed, self.note = True, False, "Starting"
         self.thread = threading.Thread(target=self._guard, args=(self.thread,), daemon=True, name=type(self).__name__)
         self.thread.start()
 
@@ -54,14 +57,14 @@ class Source:
         if before is not None:
             before.join(15)                 # the previous run may still be letting go of the radio
         with self.lock:
-            if not self.running:
-                return
+            if not self.running or self.thread is not threading.current_thread():
+                return                      # stopped, or started again since: the newest thread takes over
             self.halt = threading.Event()
         try:
             self.run()
         except Exception as e:              # a missing tool or radio must never take the app down
             if self.running and self.thread is threading.current_thread():
-                self.note = f"Stopped: {e}"
+                self.note, self.failed = f"Stopped: {e}", True
         if self.thread is threading.current_thread():
             self.running = False
 
@@ -737,11 +740,17 @@ ANZ = (915e6, 928e6)
 PRESETS = OrderedDict((k, (meshtastic_slot(n, *ANZ, 250e3), sf, 250, 5, (0x24, 0xB4))) for k, n, sf in (
     ("Meshtastic LongFast (ANZ)", "LongFast", 11), ("Meshtastic MediumFast (ANZ)", "MediumFast", 9),
     ("Meshtastic ShortFast (ANZ)", "ShortFast", 7)))
-PRESETS["MeshCore Victoria"] = (916.575e6, 7, 62.5, 8, (0x14, 0x24))      # EastMesh wiki, December 2026
+CORE_SYNC = 0x14, 0x24
+PRESETS["MeshCore Victoria (916.575)"] = (916.575e6, 7, 62.5, 7, CORE_SYNC)       # MeshCore's own list, December 2026: "Australia (Narrow)"
+PRESETS["MeshCore QLD, SA, WA (923.125)"] = (923.125e6, 8, 62.5, 8, CORE_SYNC)
+PRESETS["MeshCore Australia (915.8)"] = (915.8e6, 10, 250, 5, CORE_SYNC)
+PRESETS["MeshCore Australia Mid (915.075)"] = (915.075e6, 9, 125, 5, CORE_SYNC)
+PRESETS.move_to_end("MeshCore Victoria (916.575)", last=False)
 CORE = {0: "Request", 1: "Response", 2: "Direct message", 3: "Acknowledgement", 4: "Advert", 5: "Channel message",
         6: "Channel data", 7: "Anonymous request", 8: "Path", 9: "Trace"}
 PORTS = {1: "Text", 3: "Position", 4: "Node info", 5: "Routing", 6: "Admin", 8: "Waypoint", 67: "Telemetry",
          70: "Traceroute", 71: "Neighbours", 73: "Map report"}
+CORE_PUBLIC = base64.b64decode("izOH6cXN6mrJ5e26oRXNcg==")      # MeshCore's published "Public" channel key
 PUBLIC_KEY = base64.b64decode("1PG7OiApB1nwvP+rz05pAQ==")       # Meshtastic's published default channel key
 
 
@@ -809,11 +818,54 @@ def mesh_packet(raw):
 
 
 def core_packet(raw):
-    """MeshCore frames show their type only; the content is encrypted or binary."""
-    if not raw:
-        return "?", "", "", "Empty", ""
-    kind = raw[0] >> 2 & 15
-    return "?", "", "", f"MeshCore {CORE.get(kind, f'type {kind}').lower()}", f"{len(raw)} bytes: {raw[:24].hex()}"
+    """(from, to, hops, kind, content) of a MeshCore frame. Adverts and the Public channel are readable; the rest is encrypted."""
+    try:
+        route, kind = raw[0] & 3, raw[0] >> 2 & 15
+        i = 5 if route in (0, 3) else 1                 # these two carry region codes first
+        size, count = (raw[i] >> 6) + 1, raw[i] & 63
+        body = raw[i + 1 + size * count:]
+        if raw[0] >> 6 or size == 4 or not body:
+            raise ValueError("not MeshCore")
+    except (IndexError, ValueError):
+        return "?", "", "", "Unknown LoRa", raw.hex()
+    hops, name = str(count) if route < 2 else "direct", CORE.get(kind, f"Type {kind}")
+    if kind == 4 and len(body) > 100:                   # public key, time, signature, then what it says about itself
+        flags, i, spot = body[100], 101, ""
+        if flags & 0x10:
+            spot = "{:.4f}, {:.4f}".format(*(int.from_bytes(body[k:k + 4], "little", signed=True) / 1e6 for k in (101, 105)))
+            i += 8
+        i += 2 * bool(flags & 0x20) + 2 * bool(flags & 0x40)
+        who = body[i:].decode("utf-8", "replace").rstrip("\0") if flags & 0x80 else ""
+        what = {1: "Companion", 2: "Repeater", 3: "Room", 4: "Sensor"}.get(flags & 15, "Node")
+        return who or body[:4].hex(), "everyone", hops, name, f"{what} {body[:4].hex()}" + (f" at {spot}" if spot else "")
+    if kind == 5 and len(body) > 3:                     # channel number, checksum, then the encrypted text
+        mac, data = body[1:3], body[3:]
+        if len(data) % 16 == 0 and hmac.new(CORE_PUBLIC.ljust(32, b"\0"), data, "sha256").digest()[:2] == mac:
+            try:
+                from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+                d = Cipher(algorithms.AES(CORE_PUBLIC), modes.ECB()).decryptor()        # MeshCore's own choice of mode
+                who, colon, text = d.update(data)[5:].decode("utf-8", "replace").rstrip("\0").partition(": ")
+                return (who, "Public", hops, name, text) if colon else ("?", "Public", hops, name, who)
+            except ImportError:
+                return "?", "Public", hops, name, "python3-cryptography is needed to read this"
+        return "?", f"channel {body[0]:02x}", hops, name, "private channel"
+    if kind in (0, 1, 2, 8) and len(body) > 1:
+        return f"{body[1]:02x}", f"{body[0]:02x}", hops, name, f"{len(body)} bytes, encrypted"
+    return "?", "", hops, name, f"{len(body)} bytes"
+
+
+def pin_user():
+    """Names whatever else has the GPIO chip open."""
+    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+        pid = fd.split("/")[2]
+        try:
+            if int(pid) != os.getpid() and os.readlink(fd).startswith("/dev/gpiochip"):
+                with open(f"/proc/{pid}/comm") as f:
+                    return f.read().strip()
+        except OSError:
+            continue
+    system = subprocess.run(["pgrep", "-x", "meshtasticd"], capture_output=True).returncode == 0      # another user's files are hidden
+    return "meshtasticd" if system else "another program"
 
 
 class Lora(Packets):
@@ -848,7 +900,7 @@ class Lora(Packets):
                 lgpio.gpio_claim_input(h, p)
         except lgpio.error:
             lgpio.gpiochip_close(h)
-            raise RuntimeError("the LoRa radio's pins are in use by another program (meshtasticd?)") from None
+            raise RuntimeError(f"the LoRa radio is in use by {pin_user()}. Close it, then press Start") from None
 
     def cmd(self, *data):
         g, h = self.g, self.h
@@ -890,7 +942,7 @@ class Lora(Packets):
         c(0x86, *int(round(freq * 2 ** 25 / 32e6)).to_bytes(4, "big"))
         c(0x8F, 0x00, 0x00)
         c(0x8B, sf, {62.5: 3, 125: 4, 250: 5, 500: 6}[bw], cr - 4, 1 if 2 ** sf / bw > 16 else 0)
-        c(0x8C, 0, 16, 0, 0xFF, 1, 0)                       # 16-symbol preamble, explicit header, CRC, normal IQ
+        c(0x8C, 0, 32 if sync == CORE_SYNC and sf < 9 else 16, 0, 0xFF, 1, 0)       # preamble length, explicit header, CRC, normal IQ
         c(0x0D, 0x07, 0x40, *sync)                          # Meshtastic 0x2B, MeshCore 0x12
         c(0x0D, 0x08, 0xAC, 0x96)                           # boosted receive gain
         c(0x08, 0x02, 0x62, 0x02, 0x62, 0, 0, 0, 0)         # RxDone, header error, CRC error, timeout on DIO1

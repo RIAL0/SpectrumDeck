@@ -30,16 +30,28 @@ def table(headers, stretch=0):
     h.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     h.setHighlightSections(False)
     for i in range(len(headers)):
-        h.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == stretch
-                               else QHeaderView.ResizeMode.ResizeToContents)
+        h.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == stretch else QHeaderView.ResizeMode.Interactive)
+    h.setResizeContentsPrecision(40)
     if stretch is None:
         h.setMaximumSectionSize(330)
         h.setStretchLastSection(True)
+    fit(t)
     return t
+
+
+def fit(t):
+    """Widen columns to their text. Qt can do this by itself, but then it measures every column again for every cell that changes."""
+    h = t.horizontalHeader()
+    for c in range(t.columnCount()):
+        if h.sectionResizeMode(c) == QHeaderView.ResizeMode.Interactive and not (h.stretchLastSection() and c == t.columnCount() - 1):
+            wide = min(h.maximumSectionSize(), max(h.sectionSizeHint(c), t.sizeHintForColumn(c)))
+            if wide > h.sectionSize(c) or not t.rowCount():
+                h.resizeSection(c, wide)
 
 
 def fill(t, rows):
     keep, scroll = t.currentRow(), t.verticalScrollBar().value()
+    t.setUpdatesEnabled(False)
     t.setRowCount(len(rows))
     for r, row in enumerate(rows):
         for c, v in enumerate(row):
@@ -50,7 +62,9 @@ def fill(t, rows):
                 it.setText(str(v))
     if 0 <= keep < len(rows):
         t.setCurrentCell(keep, 0)
+    fit(t)
     t.verticalScrollBar().setValue(scroll)
+    t.setUpdatesEnabled(True)
 
 
 def start(*cmd):

@@ -183,7 +183,7 @@ class SignalsPage(QWidget):
         self.adsb, self.ais = airsea.Adsb(), airsea.Ais()
         self.gps, self.sats = Gps(), sats.Satellites(self.place)
         self.gps.port = win.settings.get("gps_port", self.gps.port)
-        self.hsweep, self.hits, self.paused_radio = None, [], False
+        self.hsweep, self.hits, self.paused_radio, self.alarm = None, [], False, False
         self.kept, self.row_key, self.listed = None, None, []       # radio settings to put back; the picked row; keys of the rows
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 8, 8, 8)
@@ -316,7 +316,8 @@ class SignalsPage(QWidget):
         self.opts.setVisible(len(items) > 1)
         near = {2: [p[0] for p in signals.PRESETS.values()], 4: [f for _, f in ISM],
                 7: [0] * len(self.bands) + [f for _, f in signals.ACARS]}.get(i, [])
-        self.opts.setCurrentIndex(next((k for k, f in enumerate(near) if freq and abs(f - freq) < 1e5), 0))
+        old = items.index(self.win.settings["lora"]) if i == 2 and self.win.settings.get("lora") in items else 0
+        self.opts.setCurrentIndex(next((k for k, f in enumerate(near) if freq and abs(f - freq) < 1e5), old))
         self.b_raw.setVisible(i in (2, 3, 4, 6, 8))
         self.b_mon.setVisible(i == 0)
         self.begin()
@@ -372,7 +373,7 @@ class SignalsPage(QWidget):
             k = self.opts.currentIndex()
             self.src.use(self.radios if len(self.radios) < 2 or k <= 0 else [self.radios[k - 1]])
         elif i == 2:
-            self.lora.preset = self.opts.currentText()
+            self.lora.preset = self.win.settings["lora"] = self.opts.currentText()
             self.point(signals.PRESETS[self.lora.preset][0], "FM", signals.PRESETS[self.lora.preset][2] * 1e3)
         elif i == 3:
             self.point(145.175e6, "FM")
@@ -643,6 +644,7 @@ class SignalsPage(QWidget):
         self.message, self.message_until = f"Saved {len(rows)} rows to {path}", time.time() + 6
 
     def tick(self):
+        from .ui import DIM
         if not self.win.pages.currentIndex():
             return
         e = self.win.engine
@@ -696,6 +698,10 @@ class SignalsPage(QWidget):
             text += f", channel level {s.rssi[-1]:.0f} dBm"
         if self.note.text() != text:
             self.note.setText(text)
+        bad = bool(s and s.failed)
+        if bad != self.alarm:                   # a tab that stopped by itself must not look like one that hears nothing
+            self.alarm = bad
+            self.note.setStyleSheet("background:#ffb03a; color:#15171b; border-radius:4px; padding:5px 8px; font-weight:600" if bad else f"color:{DIM}")
         self.b_run.setText("Stop" if self.active() else "Start")
         self.b_rec.setChecked(e.wav.on)
         if self.src is self.voice and s.running and e.scan is None and e.radio_on:

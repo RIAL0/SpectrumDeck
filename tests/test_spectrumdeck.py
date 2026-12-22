@@ -760,13 +760,76 @@ class Orbits(unittest.TestCase):
         np.testing.assert_allclose(s["el"][0], 55, atol=0.5)
         np.testing.assert_allclose(s["rate"][0], 0, atol=0.02)
         x = sats.Satellites(lambda: (0.0, 120.0, True))
-        x.ids, x.names, x.launch, x.sats, x.stamp, x.wrong = [99999], ["STILL"], ["2000"], [data[99999][2]], time.time(), ""
-        x.sky, x.pick, x.radio = sats.Sky(x.sats), 99999, {99999: [(137.1e6, "APT", "weather"), (2e9, "FM", "")]}
+        x.stamp, x.wrong, x.pick, x.radio = time.time(), "", 99999, {99999: [(137.1e6, "APT", "weather"), (2e9, "FM", "")]}
+        x.sums = sats.Sums()
+        x.ids, x.names, x.launch, x.loop, x.tilt = x.sums.load([self.HEAD + row])
         x.step(t, (0.0, 120.0, True), {})
         self.assertEqual(len(x.rows()[0]), len(x.columns))
         self.assertEqual(x.tuning(99999)[1], "FM")
         self.assertAlmostEqual(x.tuning(99999)[0], 137.1e6, delta=20)
         self.assertTrue(x.details(99999) and x.points() and x.track)
+        far = sats.Helper()                             # the same sums in the process of its own
+        try:
+            self.assertEqual(far.load([self.HEAD + row])[0], [99999])
+            np.testing.assert_array_equal(far.at(None, [t], (0.0, 120.0))["el"], x.sums.at(None, [t], (0.0, 120.0))["el"])
+            self.assertRaisesRegex(RuntimeError, "IndexError", far.at, [5], [t])
+            self.assertEqual(len(far.passes([0], [t, t + 60], (0.0, 120.0))), 1)
+        finally:
+            far.close()
+        self.assertRaisesRegex(RuntimeError, "stopped", far.at, None, [t])
+
+
+class Restarting(unittest.TestCase):
+    def test_quick_restarts_run_once(self):
+        """Changing tabs quickly must never leave two readers on one radio."""
+        class Slow(signals.Source):
+            now = most = 0
+
+            def run(self):
+                self.now += 1
+                self.most = max(self.most, self.now)
+                self.halt.wait()
+                time.sleep(0.1)
+                self.now -= 1
+        s = Slow()
+        for _ in range(6):
+            s.start()
+            time.sleep(0.02)
+            s.stop()
+        s.start()
+        time.sleep(0.5)
+        self.assertEqual((s.now, s.most, s.running), (1, 1, True))
+        s.stop()
+
+    def test_failure_is_marked(self):
+        class Bad(signals.Source):
+            def run(self):
+                raise RuntimeError("no radio")
+        s = Bad()
+        s.start()
+        s.thread.join(2)
+        self.assertEqual((s.failed, s.running, s.note), (True, False, "Stopped: no radio"))
+
+
+class MeshCore(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "cryptography missing")
+    def test_public_channel(self):
+        import hmac
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        key = signals.CORE_PUBLIC
+        text = (bytes(5) + b"Ana: testing").ljust(32, b"\0")
+        data = Cipher(algorithms.AES(key), modes.ECB()).encryptor().update(text)
+        body = b"\x11" + hmac.new(key + bytes(16), data, "sha256").digest()[:2] + data
+        self.assertEqual(signals.core_packet(b"\x15\x42" + bytes(4) + body), ("Ana", "Public", "2", "Channel message", "testing"))   # two hops of two bytes
+        self.assertEqual(signals.core_packet(b"\x14" + bytes(4) + b"\x00" + body)[4], "testing")                             # with region codes
+        self.assertEqual(signals.core_packet(b"\x15\x00\x22" + body[1:-1] + b"x")[4], "private channel")
+
+    def test_advert(self):
+        spot = b"".join(int(v * 1e6).to_bytes(4, "little", signed=True) for v in (-37.5, 145.25))
+        raw = b"\x11\x00" + b"\xab" * 32 + bytes(4) + bytes(64) + b"\x92" + spot + "Hill ☕".encode()
+        self.assertEqual(signals.core_packet(raw), ("Hill ☕", "everyone", "0", "Advert", "Repeater abababab at -37.5000, 145.2500"))
+        for bad in (b"", b"\x15", b"\x15\x05\x01", b"\xff" * 9):
+            self.assertEqual(signals.core_packet(bad)[3], "Unknown LoRa")
 
 
 class Devices(unittest.TestCase):

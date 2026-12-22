@@ -52,3 +52,6 @@ Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPola
 51,Wi-Fi channel 157,5785.000000,,0.000000,,88.5,88.5,023,NN,NFM,5000.00,S,Wi-Fi: 5 GHz
 52,Wi-Fi channel 161,5805.000000,,0.000000,,88.5,88.5,023,NN,NFM,5000.00,S,Wi-Fi: 5 GHz
 53,Wi-Fi channel 165,5825.000000,,0.000000,,88.5,88.5,023,NN,NFM,5000.00,S,Wi-Fi: 5 GHz
+54,MeshCore QLD SA WA,923.125000,,0.000000,,88.5,88.5,023,NN,NFM,62.50,S,"LoRa mesh: SF8, 62.5 kHz"
+55,MeshCore Australia,915.800000,,0.000000,,88.5,88.5,023,NN,NFM,250.00,S,"LoRa mesh: SF10, 250 kHz"
+56,MeshCore Australia Mid,915.075000,,0.000000,,88.5,88.5,023,NN,NFM,125.00,S,"LoRa mesh: SF9, 125 kHz"
