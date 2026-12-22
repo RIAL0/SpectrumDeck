@@ -14,7 +14,7 @@ Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 | Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, USB, LSB. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
 | HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
 | Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
-| Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise |
+| Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise. The droop an RTL-SDR's own filter causes at both edges is evened out in the picture; readings are not changed |
 | Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box of facts about the channel |
 | Scanner | Measures all the channels in one span at once, stops on a signal, moves on 2 s after it drops (6 s on broadcast stations). Next moves on now, Skip leaves the channel out until the scan restarts |
 | Recording | What you hear (WAV, one file per channel, silence left out), or the raw signal (SigMF, about 140 MB a minute). Stops with 2 GB of disk left |
@@ -117,7 +117,8 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 
 | Key | Action |
 |---|---|
-| Up / Down, Left / Right | previous / next channel, tune one step |
+| Up / Down, Left / Right | previous / next channel the SDR can receive, tune one step |
+| H | hide or show the channels it can't receive |
 | Tab, / | next list, search |
 | digits, then Enter | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |

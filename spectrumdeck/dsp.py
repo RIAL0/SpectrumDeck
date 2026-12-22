@@ -181,6 +181,17 @@ class Spectrum:
         return float(p[a:b].sum()), b - a
 
 
+# How far an RTL-SDR's own filters pull the display down, in dB, from the middle of the span to its edge in equal steps. Measured at quiet
+# frequencies on the internal SDR. Only the picture is corrected: levels, squelch and scanning use the spectrum as received.
+DROOP = {1200000: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2, 0.7, 1.6, 2.6, 3.2), 2400000: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.3, 0.8, 1.7, 2.8, 4.4, 5.2)}
+
+
+def flatten(fs):
+    """What to add to a spectrum of an RTL-SDR, in dB per bin, so that plain noise draws a level line."""
+    d = DROOP.get(fs)
+    return np.interp(np.abs(np.linspace(-1, 1, FFT_N)), np.linspace(0, 1, len(d)), d).astype(np.float32) if d else np.zeros(FFT_N, np.float32)
+
+
 def db(x):
     return 10 * np.log10(np.maximum(x, 1e-20))
 

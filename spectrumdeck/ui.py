@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLay
 
 from . import channels as ch
 from . import dialogs
-from .dsp import FFT_N
+from .devices import RtlSdr
+from .dsp import FFT_N, flatten
 from .fmfind import find_fm
 
 BG, PANEL, RAISED, LINE = "#15171b", "#1c1f25", "#272b33", "#343944"
@@ -23,7 +24,8 @@ SANS, MONO = "Lato", "DejaVu Sans Mono"
 SPANS = [None, 500e3, 200e3, 50e3]
 ALL = "All lists"
 HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
-<tr><td><b>Up / Down</b></td><td>previous / next channel</td></tr>
+<tr><td><b>Up / Down</b></td><td>previous / next channel this SDR can receive</td></tr>
+<tr><td><b>H</b></td><td>hide or show the channels it can't receive</td></tr>
 <tr><td><b>Left / Right</b></td><td>tune down / up one step</td></tr>
 <tr><td><b>Tab</b></td><td>next channel list</td></tr>
 <tr><td><b>0-9 and .</b></td><td>type a frequency in MHz, then Enter</td></tr>
@@ -515,6 +517,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.engine, self.folder, self.settings = engine, folder, settings
         self.view = View()
+        self.level = None, None             # what flattens the spectrum of this SDR
         self.chans, self.chans_sorted, self.current, self.near, self.entry = [], [], None, {}, ""
         self.finding, self.ticks = False, 0
         self.heard, self.was_open, self.sig_files = {}, False, None
@@ -747,7 +750,7 @@ class MainWindow(QMainWindow):
         by_band = {}
         for i, c in enumerate(self.chans):
             hay = f"{c.name} {c.freq / 1e6:.4f} {c.comment} {c.mode} {c.source}".lower()
-            if all(w in hay for w in words):
+            if all(w in hay for w in words) and (c.receivable or c.freq > 2e9 or not self.settings.get("hide_no_rx")):
                 by_band.setdefault(ch.band_of(c.freq), []).append(i)
         for b in sorted(by_band):
             self.list.addItem(QListWidgetItem(ch.BANDS[b][0]))
@@ -778,13 +781,12 @@ class MainWindow(QMainWindow):
     def search_done(self):
         self.setFocus()
         if self.order:
-            self.go(self.order[0])
+            self.go(next((i for i in self.order if self.chans[i].receivable), self.order[0]))
 
     # ---- tuning ----
     def go(self, i):
         self.stop_scan()
-        c = self.chans[i]
-        self.current = i
+        c = self.chans[i]                           # the selection only moves to a channel that is really tuned
         if not c.receivable and self.sig.tab_for(c) in (0, 1):
             self.sig.open(self.sig.tab_for(c))      # no SDR here for 2.4/5 GHz: show the finder instead
             self.say(f"Seeing the spectrum at {c.freq / 1e6:.0f} MHz needs a HackRF (press O).", 200)
@@ -792,6 +794,7 @@ class MainWindow(QMainWindow):
         if not c.receivable:
             self.say(f"{c.name} is outside this SDR's range ({self.reach()}). Press O to choose another.")
             return
+        self.current = i
         lo = next((lo for lo, group in self.plan if i in group), None)
         self.engine.tune(c.freq, c.mode, lo=lo)
         self.reveal()
@@ -848,8 +851,24 @@ class MainWindow(QMainWindow):
     def move(self, d):
         if not self.order:
             return
-        k = self.order.index(self.current) + d if self.current in self.order else 0
-        self.go(self.order[k % len(self.order)])
+        ready = [k for k, i in enumerate(self.order) if self.chans[i].receivable]
+        if not ready:
+            self.say(f"This SDR can't receive anything in this list. It covers {self.reach()}. Press O to choose another.")
+            return
+        if self.current in self.order:
+            at = self.order.index(self.current)
+            to = next((k for k in (ready if d > 0 else ready[::-1]) if (k - at) * d > 0), ready[0 if d > 0 else -1])
+            missed = (to - at) * d % len(self.order) - 1
+            if missed:
+                self.say(f"Skipped {missed} channel{'s' if missed > 1 else ''} this SDR can't receive. It covers {self.reach()}. Press H to hide them.")
+        else:
+            to = min(ready, key=lambda k: abs(self.chans[self.order[k]].freq - self.engine.freq))
+        self.go(self.order[to])
+
+    def toggle_hidden(self):
+        hide = self.settings["hide_no_rx"] = not self.settings.get("hide_no_rx")
+        self.fill()
+        self.say("Channels this SDR can't receive are hidden. Press H to show them." if hide else "Showing every channel. Press H to hide the ones this SDR can't receive.")
 
     def nudge(self, d):
         step = 100e3 if self.engine.mode == "WFM" else (
@@ -972,7 +991,7 @@ class MainWindow(QMainWindow):
         self.plan = ch.plan_windows(self.chans, e.fs)
         self.plot.reset()
         self.settings["source"] = key
-        self.list.viewport().update()
+        self.fill()
         self.say(f"Receiving with {'the internal SDR' if key == 'internal' else e.dev.name}.")
 
     def toggle_power(self):
@@ -1109,8 +1128,11 @@ class MainWindow(QMainWindow):
             if last["lo"] != self.view.lo or last["fs"] != self.view.fs:
                 plot.reset()
             self.view.lo, self.view.fs, self.view.freq = last["lo"], last["fs"], e.freq
-            plot.feed(last["psd"], last["floor"])
-            fall.feed(last["psd"], last["lo"], last["fs"], last["floor"])
+            if self.level[0] != (e.dev.name, last["fs"]):
+                self.level = (e.dev.name, last["fs"]), flatten(last["fs"] if isinstance(e.dev, RtlSdr) else 0)
+            psd = last["psd"] + self.level[1]           # for the picture only
+            plot.feed(psd, last["floor"])
+            fall.feed(psd, last["lo"], last["fs"], last["floor"])
             self.inst.feed(last)
             self.sig.voice_frame(last)
             self.note_heard(last)
@@ -1258,7 +1280,7 @@ class MainWindow(QMainWindow):
                    K.Key_S: self.save_channel, K.Key_E: self.edit_channel, K.Key_L: self.open_lists,
                    K.Key_X: self.scan_skip, K.Key_N: self.scan_next, K.Key_P: self.toggle_power,
                    K.Key_R: self.toggle_record, K.Key_Q: self.toggle_raw, K.Key_C: self.open_recordings,
-                   K.Key_B: self.open_signals, K.Key_V: self.toggle_mute, K.Key_O: self.open_source}.get(k)
+                   K.Key_B: self.open_signals, K.Key_V: self.toggle_mute, K.Key_H: self.toggle_hidden, K.Key_O: self.open_source}.get(k)
             if act:
                 act()
             else:

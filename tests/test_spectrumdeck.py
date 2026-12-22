@@ -916,6 +916,53 @@ class Pixels(unittest.TestCase):
         for a, b, w in ((0, 4096, 630), (-900, 2000, 630), (3000, 5000, 300), (100, 300, 640), (9000, 9900, 50)):
             np.testing.assert_array_equal(to_pixels(rows, a, b, w), [to_pixels(r, a, b, w) for r in rows])
 
+class Window(unittest.TestCase):
+    """The channel list with an SDR that can't reach all of it. No SDR is needed."""
+    def setUp(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PyQt6.QtWidgets import QApplication
+        from spectrumdeck.sdr import Engine
+        from spectrumdeck.ui import MainWindow
+        self.app, self.dir, self.was = QApplication.instance() or QApplication(["x"]), tempfile.mkdtemp(), list(ch.RANGE)
+        with open(os.path.join(self.dir, "10 Test.csv"), "w") as f:
+            f.write("Frequency (MHz),Name,Demod\n0.531,Gippsland,AM\n0.621,National,AM\n0.203,Beacon A,AM\n0.218,Beacon B,AM\n0.774,Melbourne,AM\n")
+        ch.RANGE[:] = [500e3, 1766e6]
+        self.w = MainWindow(Engine(), self.dir, {"gps_port": "/dev/none"})
+        self.w.reload()
+        self.w.go(0)
+
+    def tearDown(self):
+        ch.RANGE[:] = self.was
+        shutil.rmtree(self.dir)
+
+    def test_arrows_skip_what_the_sdr_cannot_receive(self):
+        w, seen = self.w, []
+        for d in (1, 1, 1, -1, -1, -1):
+            w.move(d)
+            c = w.chan()
+            self.assertEqual(c.freq, w.engine.freq)             # name and frequency always belong together
+            seen.append(c.name)
+        self.assertEqual(seen, ["National", "Melbourne", "Gippsland", "Melbourne", "National", "Gippsland"])
+
+    def test_clicking_one_it_cannot_receive_changes_nothing(self):
+        self.w.go(2)
+        self.assertEqual((self.w.chan().name, self.w.engine.freq), ("Gippsland", 531e3))
+        self.assertIn("outside", self.w.notice)
+
+    def test_hiding_them(self):
+        self.w.toggle_hidden()
+        self.assertEqual([self.w.chans[i].name for i in self.w.order], ["Gippsland", "National", "Melbourne"])
+        self.w.toggle_hidden()
+        self.assertEqual(len(self.w.order), 5)
+
+    def test_flat_noise(self):
+        from spectrumdeck import dsp
+        for fs in (1200000, 2400000):
+            add = dsp.flatten(fs)
+            self.assertEqual((len(add), add[len(add) // 2]), (dsp.FFT_N, 0))
+            self.assertTrue(2 < add[0] < 6 and add[0] == add[-1])
+        self.assertFalse(dsp.flatten(0).any())
+
 class Logs(unittest.TestCase):
     def test_a_row_keeps_its_name_when_others_arrive(self):
         v, c = signals.Voice(), ch.Channel("Tower", 120.5e6, "AM")
