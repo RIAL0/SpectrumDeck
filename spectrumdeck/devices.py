@@ -26,6 +26,7 @@ class RtlSdr:
         self.serial, self.force_hf = serial, force_hf
         self.dev = C.c_void_p()
         self.lock = threading.Lock()
+        self.closing = False        # set by cancel(). librtlsdr crashes if it gets a command while it stops streaming
         self.gains, self.gain = [], None
         self.name, self.internal, self.direct, self.hf = "RTL-SDR", False, False, False
         self.lo_hz, self.hi_hz = 24e6, 1766e6
@@ -74,6 +75,7 @@ class RtlSdr:
         got = self._pick()
         if got is None:
             raise SdrError("That SDR is not connected.")
+        self.closing = False
         i, maker, product = got
         self.name, self.internal, self.direct, self.lo_hz = self.describe(maker, product)
         if self.force_hf and self.lo_hz >= HF_EDGE:
@@ -100,7 +102,7 @@ class RtlSdr:
 
     def set_freq(self, hz):
         with self.lock:
-            if not self.dev:
+            if not self.dev or self.closing:
                 return
             want = self.direct and hz < HF_EDGE
             if want != self.hf:
@@ -115,7 +117,7 @@ class RtlSdr:
     def set_gain(self, tenths):
         with self.lock:
             self.gain = int(tenths)
-            if self.dev and not self.hf:
+            if self.dev and not self.hf and not self.closing:
                 self.lib.rtlsdr_set_tuner_gain(self.dev, self.gain)
 
     def read(self, callback, nbytes):
@@ -123,10 +125,13 @@ class RtlSdr:
         def cb(buf, n, _):
             callback(C.string_at(buf, n))
         self._cb = self.CB(cb)      # keep a reference while librtlsdr uses it
-        return self.lib.rtlsdr_read_async(self.dev, self._cb, None, 12, nbytes)
+        r = 0 if self.closing else self.lib.rtlsdr_read_async(self.dev, self._cb, None, 12, nbytes)
+        self.closing = True
+        return r
 
     def cancel(self):
         with self.lock:             # close() frees the device, so never race it
+            self.closing = True
             if self.dev:
                 self.lib.rtlsdr_cancel_async(self.dev)
 
@@ -183,7 +188,12 @@ class HackRf:
         if r:
             raise SdrError(f"HackRF: {what} failed (error {r}). Is it in HackRF mode, and free?")
 
+    @property
+    def closing(self):
+        return self.stop.is_set()
+
     def open(self, fs, freq, ppm=0):
+        self.stop.clear()
         self.lib.hackrf_init()
         dev = C.c_void_p()
         self._ok(self.lib.hackrf_open(C.byref(dev)), "opening")
@@ -192,16 +202,15 @@ class HackRf:
         self.lib.hackrf_set_amp_enable(dev, 0)
         self.lib.hackrf_set_antenna_enable(dev, 0)
         self.set_freq(freq)
-        self.stop.clear()
 
     def set_freq(self, hz):
         with self.lock:
-            if self.dev:
+            if self.dev and not self.closing:
                 self.lib.hackrf_set_freq(self.dev, int(max(hz, self.lo_hz)))
 
     def set_gain(self, tenths):
         with self.lock:
-            if self.dev:
+            if self.dev and not self.closing:
                 lna, vga = self.split(tenths)
                 self.lib.hackrf_set_lna_gain(self.dev, lna)
                 self.lib.hackrf_set_vga_gain(self.dev, vga)

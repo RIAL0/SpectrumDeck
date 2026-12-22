@@ -121,6 +121,7 @@ class Engine(threading.Thread):
         self._new_device()
         self.radio_on = True                # the on/off button
         self.used_rail = self.muted = False
+        self.quiet = False                  # the mute button; "muted" is for tabs that have nothing to hear
         self.wake = threading.Event()
         self.sweep = None                   # {"los": [Hz], "k": n, "got": {...}} while a band sweep runs
         self.iq_tap = self.audio_tap = None     # decoders: called with (raw bytes, lo, fs) / (demodulated audio)
@@ -354,34 +355,41 @@ class Engine(threading.Thread):
             fs = self.fs
             if self.lo < 0:
                 self.lo = int(self.freq + fs / 8)
+            lo = self.lo
         self.dev_fs = fs
-        dev.open(fs, self.lo, self.ppm)
+        dev.open(fs, lo, self.ppm)
         self.used_rail = self.used_rail or dev.internal
         channels.RANGE[:] = [dev.lo_hz, dev.hi_hz]
         with self.lock:
             self.blocks.clear()
             self.running = True
+            if self.lo != lo:               # tuned while the SDR was opening
+                if self.lo < 0:
+                    self.lo = int(self.freq + fs / 8)
+                dev.set_freq(self.lo)
             self.demod = None
             self.valid_from = self.count + 3
             self.set_gain(self.gain_mode, self.gain)
         self.status = ""
         self.last_block = time.time()
-        threading.Thread(target=self._watchdog, daemon=True).start()
-        dev.read(self._on_block, BLOCK_AT[fs] * 2)
-        self.running = False
+        ended = threading.Event()
+        threading.Thread(target=self._watchdog, args=(dev, ended), daemon=True).start()
+        try:
+            dev.read(self._on_block, BLOCK_AT[fs] * 2)
+        finally:
+            self.running = False
+            ended.set()
         dev.close()
         if self.alive and fs == self.fs and dev is self.dev and self.radio_on:
             self.status = "The SDR stopped. Reconnecting"
         else:
             self.status = ""
 
-    def _watchdog(self):
-        dev = self.dev
-        while self.running and self.alive and dev is self.dev:
-            time.sleep(0.5)
-            if time.time() - self.last_block > 3 or self.dev_fs != self.fs:     # stalled, or the rate changed while opening
+    def _watchdog(self, dev, ended):
+        while not ended.wait(0.5):
+            # stalled, or asked to stop or change while it was still opening
+            if time.time() - self.last_block > 3 or self.dev_fs != self.fs or dev.closing or dev is not self.dev or not self.alive:
                 dev.cancel()
-                return
 
     def _on_block(self, raw):
         self.last_block = time.time()
@@ -458,7 +466,7 @@ class Engine(threading.Thread):
             gate = target
             audio = np.tanh(audio * ramp) if target or ramp[0] else silent
             self.wav.feed((audio * 26000).astype("<i2").tobytes(), bool(target or ramp[0]), self.label, freq, mode)
-            self.audio.push((audio * (0 if self.muted else self.volume) * 32000).astype("<i2").tobytes())
+            self.audio.push((audio * (0 if self.muted or self.quiet else self.volume) * 32000).astype("<i2").tobytes())
             rms = float(db(np.mean(iq.real ** 2 + iq.imag ** 2)))
             if self.gain_mode == "auto" and not self.dev.hf:
                 g = self.auto(clip, rms)

@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -769,6 +770,20 @@ class Orbits(unittest.TestCase):
 
 
 class Devices(unittest.TestCase):
+    def test_no_commands_while_stopping(self):
+        """librtlsdr crashes the program if it is tuned while its stream is being cancelled."""
+        d = devices.RtlSdr.__new__(devices.RtlSdr)
+        d.lib, d.dev, d.lock, d.closing, d.hf, d.direct, d.gain = mock.Mock(), 1, threading.Lock(), False, False, True, None
+        d.set_freq(100e6)
+        self.assertEqual(d.lib.rtlsdr_set_center_freq.call_count, 1)
+        d.cancel()
+        d.set_freq(6e6)
+        d.set_gain(300)
+        self.assertEqual(d.read(None, 1024), 0)
+        self.assertEqual(d.lib.rtlsdr_set_center_freq.call_count, 1)
+        for f in ("set_direct_sampling", "set_tuner_gain", "read_async"):
+            self.assertFalse(getattr(d.lib, f"rtlsdr_{f}").called)
+
     def test_engine_sweep_covers_the_band_once(self):
         from spectrumdeck.sdr import Engine
         e = Engine()
@@ -888,27 +903,27 @@ class Lists(unittest.TestCase):
             ch.append_csv(p, ch.Channel("NEW", 145500000, "FM"))
             self.assertEqual(ch.load_csv(p)[0][-1].name, "NEW")
 
-    def test_uvk10_cps_export(self):
+    def test_radio_cps_export(self):
         head = "No.,Name,RX Freq[MHZ],TX Freq[MHZ],QT Encode Type,QT Encode,QT Decode Type,QT Decode,Band,Power,Busy Lock,ScanList,Demode"
         rows = ["1,CB 01R,476.425,477.175,Null,Null,Null,Null,12.5K,LowPower,OFF,1,FM",
                 "2,ML TWR,120.5,120.5,Null,Null,Null,Null,25K,LowPower,OFF,2,AM",
                 "3,VK3RMH,438.325,433.325,Ctcss,91.5,Ctcss,91.5,25K,LowPower,OFF,2,FM",
                 "4,PAGER,148.5625,148.5625,Null,Null,Null,Null,12.5K,LowPower,OFF,Scan all CH,FM", "5" + "," * 12]
         with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "k10.csv")
+            p = os.path.join(d, "radio.csv")
             self.put(p, "\n".join([head] + rows) + "\n")
             c, bad = ch.load_csv(p)
             self.assertEqual(([x.mode for x in c], bad), (["NFM", "AM", "FM", "NFM"], []))
             self.assertEqual((c[0].freq, c[0].comment, c[0].step), (476425000, "", 12500))
             self.assertEqual((c[2].tone, c[2].access, c[2].tx, c[0].tx), ("91.5", "91.5", 433325000, 477175000))
-            self.assertEqual({k: len(v) for k, v in ch.scan_lists("k10", c).items()},
+            self.assertEqual({k: len(v) for k, v in ch.scan_lists("radio", c).items()},
                              {"Scan 1: CB 01R...": 1, "Scan 2: ML TWR...": 2, "Scan all CH: PAGER...": 1})
 
     def test_edit_delete_and_add_keep_the_radio_columns(self):
         head = ("No.,Name,RX Freq[MHZ],TX Freq[MHZ],QT Encode Type,QT Encode,QT Decode Type,QT Decode,Band,Power,"
                 "Busy Lock,ScanList,Demode,Extra")
         with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "00 k10.csv")
+            p = os.path.join(d, "00 radio.csv")
             self.put(p, head + "\n1,A,476.425,477.175,Null,Null,Null,Null,12.5K,LowPower,OFF,1,FM,x1\n"
                      "2,B,120.5,120.5,Null,Null,Null,Null,25K,LowPower,OFF,2,AM,x2\n3" + "," * 13 + "\n")
             c = ch.load_csv(p)[0]

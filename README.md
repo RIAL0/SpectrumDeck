@@ -10,7 +10,7 @@ Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
 | Part | Behaviour |
 |---|---|
-| Channel lists | CSV files: CHIRP, UV-K10 Pro CPS or a plain frequency table, grouped by band. Every channel inside the visible span shows a live level bar |
+| Channel lists | CSV files: CHIRP, a radio CPS export or a plain frequency table, grouped by band. Every channel inside the visible span shows a live level bar |
 | Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, USB, LSB. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
 | HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
 | Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
@@ -32,7 +32,7 @@ Columns are found by the names in the first row. Order doesn't matter and unknow
 
 | Format | Needed | Also used |
 |---|---|---|
-| UV-K10 CPS | `RX Freq[MHZ]` | `Name`, `Demode`, `Band`, `ScanList`, `TX Freq[MHZ]`, `QT Encode`, `QT Decode` and their types |
+| Radio CPS export | `RX Freq[MHZ]` | `Name`, `Demode`, `Band`, `ScanList`, `TX Freq[MHZ]`, `QT Encode`, `QT Decode` and their types |
 | CHIRP | `Frequency` | `Name`, `Mode`, `Comment`, `TStep`, `Skip`, `Duplex`, `Offset`, `Tone`, `rToneFreq`, `cToneFreq`, `DtcsCode` |
 | Plain table | `Frequency (MHz)` | `Name`, `Demod`, `Area / type`, `List`, `Skip` |
 
@@ -42,7 +42,7 @@ Lists included:
 
 The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own. No frequency is in two lists.
 
-- `00 SpectrumDeck list.csv`: two-way radio, airband, marine, CB and amateur repeaters, in UV-K10 CPS format, trimmed for listening. Channels that only carry data are removed, duplicates merged, marine 68, 69, 71 and 74 added.
+- `00 SpectrumDeck list.csv`: two-way radio, airband, marine, CB and amateur repeaters, in radio CPS format, trimmed for listening. Channels that only carry data are removed, duplicates merged, marine 68, 69, 71 and 74 added.
 - `05 Additional channels.csv`: long wave navigation beacons, AM radio in Victoria and further away, and short wave. Beacons send a slow Morse identifier. Scans pass over the "band start" markers.
 - `10 Melbourne FM.csv`: 33 stations from Wikipedia's Melbourne list. Find FM (in Lists) writes what your antenna actually picks up to its own list.
 - `20 More HF channels.csv`: more Melbourne AM, RNZ Pacific, VKS737, HF aircraft, marine distress, time signals, amateur voice. Shortwave users change frequency with the time of day and season. The aircraft entries come from an old list, and those marked "not verified" have no current source.
@@ -113,7 +113,7 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 | Tab, / | next list, search |
 | digits, then Enter | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |
-| [ ] and - = | squelch (0 is always open; FM broadcast ignores it), volume |
+| [ ] and - =, V | squelch (0 is always open; FM broadcast ignores it), volume, mute (recording carries on) |
 | M, Z, W | mode, zoom, 1.2 / 2.4 MHz |
 | G, A | manual gain step, automatic gain |
 | L, S, E | lists, save this frequency, edit or delete this channel |
@@ -137,6 +137,8 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433, acarsdec and python3-sgp4, and says so if one is missing. Everything goes in the user's home folder, no sudo.
 
 Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed.
+
+If the app ever closes by itself, the reason is at the end of `~/.cache/spectrumdeck/crash.log`.
 
 ## Other RTL-SDR dongles
 

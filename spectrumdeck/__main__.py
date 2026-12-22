@@ -6,19 +6,41 @@ import os
 import signal
 import sys
 import time
+import traceback
 
 from . import __version__
 
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "spectrumdeck")
 
 
+LOG = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "spectrumdeck", "crash.log")
+
+
+def keep_errors():
+    """Write crashes to a file, and carry on after an error in one button or tab instead of closing the app."""
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        log = open(LOG, "a" if os.path.exists(LOG) and os.path.getsize(LOG) < 500000 else "w", buffering=1)
+    except OSError:
+        faulthandler.enable()
+        return
+    print(time.strftime("--- started %Y-%m-%d %H:%M:%S"), file=log)
+    faulthandler.enable(log)
+
+    def caught(*error):
+        print(time.strftime("%H:%M:%S"), file=log)
+        for out in (log, sys.stderr):
+            traceback.print_exception(*error, file=out)
+    sys.excepthook = caught
+
+
 def main():
-    faulthandler.enable()
     ap = argparse.ArgumentParser(prog="spectrumdeck", description="Preset-channel receiver for the uConsole")
     ap.add_argument("--channels", default=os.path.join(CONF, "channels"), help="folder of channel lists")
     ap.add_argument("--find-fm", action="store_true", help="sweep the FM band, write the stations found, and exit")
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args()
+    keep_errors()
     os.makedirs(args.channels, exist_ok=True)
     path = os.path.join(CONF, "settings.json")
     try:

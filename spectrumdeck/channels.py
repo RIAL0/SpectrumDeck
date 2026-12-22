@@ -1,4 +1,4 @@
-"""Channel lists: CHIRP exports, Quansheng CPS exports (UV-K10 Pro) and plain frequency tables, loaded unchanged."""
+"""Channel lists: CHIRP exports, radio CPS exports and plain frequency tables, loaded unchanged."""
 import csv
 import os
 import re
@@ -108,7 +108,7 @@ def _rx_tone(row):
 
 
 def _from_cps(row):
-    """One UV-K10 Pro CPS row, as the CHIRP fields load_csv understands."""
+    """One radio CPS row, as the CHIRP fields load_csv understands."""
     rx, tx = (row.get("RX Freq[MHZ]") or "").strip(), (row.get("TX Freq[MHZ]") or "").strip()
     narrow = (row.get("Band") or "").strip().upper() == "12.5K"
     mode = (row.get("Demode") or "").strip().upper()
@@ -143,7 +143,7 @@ def _transmit(row, freq):
 
 
 def load_csv(path):
-    """Read a CHIRP or UV-K10 Pro CPS file. Returns (channels, problems)."""
+    """Read a CHIRP or radio CPS file. Returns (channels, problems)."""
     out, problems = [], []
     src = os.path.splitext(os.path.basename(path))[0]
     with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:

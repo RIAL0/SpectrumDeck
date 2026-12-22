@@ -32,6 +32,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>X</b></td><td>scanning: skip this channel until the scan restarts</td></tr>
 <tr><td><b>[ &nbsp; ]</b></td><td>squelch down / up (0 is always open)</td></tr>
 <tr><td><b>- &nbsp; =</b></td><td>volume down / up</td></tr>
+<tr><td><b>V</b></td><td>mute / unmute (recording carries on)</td></tr>
 <tr><td><b>M</b></td><td>change mode</td></tr>
 <tr><td><b>Z</b></td><td>zoom the spectrum</td></tr>
 <tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
@@ -658,6 +659,10 @@ class MainWindow(QMainWindow):
             ctl.addWidget(b)
         self.sql_l, self.sql = self.slider(ctl, 0, 30, self.set_sql)
         self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
+        self.b_mute = self.button("Mute", self.toggle_mute)
+        self.b_mute.setCheckable(True)
+        self.b_mute.setToolTip("Silence the speaker (V). Recording carries on")
+        ctl.addWidget(self.b_mute)
         mid.addLayout(ctl)
         outer.addLayout(mid, 1)
         self.inst = Instruments(self)
@@ -883,6 +888,19 @@ class MainWindow(QMainWindow):
     def set_vol(self, v):
         self.engine.volume = v / 100
         self.vol_l.setText(f"Volume {v}")
+        self.set_mute(False)
+
+    def toggle_mute(self):
+        self.set_mute(not self.engine.quiet)
+
+    def set_mute(self, on):
+        self.engine.quiet = on
+        if hasattr(self, "b_mute"):         # the volume is set once before the button exists
+            self.b_mute.setChecked(on)
+            self.b_mute.setText("Muted" if on else "Mute")
+        if hasattr(self, "sig"):
+            self.sig.b_mute.setChecked(on)
+            self.sig.b_mute.setText("Muted" if on else "Mute")
 
     def toggle_scan(self):
         if self.engine.scan:
@@ -1180,6 +1198,8 @@ class MainWindow(QMainWindow):
                 self.showMaximized() if self.isFullScreen() else self.showFullScreen()
             elif t in ("-", "_", "=", "+"):
                 self.vol.setValue(self.vol.value() + (5 if t in "=+" else -5))
+            elif k == K.Key_V:
+                self.toggle_mute()
             return
         if self.search.hasFocus():
             if k == K.Key_Escape:
@@ -1231,7 +1251,7 @@ class MainWindow(QMainWindow):
                    K.Key_S: self.save_channel, K.Key_E: self.edit_channel, K.Key_L: self.open_lists,
                    K.Key_X: self.scan_skip, K.Key_N: self.scan_next, K.Key_P: self.toggle_power,
                    K.Key_R: self.toggle_record, K.Key_Q: self.toggle_raw, K.Key_C: self.open_recordings,
-                   K.Key_B: self.open_signals, K.Key_O: self.open_source}.get(k)
+                   K.Key_B: self.open_signals, K.Key_V: self.toggle_mute, K.Key_O: self.open_source}.get(k)
             if act:
                 act()
             else:

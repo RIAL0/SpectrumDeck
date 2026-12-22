@@ -257,12 +257,14 @@ class SignalsPage(QWidget):
         self.b_raw = win.button("Record raw (Q)", win.toggle_raw)
         self.b_raw.setCheckable(True)
         self.b_place, self.b_orbits = win.button("Set place", self.set_place), win.button("Update orbits", self.update_orbits)
+        self.b_mute = win.button("Mute", win.toggle_mute)
+        self.b_mute.setCheckable(True)
         self.b_mon = win.button("Monitor mode", self.toggle_monitor)
         self.b_mon.setCheckable(True)
         self.b_next, self.b_skip = win.button("Next (N)", win.scan_next), win.button("Skip (X)", win.scan_skip)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        for b in (self.b_place, self.b_orbits, self.b_mon, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
+        for b in (self.b_place, self.b_orbits, self.b_mute, self.b_mon, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
             foot.addWidget(b)
         v.addLayout(foot)
 
@@ -362,6 +364,7 @@ class SignalsPage(QWidget):
         speaking = self.src is self.voice
         for b in (self.b_next, self.b_skip, self.b_rec):
             b.setVisible(speaking)
+        self.b_mute.setVisible(speaking or i == 3)      # the tabs that play sound
         self.opts.setEnabled(self.src is not self.monitor)
         if self.src is self.monitor:
             pass
