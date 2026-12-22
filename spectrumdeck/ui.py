@@ -4,12 +4,13 @@ import os
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMainWindow, QPushButton, QSizePolicy, QSlider, QStackedWidget,
+                             QListWidgetItem, QMainWindow, QMenu, QPushButton, QSizePolicy, QSlider, QStackedWidget,
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
@@ -35,12 +36,13 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>[ &nbsp; ]</b></td><td>squelch down / up (0 is always open)</td></tr>
 <tr><td><b>- &nbsp; =</b></td><td>volume down / up</td></tr>
 <tr><td><b>V</b></td><td>mute / unmute (recording carries on)</td></tr>
-<tr><td><b>M</b></td><td>change mode</td></tr>
+<tr><td><b>M / D</b></td><td>change mode / go to a band</td></tr>
 <tr><td><b>Z</b></td><td>zoom the spectrum</td></tr>
 <tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
 <tr><td><b>G / A</b></td><td>step the gain by hand / automatic gain</td></tr>
 <tr><td><b>/</b></td><td>search channels</td></tr>
 <tr><td><b>S / E</b></td><td>save this frequency to a list / edit or delete this channel</td></tr>
+<tr><td><b>J / *</b></td><td>show your favourites, or go back / make this channel a favourite</td></tr>
 <tr><td><b>L</b></td><td>channel lists: import, export, backups</td></tr>
 <tr><td><b>P</b></td><td>radio on / off</td></tr>
 <tr><td><b>R</b></td><td>record what you hear</td></tr>
@@ -126,7 +128,37 @@ def polyline(ys):
     return poly
 
 
+def star(x, y, r):
+    """A five-pointed star round (x, y)."""
+    turn = np.arange(10) * np.pi / 5 - np.pi / 2
+    return QPolygonF([QPointF(x + math.cos(a) * r * (0.45 if k % 2 else 1), y + math.sin(a) * r * (0.45 if k % 2 else 1)) for k, a in enumerate(turn)])
+
+
+def star_icon():
+    """Hollow, and filled for a favourite."""
+    icon = QIcon()
+    for state in (QIcon.State.Off, QIcon.State.On):
+        pic = QPixmap(72, 72)
+        pic.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pic)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(AMBER if state == QIcon.State.On else DIM), 4))
+        p.setBrush(QColor(AMBER) if state == QIcon.State.On else Qt.BrushStyle.NoBrush)
+        p.drawPolygon(star(36, 38, 30))
+        p.end()
+        icon.addPixmap(pic, QIcon.Mode.Normal, state)
+    return icon
+
+
 class ChannelDelegate(QStyledItemDelegate):
+    STAR = 60               # the favourite's star is this far from the right edge, just before the mode
+
+    def editorEvent(self, ev, model, opt, index):
+        if ev.type() == ev.Type.MouseButtonPress:
+            x, y = opt.rect.right() - ev.position().x(), ev.position().y() - opt.rect.top()
+            self.win.on_star = index.data(Qt.ItemDataRole.UserRole) is not None and abs(x - self.STAR) <= 15 and y > 21
+        return False
+
     def __init__(self, win):
         super().__init__(win)
         self.win = win
@@ -148,17 +180,25 @@ class ChannelDelegate(QStyledItemDelegate):
         body = QColor(TEXT if c.receivable else "#6d727c")
         p.setPen(body)
         p.setFont(font(16, bold=current))
-        name = p.fontMetrics().elidedText(c.name, Qt.TextElideMode.ElideRight, r.width() - 146)
-        p.drawText(r.adjusted(14, 4, -130, -14), Qt.AlignmentFlag.AlignVCenter, name)
+        name = p.fontMetrics().elidedText(c.name, Qt.TextElideMode.ElideRight, r.width() - 112)
+        p.drawText(r.adjusted(14, 4, -92, -14), Qt.AlignmentFlag.AlignVCenter, name)
         p.setFont(font(15, mono=True))
         p.setPen(QColor(AMBER) if current else body)
         p.drawText(r.adjusted(0, 4, -12, -14), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                    f"{c.freq / 1e6:.4f}")
-        bar = QRectF(r.left() + 14, r.bottom() - 9, r.width() - 100, 4)
+        fav = round(c.freq) in self.win.favs
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(AMBER if fav else "#5a606b"), 1.2))
+        p.setBrush(QColor(AMBER) if fav else Qt.BrushStyle.NoBrush)
+        p.drawPolygon(star(r.right() - self.STAR, r.bottom() - 9, 5.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        bar = QRectF(r.left() + 14, r.bottom() - 9, r.width() - (118 if c.skip else 92), 4)
         p.setFont(font(12))
         p.setPen(QColor(DIM))
-        p.drawText(QRect(r.right() - 92, r.bottom() - 17, 80, 15), Qt.AlignmentFlag.AlignRight,
-                   ("skip " if c.skip else "") + c.mode if c.receivable else "no RX")
+        p.drawText(QRect(r.right() - 92, r.bottom() - 17, 80, 15), Qt.AlignmentFlag.AlignRight, c.mode if c.receivable else "no RX")
+        if c.skip:
+            p.drawText(QRect(r.right() - 102, r.bottom() - 17, 32, 15), Qt.AlignmentFlag.AlignRight, "skip")
         snr = self.win.near.get(i)
         p.fillRect(bar, QColor("#262a31"))
         if snr is not None and snr > 1:
@@ -511,6 +551,30 @@ class Instruments(QWidget):
         p.drawText(QRectF(0, cy + 1, w, 18), Qt.AlignmentFlag.AlignCenter, f"above noise, {fr['level']:.0f} dBFS")
 
 
+def speaker_icon():
+    """A loudspeaker, and one with a cross for when it is muted."""
+    icon = QIcon()
+    for state, color in ((QIcon.State.Off, TEXT), (QIcon.State.On, "#210806")):
+        pic = QPixmap(66, 66)
+        pic.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pic)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in ((6, 24), (18, 24), (34, 10), (34, 56), (18, 42), (6, 42))]))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(color), 5, cap=Qt.PenCapStyle.RoundCap))
+        if state == QIcon.State.On:
+            p.drawLine(43, 25, 59, 41)
+            p.drawLine(59, 25, 43, 41)
+        else:
+            p.drawArc(QRectF(30, 22, 20, 22), -60 * 16, 120 * 16)
+            p.drawArc(QRectF(26, 12, 36, 42), -60 * 16, 120 * 16)
+        p.end()
+        icon.addPixmap(pic, QIcon.Mode.Normal, state)
+    return icon
+
+
 class FreqLabel(QLabel):
     """The big frequency. The top half of a digit raises it, the bottom half lowers it, and so does the scroll wheel."""
     stepped = pyqtSignal(int)               # Hz, up or down
@@ -585,6 +649,7 @@ class MainWindow(QMainWindow):
         self.level = None, None             # what flattens the spectrum of this SDR
         self.chans, self.chans_sorted, self.current, self.near, self.entry = [], [], None, {}, ""
         self.finding, self.ticks = False, 0
+        self.favs, self.on_star, self.before_favs = set(), False, None
         self.heard, self.was_open, self.sig_files = {}, False, None
         self.notice, self.notice_ticks = "", 0
         self.setWindowTitle("SpectrumDeck")
@@ -715,14 +780,18 @@ class MainWindow(QMainWindow):
         self.state_l = QLabel()                     # only an indicator, so it is smaller than the buttons
         self.state_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.state_l.setFixedSize(100, 22)
+        self.b_fav = self.button("Fav", self.open_favs)
+        self.b_fav.setToolTip("Your favourite channels (J)")
         self.b_power = self.button("Radio on", self.toggle_power)
         self.b_rec = self.button("Record", self.toggle_record)
-        for b in (self.b_power, self.b_rec):
+        for b in (self.b_fav, self.b_power, self.b_rec):
             b.setCheckable(True)
             b.setFixedHeight(29)
         self.b_power.setChecked(True)
         low = "QPushButton { padding:2px 6px }"
         self.b_power.setStyleSheet(low)
+        self.b_fav.setStyleSheet(low)
+        self.b_fav.setFixedWidth(48)
         self.b_rec.setStyleSheet(f"{low} QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
         words = QGridLayout()                       # what the channel is, right of the frequency
         words.setHorizontalSpacing(8)
@@ -732,8 +801,17 @@ class MainWindow(QMainWindow):
         words.addWidget(self.what_l, 1, 0, 1, 2)
         words.addWidget(self.info_l, 2, 0, 1, 2)
         words.setColumnStretch(0, 1)
+        self.b_star = self.button("", self.star)
+        self.b_star.setCheckable(True)
+        self.b_star.setIcon(star_icon())
+        self.b_star.setIconSize(QSize(24, 24))
+        self.b_star.setFixedSize(34, 40)
+        self.b_star.setStyleSheet(f"QPushButton, QPushButton:checked {{ background:transparent; border:0; padding:0 }} QPushButton:hover {{ background:{RAISED} }}")
+        self.b_star.setToolTip("Make this frequency a favourite, or stop it being one (*)")
         head.addWidget(self.freq_l)
-        head.addSpacing(12)
+        head.addSpacing(4)
+        head.addWidget(self.b_star)
+        head.addSpacing(4)
         head.addLayout(words, 1)
         mid.addLayout(head)
         self.plot, self.fall = SpectrumPlot(self.view, self), Waterfall(self.view)
@@ -755,15 +833,23 @@ class MainWindow(QMainWindow):
         self.b_next = self.button("Next (N)", self.scan_next)
         self.b_skip = self.button("Skip (X)", self.scan_skip)
         self.b_mode = self.button("", self.next_mode)
+        self.b_band = self.button("Band", self.open_bands)
+        self.b_band.setToolTip("Go to a band (D). It opens where you left it")
+        self.b_band.setFixedWidth(82)               # the names differ in length, and the other buttons should stay put
+        self.b_band.setStyleSheet("QPushButton { padding:6px 2px }")
         self.b_zoom = self.button("", self.next_span)
         self.b_gain = self.button("", self.next_gain)
-        self.b_type = self.button("MHz (T)", self.type_freq)
-        self.b_type.setToolTip("Type a frequency")
-        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_zoom, self.b_gain, self.b_type):
+        self.b_type = self.button("MHz", self.type_freq)
+        self.b_type.setToolTip("Type a frequency (T)")
+        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_zoom, self.b_gain, self.b_type):
             ctl.addWidget(b)
         self.sql_l, self.sql = self.slider(ctl, 0, 30, self.set_sql)
         self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
-        self.b_mute = self.button("Mute", self.toggle_mute)
+        self.b_mute = self.button("", self.toggle_mute)          # only a loudspeaker, to leave room for the sliders
+        self.b_mute.setFixedWidth(38)
+        self.b_mute.setStyleSheet("QPushButton { padding:6px 2px }")
+        self.b_mute.setIcon(speaker_icon())
+        self.b_mute.setIconSize(QSize(18, 18))          # no taller than its neighbours
         self.b_mute.setCheckable(True)
         self.b_mute.setToolTip("Silence the speaker (V). Recording carries on")
         ctl.addWidget(self.b_mute)
@@ -773,7 +859,7 @@ class MainWindow(QMainWindow):
         rest.setSpacing(6)
         upper.addLayout(mid, 1)
         self.inst = Instruments(self)
-        side = QWidget()                            # the two buttons, then the meters
+        side = QWidget()                            # three buttons, then the meters
         side.setObjectName("side")
         side.setStyleSheet(f"#side {{ background:{PANEL} }}")
         right, pair = QVBoxLayout(side), QHBoxLayout()
@@ -781,6 +867,7 @@ class MainWindow(QMainWindow):
         right.setSpacing(0)
         pair.setContentsMargins(14, 6, 14, 2)
         pair.setSpacing(6)
+        pair.addWidget(self.b_fav)
         pair.addWidget(self.b_power, 1)
         pair.addWidget(self.b_rec, 1)
         right.addLayout(pair)
@@ -836,23 +923,25 @@ class MainWindow(QMainWindow):
             self.say("Channel files: " + "; ".join(bad[:3]) + (f" and {len(bad) - 3} more" if len(bad) > 3 else ""), 250)
         if not self.lists:
             self.say(f"No channel lists yet. Press L to import a CHIRP or CPS file", 500)
+        self.favs = {round(c.freq) for c in self.lists.get(ch.FAVS, ())}
         self.pick.clear()
         self.menu = {}                      # each radio list, followed by the radio's own scan lists
         for n, v in self.lists.items():
             self.menu[n] = v
             for g, members in ch.scan_lists(n, v).items():
                 self.menu[g if g not in self.menu else f"{g} ({n})"] = members
-        self.pick.addItems(list(self.menu) + ([ALL] if len(self.lists) > 1 else []))
+        self.pick.addItems(list(self.menu) + ([ALL] if len(self.lists) > 1 else []))       # favourites are copies, so All lists leaves them out
         names = [self.pick.itemText(i) for i in range(self.pick.count())]
         self.show_list(want if want in names else (names[0] if names else ""))
 
     def show_list(self, name):
         self.stop_scan()
         self.pick.setCurrentText(name)
-        self.chans = [c for v in self.lists.values() for c in v] if name == ALL else list(self.menu.get(name, []))
+        self.chans = [c for n, v in self.lists.items() if n != ch.FAVS for c in v] if name == ALL else list(self.menu.get(name, []))
         self.chans_sorted = sorted(self.chans, key=lambda c: c.freq)
         self.plan = ch.plan_windows(self.chans, self.engine.fs)
         self.near = {}
+        self.b_fav.setChecked(name == ch.FAVS)
         self.engine.watch = [(c.freq, ch.MODE_BW[c.mode], {"USB": 1, "LSB": -1}.get(c.mode, 0)) for c in self.chans]
         self.match()
         self.fill()
@@ -889,8 +978,48 @@ class MainWindow(QMainWindow):
 
     def clicked(self, item):
         i = item.data(Qt.ItemDataRole.UserRole)
-        if i is not None:
+        if i is not None and self.on_star:
+            self.star(self.chans[i])
+        elif i is not None:
             self.go(i)
+
+    def star(self, c=None):
+        """Make a channel a favourite, or stop it being one. Without a channel: the frequency tuned now."""
+        e = self.engine
+        self.on_star = False
+        if c is None:
+            f, mode = round(e.freq), e.mode
+            c = self.chan() or next((x for v in self.lists.values() for x in v if abs(x.freq - f) < 1), None)
+            if c is None:                               # tuned by hand: it has no name yet
+                name = dialogs.ask_name(self, f, mode)
+                if name is None:
+                    return
+                band = ch.pick_of(f)
+                c = ch.Channel(name, f, mode, step=band[7] if band else 12500.0)
+            elif c.mode != mode:
+                c = replace(c, mode=mode)               # the way it is being heard now
+        try:
+            added = ch.toggle_fav(self.folder, c, self.lists.get(ch.FAVS, []))
+        except (OSError, ValueError) as x:
+            self.say(f"Favourites not changed: {x}")
+            return
+        at = self.list.verticalScrollBar().value()
+        self.reload(self.pick.currentText())
+        self.list.verticalScrollBar().setValue(at)
+        self.say(f"{c.name} is {'now' if added else 'no longer'} a favourite.")
+
+    def open_favs(self):
+        """Show the favourites. A second press goes back to the list from before."""
+        now = self.pick.currentText()
+        if now == ch.FAVS:
+            back = self.before_favs if self.pick.findText(self.before_favs or "") >= 0 else self.pick.itemText(0)
+            self.show_list(back)
+        elif ch.FAVS in self.menu:
+            self.before_favs = now
+            self.show_list(ch.FAVS)
+        else:
+            self.b_fav.setChecked(False)
+            self.say("No favourites yet. Click the star beside a channel, or the one beside the big frequency.", 200)
 
     def search_done(self):
         self.setFocus()
@@ -998,8 +1127,9 @@ class MainWindow(QMainWindow):
         self.say("Channels this SDR can't receive are hidden. Press H to show them." if hide else "Showing every channel. Press H to hide the ones this SDR can't receive.")
 
     def nudge(self, d):
+        band = ch.pick_of(self.engine.freq)
         step = 100e3 if self.engine.mode == "WFM" else (
-            self.chans[self.current].step if self.current is not None else (9e3 if self.engine.freq < 1.8e6 else 5e3 if self.engine.freq < 30e6 else 12500))
+            self.chans[self.current].step if self.current is not None else band[7] if band else (9e3 if self.engine.freq < 1.8e6 else 5e3 if self.engine.freq < 30e6 else 12500))
         if self.engine.mode in ("USB", "LSB"):
             step = 100
         self.tune_free(self.engine.freq + d * step)
@@ -1009,6 +1139,40 @@ class MainWindow(QMainWindow):
         self.stop_scan()
         m = ch.MODES[(ch.MODES.index(self.engine.mode) + 1) % len(ch.MODES)]
         self.engine.tune(self.engine.freq, m, lo=self.engine.lo)
+
+    def note_band(self):
+        """Remember where each band was left."""
+        e = self.engine
+        band = ch.pick_of(e.freq)
+        if band and not e.scan and self.pages.currentIndex() == 0:
+            self.settings.setdefault("bands", {})[band[1]] = [e.freq, e.mode]
+
+    def band_menu(self):
+        m, group, now = QMenu(self), "", ch.pick_of(self.engine.freq)
+        m.setStyleSheet(f"QMenu {{ background:{PANEL}; border:1px solid {LINE} }} QMenu::item {{ padding:3px 18px 3px 26px }} "
+                        f"QMenu::item:selected {{ background:{LINE} }} QMenu::item:disabled {{ color:{DIM} }}")
+        for p in ch.PICKS:
+            if p[0] != group:
+                group = p[0]
+                m.addAction(group).setEnabled(False)
+            a = m.addAction(f"{p[2]}\t{p[3]:g} to {p[4]:g} MHz".replace("477.413", "477.41"))
+            a.setCheckable(True)
+            a.setChecked(p is now)
+            a.setEnabled(ch.RANGE[0] <= p[3] * 1e6 and p[4] * 1e6 <= ch.RANGE[1])
+            a.triggered.connect(lambda _, p=p: self.go_band(p))
+        return m
+
+    def open_bands(self):
+        m = self.band_menu()
+        m.exec(self.b_band.mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)))
+
+    def go_band(self, p):
+        self.stop_scan()
+        self.note_band()
+        f, mode = self.settings.get("bands", {}).get(p[1], (0, ""))
+        if not (p[3] * 1e6 <= f <= p[4] * 1e6 and mode in ch.MODES):
+            f, mode = round(p[5] * 1e6), p[6]
+        self.tune_free(f, mode)
 
     def next_span(self):
         self.view.span = SPANS[(SPANS.index(self.view.span) + 1) % len(SPANS)]
@@ -1048,7 +1212,6 @@ class MainWindow(QMainWindow):
         self.engine.quiet = on
         if hasattr(self, "b_mute"):         # the volume is set once before the button exists
             self.b_mute.setChecked(on)
-            self.b_mute.setText("Muted" if on else "Mute")
         if hasattr(self, "sig"):
             self.sig.b_mute.setChecked(on)
             self.sig.b_mute.setText("Muted" if on else "Mute")
@@ -1210,6 +1373,7 @@ class MainWindow(QMainWindow):
     def remember(self, all_of_it=False):
         """Pass what every tab has heard on to the history."""
         self.taken = time.time()
+        self.note_band()
         now = [(f, h["name"], h["first"], h["t"], h["best"], {"Mode": h["mode"], "List": h["list"], "Heard for": f"{h['on']:.0f} s this session"})
                for f, h in self.heard.items() if f]
         self.history.take(self.sig.sources(), now, all_of_it)
@@ -1359,10 +1523,14 @@ class MainWindow(QMainWindow):
         self.cut(self.what_l, what)
         self.cut(self.info_l, more)
         self.b_mode.setText(e.mode)
-        self.b_zoom.setText(f"Span {(self.view.span or e.fs) / 1e3:.0f}k")
+        self.b_star.setChecked(round(e.freq) in self.favs)
+        band = ch.pick_of(e.freq)
+        self.b_band.setText(band[1] if band else "Band")
+        wide = self.view.span or e.fs
+        self.b_zoom.setText(f"Span {wide / 1e6:g}M" if wide >= 1e6 else f"Span {wide / 1e3:.0f}k")
         self.b_gain.setText(f"Gain {'auto ' if e.gain_mode == 'auto' else ''}{e.gain / 10:.0f}" if not e.dev.hf else "HF input")
         scan = bool(e.scan)
-        for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_zoom, not scan)):
+        for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_band, not scan), (self.b_zoom, not scan)):
             if b.isHidden() == show:
                 b.setVisible(show)
         self.b_power.setChecked(e.radio_on)
@@ -1450,6 +1618,8 @@ class MainWindow(QMainWindow):
         elif t == "/":
             self.search.setFocus()
             self.search.selectAll()
+        elif t == "*":
+            self.star()
         elif t == "?":
             self.help()
         elif k == K.Key_F or k == K.Key_F11:
@@ -1457,7 +1627,7 @@ class MainWindow(QMainWindow):
         elif k == K.Key_A:
             self.engine.set_gain("auto")
         else:
-            act = {K.Key_M: self.next_mode, K.Key_Z: self.next_span, K.Key_W: self.next_rate, K.Key_G: self.next_gain, K.Key_T: self.type_freq,
+            act = {K.Key_M: self.next_mode, K.Key_Z: self.next_span, K.Key_W: self.next_rate, K.Key_G: self.next_gain, K.Key_T: self.type_freq, K.Key_D: self.open_bands, K.Key_J: self.open_favs,
                    K.Key_S: self.save_channel, K.Key_E: self.edit_channel, K.Key_L: self.open_lists,
                    K.Key_X: self.scan_skip, K.Key_N: self.scan_next, K.Key_P: self.toggle_power,
                    K.Key_R: self.toggle_record, K.Key_Q: self.toggle_raw, K.Key_C: self.open_recordings,

@@ -268,6 +268,13 @@ class ListsBox(Box):
         self.win.start_fm()
 
 
+def ask_name(win, freq, mode):
+    """A name for a frequency that is in no list, or None when cancelled."""
+    text = f"{freq / 1e6:.4f}"
+    name, ok = QInputDialog.getText(win, "New favourite", f"Name for {text} MHz, {mode}:", text=text)
+    return (" ".join(name.split()) or text) if ok else None
+
+
 class TuneBox(Box):
     """Type a frequency to tune to."""
 

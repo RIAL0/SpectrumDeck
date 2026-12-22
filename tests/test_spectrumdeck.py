@@ -1444,6 +1444,80 @@ class Window(unittest.TestCase):
         self.assertEqual(click(0, True), 104.3e6)               # not while a frequency is being typed
         w.hide()
 
+    def test_favourites(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        self.app.processEvents()
+
+        def click(name, x):
+            i = next(i for i, c in enumerate(w.chans) if c.name == name)
+            r = w.list.visualItemRect(w.items[i])
+            QTest.mouseClick(w.list.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(r.right() - x, r.bottom() - 9))
+        w.open_favs()                                           # none yet: it stays where it is
+        self.assertEqual((w.pick.currentText(), w.b_fav.isChecked()), ("Test", False))
+        w.go(0)
+        click("National", 60)
+        click("Melbourne", 60)
+        self.assertEqual(w.favs, {621000, 774000})
+        self.assertEqual((w.chan().name, w.pick.currentText()), ("Gippsland", "Test"))        # a star doesn't tune
+        click("National", 20)
+        self.assertEqual(w.chan().name, "National")
+        w.open_favs()
+        self.assertEqual(([c.name for c in w.chans], w.b_fav.isChecked(), w.chan().name), (["National", "Melbourne"], True, "National"))
+        w.open_favs()
+        self.assertEqual((w.pick.currentText(), w.b_fav.isChecked()), ("Test", False))
+        w.show_list("All lists")
+        self.assertEqual(len(w.chans), 5)                       # no doubles
+        w.tune_free(102.7e6, "WFM")
+        with mock.patch("spectrumdeck.dialogs.QInputDialog.getText", return_value=("", False)):
+            w.b_star.click()                                    # in no list, so it asks for a name. Cancelled
+            self.assertNotIn(102700000, w.favs)
+        with mock.patch("spectrumdeck.dialogs.QInputDialog.getText", return_value=("  My  station ", True)):
+            w.b_star.click()
+        c = w.lists[ch.FAVS][-1]
+        self.assertEqual((c.name, c.mode, c.step, c.freq), ("My station", "WFM", 100e3, 102.7e6))
+        w.labels(None)
+        self.assertTrue(w.b_star.isChecked())
+        w.b_star.click()                                        # taking it out needs no name
+        self.assertNotIn(102700000, w.favs)
+        with mock.patch("spectrumdeck.dialogs.QInputDialog.getText", return_value=("", True)):
+            w.star()
+        self.assertEqual(w.lists[ch.FAVS][-1].name, "102.7000")
+        w.show_list(ch.FAVS)
+        for name in ("National", "102.7000", "Melbourne"):
+            click(name, 60)
+        self.assertEqual((w.favs, w.pick.currentText()), (set(), "Test"))         # the last one gone, the list closes
+        w.hide()
+
+    def test_band_button(self):
+        w = self.w
+        picks = {p[1]: p for p in ch.PICKS}
+        for p in ch.PICKS:
+            self.assertTrue(p[3] <= p[5] <= p[4] and p[6] in ch.MODES, p)
+            self.assertIs(ch.pick_of(p[5] * 1e6), p)                    # bands don't overlap
+        w.go_band(picks["FM radio"])
+        self.assertEqual((w.engine.freq, w.engine.mode), (100e6, "WFM"))
+        w.tune_free(102.7e6)
+        w.go_band(picks["27 CB"])
+        self.assertEqual((w.engine.freq, w.engine.mode), (27.355e6, "LSB"))
+        w.go_band(picks["FM radio"])
+        self.assertEqual((w.engine.freq, w.engine.mode), (102.7e6, "WFM"))      # back where it was left
+        w.go_band(picks["Airband"])
+        w.nudge(1)
+        self.assertEqual(w.engine.freq, 120.525e6)
+        w.labels(None)
+        self.assertEqual(w.b_band.text(), "Airband")
+        w.tune_free(200e6, "NFM")
+        w.labels(None)
+        self.assertEqual(w.b_band.text(), "Band")
+        ch.RANGE[:] = [24e6, 1766e6]
+        off = [a.text().split("\t")[0] for a in w.band_menu().actions() if a.isCheckable() and not a.isEnabled()]
+        self.assertEqual(off[0], "AM radio")
+        self.assertEqual(len(off), 8)
+
     def test_typed_frequency(self):
         from spectrumdeck.dialogs import TuneBox
         b = TuneBox(self.w)

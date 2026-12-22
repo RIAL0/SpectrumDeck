@@ -198,7 +198,13 @@ The HackRF's amplifier and antenna power are always off. Its gain is set for you
 
 ## Tuning
 
-Click the top half of a digit in the big frequency to raise it, and the bottom half to lower it. The scroll wheel does the same. The "MHz" button (`T`) opens a box to type a frequency in, or just start typing on the main screen and press Enter. You can also click the spectrum or the waterfall.
+Click the top half of a digit in the big frequency to raise it, and the bottom half to lower it. The scroll wheel does the same. The MHz button (`T`) opens a box to type a frequency in, or just start typing on the main screen and press Enter. You can also click the spectrum or the waterfall.
+
+The Band button, beside the mode, shows the band you are in. Press it (`D`) to pick another: AM and shortwave radio, FM radio, 27 MHz and UHF CB, airband, marine, or an amateur band. It sets the usual mode the first time, and after that it goes back to the frequency and mode you left that band on. Bands your SDR can't receive are grey.
+
+## Favourites
+
+Click the small star before a channel's mode to make it a favourite, and click it again to take it out. The star beside the big frequency (`*`) does the same for what you are tuned to. If you tuned to it by hand and it is in no list, it asks for a name and keeps the mode you are using. The Fav button (`J`) shows your favourites, and pressing it again goes back to the list you were in. They are an ordinary list, `02 Favourites.csv`, so you can scan them, edit them and export them like any other.
 
 ## Keys
 
@@ -210,8 +216,9 @@ Click the top half of a digit in the big frequency to raise it, and the bottom h
 | digits, then Enter, or T | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |
 | [ ] and - =, V | squelch (0 is always open; FM broadcast ignores it), volume, mute (recording carries on) |
-| M, Z, W | mode, zoom, 1.2 / 2.4 MHz |
+| M, D, Z, W | mode, band, zoom, 1.2 / 2.4 MHz |
 | G, A | manual gain step, automatic gain |
+| J, * | show favourites or go back, make this channel a favourite |
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |

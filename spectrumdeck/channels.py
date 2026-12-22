@@ -22,6 +22,26 @@ BANDS = [
     ("2.4 GHz  Wi-Fi and Bluetooth", 2000, 3000),
     ("5 GHz  Wi-Fi", 3000, 1e9),
 ]
+# What the Band button offers: (group, short name, name, from, to and start in MHz, usual mode, step in Hz).
+PICKS = [
+    ("Broadcast", "AM radio", "AM radio", 0.5265, 1.7065, 0.774, "AM", 9e3),
+    ("Broadcast", "SW 49 m", "Shortwave 49 m, evening and night", 5.9, 6.2, 6.0, "AM", 5e3),
+    ("Broadcast", "SW 31 m", "Shortwave 31 m, evening and night", 9.4, 9.9, 9.6, "AM", 5e3),
+    ("Broadcast", "SW 25 m", "Shortwave 25 m, most of the day", 11.6, 12.1, 11.8, "AM", 5e3),
+    ("Broadcast", "SW 19 m", "Shortwave 19 m, daytime", 15.1, 15.8, 15.4, "AM", 5e3),
+    ("Broadcast", "FM radio", "FM radio", 87.5, 108.0, 100.0, "WFM", 100e3),
+    ("CB, aircraft and boats", "27 CB", "27 MHz CB", 26.965, 27.405, 27.355, "LSB", 10e3),
+    ("CB, aircraft and boats", "UHF CB", "UHF CB", 476.425, 477.4126, 477.4, "NFM", 12.5e3),
+    ("CB, aircraft and boats", "Airband", "Airband", 118.0, 137.0, 120.5, "AM", 25e3),
+    ("CB, aircraft and boats", "Marine", "Marine VHF", 156.0, 162.05, 156.8, "NFM", 25e3),
+    ("Amateur", "80 m", "80 m", 3.5, 3.8, 3.6, "LSB", 1e3),
+    ("Amateur", "40 m", "40 m", 7.0, 7.3, 7.1, "LSB", 1e3),
+    ("Amateur", "20 m", "20 m", 14.0, 14.35, 14.2, "USB", 1e3),
+    ("Amateur", "10 m", "10 m", 28.0, 29.7, 28.5, "USB", 1e3),
+    ("Amateur", "6 m", "6 m", 50.0, 54.0, 50.15, "USB", 1e3),
+    ("Amateur", "2 m", "2 m", 144.0, 148.0, 146.5, "NFM", 12.5e3),
+    ("Amateur", "70 cm", "70 cm", 430.0, 450.0, 439.0, "NFM", 12.5e3),
+]
 MODES = ["NFM", "FM", "WFM", "AM", "USB", "LSB"]
 MODE_BW = {"NFM": 11000, "FM": 16000, "WFM": 180000, "AM": 8000, "USB": 2800, "LSB": 2800}
 RANGE = [100e3, 1766e6]                     # what the chosen SDR can tune; the engine updates it
@@ -58,6 +78,11 @@ def band_of(freq):
         if lo <= m < hi:
             return i
     return len(BANDS) - 1
+
+
+def pick_of(freq):
+    """The entry of the Band button's menu that holds this frequency, or None."""
+    return next((p for p in PICKS if p[3] * 1e6 <= freq <= p[4] * 1e6), None)
 
 
 def map_mode(mode, freq):
@@ -289,6 +314,19 @@ def edit_csv(channel, new):
     else:
         _fill(row, new, cps)
     _write_raw(channel.path, fields, rows, delim)
+
+
+FAVS = "Favourites"
+
+
+def toggle_fav(folder, c, favs):
+    """Add a channel to the favourites list, or take it out. favs: the channels in it now. Returns True if it was added."""
+    old = [x for x in favs if abs(x.freq - c.freq) < 1]
+    for x in sorted(old, key=lambda x: -x.row):         # from the bottom up, so the row numbers stay right
+        edit_csv(x, None)
+    if not old:
+        append_csv(files(folder).get(FAVS) or os.path.join(folder, f"02 {FAVS}.csv"), c)
+    return not old
 
 
 def title(path):
