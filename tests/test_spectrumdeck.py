@@ -1067,6 +1067,16 @@ class GpsText(unittest.TestCase):
             c ^= ord(x)
         return f"${body}*{c:02X}"
 
+    def test_port(self):
+        with tempfile.NamedTemporaryFile("w+") as f:
+            for name, port in (("Raspberry Pi Compute Module 5 Lite Rev 1.0", ["/dev/ttyAMA0"]),
+                               ("Raspberry Pi Compute Module 4 Rev 1.1", ["/dev/serial0", "/dev/ttyS0"])):
+                f.seek(0)
+                f.truncate()
+                f.write(name + "\0")
+                f.flush()
+                self.assertIn(gps.default_port(f.name), port)
+
     def test_fix(self):
         g = gps.Gps()
         g.since = time.time()

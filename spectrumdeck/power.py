@@ -47,7 +47,7 @@ def judge(r, external):
     """(0 fine, 1 warn or 2 radio off; what to tell). external: an SDR on the USB socket is in use."""
     cpu, board, volts = r["cpu"] or 0, r["board"] or 0, r["volts"] or 9
     if r["chip"] is False:
-        return 2, "The uConsole's main board has stopped answering. Save your work, shut down, and check that the CM5 sits firmly in its connectors."
+        return 2, "The uConsole's main board has stopped answering. Save your work, shut down, and check that the compute module (CM4 or CM5) sits firmly in its connectors."
     if cpu >= CPU_STOP or board >= CHIP_STOP:
         return 2, f"Too hot (processor {cpu:.0f} °C, power chip {board:.0f} °C). Let it cool down before you switch the radio on again."
     if r["charging"] is False and volts <= VOLT_STOP:

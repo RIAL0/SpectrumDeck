@@ -1,10 +1,34 @@
 # SpectrumDeck
 
-Preset-channel receiver for the uConsole CM5 and the RTL-SDR on the HackerGadgets AIO v2. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
 Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
 ![SpectrumDeck](screenshot.png)
+
+## Tested hardware
+
+| SDR | Range in SpectrumDeck | Received in tests | Limits |
+|---|---|---|---|
+| HackerGadgets AIO v2, internal (RTL2832U + R860) | 0.1 to 1766 MHz | FM broadcast, steady airband signals | no gain control below 24 MHz, and no HF station identified yet |
+| RTL-SDR Blog V4 (RTL2832U + R828D) | 0.5 to 1766 MHz | medium wave stations, ADS-B aircraft | only noise on short wave so far |
+| HackerGadgets Mini RTL-SDR (RTL2832U + R860) | 0.1 to 1766 MHz | FM broadcast, ADS-B aircraft | no gain control below 24 MHz, and no HF station identified yet |
+| HackRF One r10+ with PortaPack H4M | 1 MHz to 6 GHz | FM broadcast, a steady airband signal | short tests only, nothing above 132 MHz tried |
+
+Supported but not tested: RTL-SDR Blog V3, NooElec NESDR and other RTL2832U dongles, and other HackRF One versions.
+
+| Wi-Fi and Bluetooth adapter | Wi-Fi tab | Bluetooth tab | Monitor mode in SpectrumDeck |
+|---|---|---|---|
+| uConsole CM5, built in | works | works | no |
+| AC1200 USB card (MediaTek MT7921AUN) | works | works | works |
+| TP-Link Archer T2UB Nano (AC600, USB) | works | works | no |
+
+| Computer | State |
+|---|---|
+| uConsole with a CM5 | tested, on DragonOS (Debian 13) |
+| uConsole with a CM4 | should work, not tested. The code picks the right GPIO chip and GPS port for it. It is slower, so the Finder and 2.4 MHz width may drop samples |
+
+The LoRa mesh and GPS tabs use the radios on the AIO v2. The rest needs only an SDR, or the Wi-Fi and Bluetooth adapters.
 
 ## What it does
 
@@ -55,9 +79,9 @@ The Signals button is at the top right, or press `B`. Click a table row, or move
 
 | Tab | Uses | Shows |
 |---|---|---|
-| Wi-Fi | built-in Wi-Fi, the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
+| Wi-Fi | built-in Wi-Fi, a USB adapter such as the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
 | Wi-Fi, Monitor mode | the AC1200 only | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime |
-| Bluetooth | built-in Bluetooth, the AC1200's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
+| Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
@@ -66,7 +90,7 @@ The Signals button is at the top right, or press `B`. Click a table row, or move
 | ADS-B | SDR at 1090 MHz | aircraft: flight, airline, registration (Australian aircraft), altitude, speed, heading, squawk, and a map of positions |
 | ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. The ACARS choices show aircraft text messages (needs `acarsdec`) |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
-| GPS | the AIO v2's GPS receiver | position, altitude, speed, accuracy, grid square, a map, every satellite it hears with its signal, height and speed over time, distance travelled, sunrise and sunset |
+| GPS | the AIO v2's GPS receiver, on `/dev/ttyAMA0` (CM5) or `/dev/serial0` (CM4) | position, altitude, speed, accuracy, grid square, a map, every satellite it hears with its signal, height and speed over time, distance travelled, sunrise and sunset |
 | Satellites | your position, and orbits from the internet | what is overhead now, moving along its track, on a sky view and a map: height, direction, next pass, distance, whether it is sunlit, and its radio frequencies |
 
 ![Band sweep](screenshot-sweep.png)
@@ -139,7 +163,7 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 
 ## Power and heat
 
-SpectrumDeck checks the battery, the power chip and the temperatures every 5 seconds. An orange bar warns you. A red one means it has switched the radio off, because the uConsole is too hot (processor 82 °C, power chip 70 °C), the battery is down to 3.35 V, or the main board has stopped answering, which can mean that the CM5 has come loose. It also writes a line every 30 seconds to `~/.cache/spectrumdeck/power.log`, so there is something to read after a crash.
+SpectrumDeck checks the battery, the power chip and the temperatures every 5 seconds. An orange bar warns you. A red one means it has switched the radio off, because the uConsole is too hot (processor 82 °C, power chip 70 °C), the battery is down to 3.35 V, or the main board has stopped answering, which can mean that the compute module has come loose. It also writes a line every 30 seconds to `~/.cache/spectrumdeck/power.log`, so there is something to read after a crash.
 
 The HackRF's amplifier and antenna power are always off. Its gain is set for you, first stage first.
 
@@ -175,7 +199,9 @@ The HackRF's amplifier and antenna power are always off. Its gain is set for you
 
 Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433, acarsdec and python3-sgp4, and says so if one is missing. Everything goes in the user's home folder, no sudo.
 
-Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed.
+Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed. `gps_port` sets another serial port for the GPS.
+
+On a CM4 the GPS shares its port with the serial console. If the GPS tab stays empty, remove `console=serial0,115200` from `/boot/firmware/cmdline.txt` and restart.
 
 If the app ever closes by itself, the reason is at the end of `~/.cache/spectrumdeck/crash.log`.
 

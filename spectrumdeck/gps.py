@@ -14,9 +14,20 @@ from . import maps
 from .sdr import rail_is_on, set_rail
 from .signals import Source
 
-PORT = "/dev/ttyAMA0"
+MODEL = "/proc/device-tree/model"
 SYSTEM = {"GP": "GPS", "GL": "GLONASS", "GA": "Galileo", "GB": "BeiDou", "BD": "BeiDou", "GQ": "QZSS", "QZ": "QZSS", "GI": "NavIC"}
 SYSTEM_ID = {"1": "GPS", "2": "GLONASS", "3": "Galileo", "4": "BeiDou", "5": "QZSS", "6": "NavIC"}
+
+
+def default_port(model=MODEL):
+    """The serial port on GPIO 14 and 15. A CM5 always calls it ttyAMA0 (its serial0 is the debug connector).
+    On a CM4 ttyAMA0 is often the Bluetooth chip, and serial0 points at the right one."""
+    try:
+        with open(model) as f:
+            five = any(x in f.read() for x in ("Compute Module 5", "Raspberry Pi 5"))
+    except OSError:
+        five = False
+    return "/dev/ttyAMA0" if five else "/dev/serial0" if os.path.exists("/dev/serial0") else "/dev/ttyS0"
 
 
 def checked(line):
@@ -88,7 +99,7 @@ class Gps(Source):
 
     def __init__(self):
         super().__init__()
-        self.port, self.wake, self.woke = PORT, False, False    # wake: may switch the GPS power on
+        self.port, self.wake, self.woke = default_port(), False, False    # wake: may switch the GPS power on
         self.sats, self.used, self.d, self.lines, self.fixed_at, self.since = {}, {}, {}, 0, 0.0, 0.0
         self.last = None                                        # last known (lat, lon, time)
         self.hidden = False                                     # keep the position off the screen

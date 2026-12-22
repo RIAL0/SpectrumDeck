@@ -36,7 +36,7 @@ cat > "$HOME/.local/share/applications/spectrumdeck.desktop" <<D
 [Desktop Entry]
 Type=Application
 Name=SpectrumDeck
-Comment=Listen to preset channels with the AIO v2 SDR
+Comment=Listen to preset channels with an RTL-SDR or HackRF
 Exec=$HOME/.local/bin/spectrumdeck
 Icon=$HOME/.local/share/icons/hicolor/scalable/apps/spectrumdeck.svg
 Terminal=false
