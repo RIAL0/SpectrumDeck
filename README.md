@@ -47,10 +47,11 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 - `10 Melbourne FM.csv`: 33 stations from Wikipedia's Melbourne list. Find FM (in Lists) writes what your antenna actually picks up to its own list.
 - `20 More HF channels.csv`: more Melbourne AM, RNZ Pacific, VKS737, HF aircraft, marine distress, time signals, amateur voice. Shortwave users change frequency with the time of day and season. The aircraft entries come from an old list, and those marked "not verified" have no current source.
 - `30 Signals.csv`: LoRa, APRS, sub-GHz, ADS-B, ACARS, AIS, Wi-Fi and Bluetooth frequencies. On one of these, `B` opens the matching decoder. Scans pass over them.
+- `40 Finder.csv`: the frequencies of the Finder tab, for listening by hand. The comment says which ones are not confirmed for Australia or come from hobby sources.
 
 ## Signals page
 
-The Signals button is at the top right, or press `B`. Click a table row, or move through the table with Up and Down, to see everything known about it. ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength.
+The Signals button is at the top right, or press `B`. Click a table row, or move through the table with Up and Down, to see everything known about it. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
 
 | Tab | Uses | Shows |
 |---|---|---|
@@ -60,6 +61,7 @@ The Signals button is at the top right, or press `B`. Click a table row, or move
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
+| Finder | SDR, `rtl_433`, `acarsdec`, `dumpvdl2` | names and decodes aircraft messages, weather balloons, distress beacons, pager transmitters and tyre sensors, with a view of the four tyres. See below |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a table of its signals. Double-click one to listen |
 | ADS-B | SDR at 1090 MHz | aircraft: flight, airline, registration (Australian aircraft), altitude, speed, heading, squawk, and a map of positions |
 | ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. The ACARS choices show aircraft text messages (needs `acarsdec`) |
@@ -74,6 +76,28 @@ The Signals button is at the top right, or press `B`. Click a table row, or move
 ![Satellites overhead, seen from the middle of Sydney](screenshot-satellites.png)
 
 The aircraft in the first of these two pictures are made up.
+
+### Finder
+
+These signals are spread from 29 to 450 MHz and one SDR sees about 1 MHz, so the Finder takes turns. A full round takes about 3 minutes, and it stays longer where it hears something. The line at the bottom says where it is listening now. Pick one kind of signal in the menu, or press Stay here, to miss less. `N` moves on. Double-click a row to listen to it.
+
+| Signal | Where it listens | What you get |
+|---|---|---|
+| Tyre sensors | 433.92 and 315 MHz | pressure, temperature, battery and ID, for every tyre sensor `rtl_433` knows |
+| ACARS | 131.45, 131.55, 131.725, 131.85 MHz, all at once | aircraft, flight, message |
+| VDL2 | 136.9, 136.925, 136.95, 136.975 MHz, all at once | the same, from newer aircraft |
+| Weather balloons | 400.15 to 406 MHz | Vaisala RS41: serial, height, climb, position, temperature, humidity |
+| Distress beacons | 406.0 to 406.1 MHz | EPIRB, ELT and PLB: ID, country, position, and whether it is a self-test |
+| Homing tones | 121.5 and 243 MHz | the sweeping tone of a beacon, which carries no name |
+| Pagers | 148.03 to 150.03, 450.325, 450.375, 29.7 to 30 MHz | that it is a pager transmitter, and its speed. Messages are not decoded: they are other people's |
+
+There is no official public list of these frequencies for Australia. The balloon frequencies come from hobby trackers, most of the pager ones from hobby lists, and 131.725, 131.85 and 136.9 to 136.95 MHz from an Asia-Pacific list that doesn't say which countries use them.
+
+**Tyres.** A sensor sends its ID, but not which wheel it is on. The four most often heard from one maker appear first with a dashed outline, and may belong to another car. Click a wheel to choose its sensor. To find out which is which, let a little air out of one tyre, or hold the uConsole next to it. The choice is saved in `settings.json` on your computer. Many sensors only send while the car is moving, and some cars have none and work out low pressure from wheel speed. A tyre turns red when it is 20 % under the highest of the four.
+
+**Beacons.** A real alert says ACTIVE. Beacons send about every 50 seconds, so choose Distress beacons in the menu to be sure of catching one.
+
+![The Finder tab, with made-up signals](screenshot-finder.png)
 
 ### Offline maps
 
@@ -134,7 +158,7 @@ The HackRF's amplifier and antenna power are always off. Its gain is set for you
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
-| B | Signals page (there, Up / Down moves through the table, Left / Right moves along the band, and N, X and R work in the ATC tab) |
+| B | Signals page (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
 | F, ? | full screen, key list |
 
 ## Install, test, remove

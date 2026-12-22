@@ -3,6 +3,7 @@ import gzip
 import importlib.util
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -16,6 +17,7 @@ import wave
 from unittest import mock
 
 import numpy as np
+from scipy import signal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
@@ -300,6 +302,26 @@ def ax25(frm, to, info):
     return 3000 * np.sin(2 * np.pi * np.cumsum(np.repeat(tones, 40)) / 48000)
 
 
+def acars_audio():
+    """One ACARS message as 48 kHz audio."""
+    def odd(c):
+        return c | 0x80 if bin(c).count("1") % 2 == 0 else c
+    body = [odd(ord(c)) for c in "2.VH-ABC\x15H11\x02M01AQF0001HELLO MELBOURNE\x03"]
+    crc = 0
+    for c in body:
+        crc ^= c
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x8408 if crc & 1 else 0)
+    data = [0xFF] * 16 + [odd(ord("+")), odd(ord("*")), odd(0x16), odd(0x16), odd(1)] + body + [crc & 255, crc >> 8, odd(127)]
+    bits = [b >> i & 1 for b in data for i in range(8)]
+    phase, wave_, last = 0.0, [], 1
+    for b in bits:                                  # 2400 baud: 2400 Hz when a bit repeats, 1200 Hz when it changes
+        step = 2 * np.pi * (2400 if b == last else 1200) / 48000
+        wave_.append(phase + step * np.arange(1, 21))
+        phase, last = wave_[-1][-1], b
+    return np.concatenate([np.zeros(24000), 0.5 * np.sin(np.concatenate(wave_)), np.zeros(48000)]) + RNG.normal(0, 0.005, 72000 + 20 * len(bits))
+
+
 class Decoders(unittest.TestCase):
     def until(self, src, ready, seconds=8):
         t = time.time()
@@ -323,22 +345,7 @@ class Decoders(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("acarsdec"), "acarsdec missing")
     def test_acars_through_acarsdec(self):
-        def odd(c):
-            return c | 0x80 if bin(c).count("1") % 2 == 0 else c
-        body = [odd(ord(c)) for c in "2.VH-ABC\x15H11\x02M01AQF0001HELLO MELBOURNE\x03"]
-        crc = 0
-        for c in body:
-            crc ^= c
-            for _ in range(8):
-                crc = crc >> 1 ^ (0x8408 if crc & 1 else 0)
-        data = [0xFF] * 16 + [odd(ord("+")), odd(ord("*")), odd(0x16), odd(0x16), odd(1)] + body + [crc & 255, crc >> 8, odd(127)]
-        bits = [b >> i & 1 for b in data for i in range(8)]
-        phase, wave_, last = 0.0, [], 1
-        for b in bits:                                  # 2400 baud: 2400 Hz when a bit repeats, 1200 Hz when it changes
-            step = 2 * np.pi * (2400 if b == last else 1200) / 48000
-            wave_.append(phase + step * np.arange(1, 21))
-            phase, last = wave_[-1][-1], b
-        x = np.concatenate([np.zeros(24000), 0.5 * np.sin(np.concatenate(wave_)), np.zeros(48000)]) + RNG.normal(0, 0.005, 72000 + 20 * len(bits))
+        x = acars_audio()
         a = signals.Acars()
         a.start()
         self.until(a, lambda: hasattr(a, "q"))
@@ -478,6 +485,300 @@ def to_raw(x, noise=0.01):
 
 def sixbit(s):
     return "".join(f"{(ord(c) - 48) - (8 if ord(c) - 48 > 40 else 0):06b}" for c in s)
+
+
+class SignalColours(unittest.TestCase):
+    def test_red_through_yellow_to_green(self):
+        from spectrumdeck.dialogs import neon
+        weak, middle, strong = (neon(v).getRgb()[:3] for v in (0, 0.55, 1))
+        self.assertTrue(weak[0] > 200 > 100 > weak[1])
+        self.assertTrue(min(middle[:2]) > 200 > middle[2])
+        self.assertTrue(strong[1] > 200 > 50 > strong[0])
+        self.assertEqual((neon(-1), neon(2)), (neon(0), neon(1)))
+
+
+class Finds(unittest.TestCase):
+    """The Finder's decoders, on signals made here from the published formats."""
+    FS = 1200000
+
+    def raw(self, parts, seconds, noise=0.02):
+        """Bytes as an RTL-SDR gives them. parts: [(start in s, offset in Hz, baseband at 1.2 MHz)]."""
+        n = int(seconds * self.FS)
+        x = noise * (RNG.standard_normal(n) + 1j * RNG.standard_normal(n))
+        for at, off, y in parts:
+            a = int(at * self.FS)
+            y = y[:n - a]
+            x[a:a + len(y)] += y * np.exp(2j * np.pi * off * np.arange(len(y)) / self.FS)
+        raw = np.empty(2 * n, np.uint8)
+        raw[0::2], raw[1::2] = (np.clip(p * 127 + 127.5, 0, 255) for p in (x.real, x.imag))
+        return raw
+
+    def blocks(self, raw):
+        for k in range(0, len(raw) // 102400 * 102400, 102400):
+            b = raw[k:k + 102400].astype(np.float32).reshape(-1, 2) / 127.5 - 1
+            yield (b[:, 0] + 1j * b[:, 1]).astype(np.complex64)
+
+    def fsk(self, bits, baud, dev, level=0.2):
+        t = np.arange(int(len(bits) * self.FS / baud))
+        f = (np.asarray(bits, float) * 2 - 1)[np.minimum((t * baud / self.FS).astype(int), len(bits) - 1)] * dev
+        return level * np.exp(2j * np.pi * np.cumsum(f) / self.FS)
+
+    # ---- balloons ----
+    def rs41(self, n, lat=-33.87, lon=151.21, alt=12345.0):
+        from spectrumdeck import finder as fi
+        a, o = np.radians((lat, lon))
+        N = 6378137 / np.sqrt(1 - 6.69437999014e-3 * np.sin(a) ** 2)
+        xyz = (N + alt) * np.cos(a) * np.cos(o), (N + alt) * np.cos(a) * np.sin(o), (N * (1 - 6.69437999014e-3) + alt) * np.sin(a)
+        up = 5 * np.array((np.cos(a) * np.cos(o), np.cos(a) * np.sin(o), np.sin(a)))
+        cal = bytearray(51 * 16)
+        cal[2:4] = bytes((0x40, 37))                        # 400 + 37 x 0.04 + 0.01 = 401.49 MHz
+        struct.pack_into("<2f", cal, 61, 750.0, 1100.0)
+        struct.pack_into("<6f", cal, 77, -243.9, 0.187, 8.2e-6, 1.0, 0.0, 0.0)
+        k = n % 51
+        st = struct.pack("<H", n) + b"X1234567" + bytes((30,)) + bytes(12) + bytes((k,)) + bytes(cal[16 * k:16 * k + 16])
+        ptu = b"".join(int(v).to_bytes(3, "little") for v in (150000, 130000, 190000, 0, 0, 0, 0, 0, 0, 0, 0, 0)) + bytes(6)
+        pos = struct.pack("<iiihhh", *(round(v * 100) for v in xyz), *(round(v * 100) for v in up)) + bytes((9, 0, 0))
+        body = b""
+        for kind, data in ((0x79, st), (0x7A, ptu), (0x7C, bytes(30)), (0x7D, bytes(89)), (0x7B, pos)):
+            body += bytes((kind, len(data))) + data + fi.crc16(data).to_bytes(2, "little")
+        body += bytes((0x76, 320 - 57 - len(body) - 4)) + bytes(320 - 57 - len(body) - 4) + fi.crc16(bytes(320 - 57 - len(body) - 4)).to_bytes(2, "little")
+        return fi.HEAD + bytes(48) + b"\x0f" + body
+
+    def test_balloon_from_radio_samples(self):
+        from spectrumdeck import finder as fi
+        parts = []
+        for n in range(4):
+            air = np.frombuffer(self.rs41(n), np.uint8) ^ np.resize(fi.MASK, 320)
+            bits = np.concatenate([np.tile([0, 1], 160), np.unpackbits(air, bitorder="little")])
+            parts.append((0.2 + n, -140000 + 900, self.fsk(bits, 4800, 2400)))
+        f = fi.Finder()
+        w = next(w for w in fi.BALLOONS if w.lo == 401.63e6)
+        f.lo, f.tool, f.channels, f.ignore = w.lo, None, [], {}
+        for iq in self.blocks(self.raw(parts, 4.3)):
+            f.follow(iq, w)
+        v = f.seen[("balloon", "X1234567")]
+        self.assertGreaterEqual(v["count"], 3)
+        self.assertAlmostEqual(v["spot"][0], -33.87, 4)
+        self.assertAlmostEqual(v["spot"][1], 151.21, 4)
+        self.assertIn("12.3 km up, rising 5 m/s", v["text"])
+
+    def test_balloon_temperature_needs_its_calibration(self):
+        from spectrumdeck import finder as fi
+        s = fi.Rs41()
+        self.assertNotIn("temp", s.frame(self.rs41(0)))
+        for n in range(1, 9):
+            d = s.frame(self.rs41(n))
+        self.assertEqual(round(d["set to"] / 1e6, 2), 401.49)
+        g, (r1, r2) = (190000 - 130000) / 350, (750.0, 1100.0)
+        r = 150000 / g - (130000 * r2 - 190000 * r1) / 60000
+        self.assertAlmostEqual(d["temp"], -243.9 + 0.187 * r + 8.2e-6 * r * r, 2)
+
+    def test_reed_solomon_repairs(self):
+        from spectrumdeck import finder as fi
+        gen = [1]
+        for i in range(24):                                 # a valid word is a multiple of the generator
+            gen = [(fi.gmul(gen[j], fi.EXP[i]) if j < len(gen) else 0) ^ (gen[j - 1] if j else 0) for j in range(len(gen) + 1)]
+        word = [0] * 255
+        for i, m in enumerate(RNG.integers(0, 256, 231)):
+            for j, c in enumerate(gen):
+                word[i + j] ^= fi.gmul(int(m), c)
+        bad = list(word)
+        for i in RNG.choice(255, 12, replace=False):
+            bad[i] ^= int(RNG.integers(1, 256))
+        self.assertEqual(fi.rs_fix(bad), 12)
+        self.assertEqual(bad, word)
+        for i in range(0, 40):
+            bad[i * 5] ^= 77
+        self.assertIsNone(fi.rs_fix(bad))
+
+    # ---- beacons ----
+    def beacon(self, first, second="", test=False):
+        """All bits of a message from its two protected fields."""
+        from spectrumdeck import finder as fi
+        self.assertEqual(len(first), 61)
+        s = "1" * 15 + ("011010000" if test else "000101111") + first + f"{fi.bch(int(first, 2), 61, fi.BCH1):021b}"
+        return s + (second + f"{fi.bch(int(second, 2), 26, fi.BCH2):012b}" if second else "0" * 6)
+
+    def test_beacon_check_bits_match_the_specification(self):
+        from spectrumdeck import finder as fi               # the worked example of C/S T.001, Annex B
+        first = "0101011011100110100000000100000000000010001000000010000000001"
+        self.assertEqual(f"{fi.bch(int(first, 2), 61, fi.BCH1):021b}", "001011001010101001001")
+
+    def plb(self, test=True):
+        """Standard location protocol, PLB, Australia, in the middle of Sydney."""
+        first = "10" + f"{503:010b}" + "0111" + f"{77:010b}" + f"{1234:014b}" + "1" + f"{135:09b}" + "0" + f"{605:010b}"
+        second = "110111" + "1" + f"{7:05b}" + f"{3:04b}" + "0" + f"{2:05b}" + f"{9:04b}"      # 33.75 + 7'12", 151.25 - 2'36"
+        return self.beacon(first, second, test)
+
+    def test_beacon_fields(self):
+        from spectrumdeck import finder as fi
+        s = self.plb()
+        d = fi.beacon_message([int(c) for c in s])
+        self.assertEqual((d["what"], d["who"], d["country"], d["test"], d["fixed"]), ("PLB (personal)", "Certificate 77, serial 1234", 503, True, 0))
+        self.assertAlmostEqual(d["lat"], -(33.75 + 7.2 / 60), 5)
+        self.assertAlmostEqual(d["lon"], 151.25 - 2.6 / 60, 5)
+        bad = [int(c) for c in s]
+        for i in (30, 70, 120):
+            bad[i] ^= 1
+        e = fi.beacon_message(bad)
+        self.assertEqual((e["fixed"], e["lat"], e["id"]), (3, d["lat"], d["id"]))
+        for i in (31, 45, 60, 80, 99):
+            bad[i] ^= 1
+        self.assertTrue(fi.beacon_message(bad) is None)
+
+    def test_beacon_user_protocol(self):
+        from spectrumdeck import finder as fi
+        code = {v: k for k, v in fi.BAUDOT.items()}
+        first = "01" + f"{503:010b}" + "001" + "".join(f"{code[c]:06b}" for c in " VH-ABC") + "00" + "01"
+        d = fi.beacon_message([int(c) for c in self.beacon(first)])
+        self.assertEqual((d["what"], d["who"], d["test"], d["long"]), ("ELT (aircraft)", "Registration VH-ABC", False, False))
+
+    def test_beacon_from_radio_samples(self):
+        from spectrumdeck import finder as fi
+        bits = [int(c) for c in self.plb()]
+        t = np.arange(int(self.FS * 0.52))
+        sent = np.zeros(len(t))
+        on = t / self.FS - 0.16
+        k = np.clip((on * 400).astype(int), 0, 143)
+        sent[on >= 0] = (np.where((on * 400) % 1 < 0.5, 1.1, -1.1) * (np.array(bits)[k] * 2 - 1))[on >= 0]
+        w = fi.BEACON[0]
+        r, got = fi.BeaconRadio(w.lo), []
+        for iq in self.blocks(self.raw([(0.4, 406.031e6 - w.lo + 37, 0.1 * np.exp(1j * (sent + 0.7)))], 1.4)):
+            got += r.feed(iq)
+        self.assertEqual(len(got), 1)
+        self.assertIsNotNone(got[0][0])
+        self.assertEqual(got[0][0]["who"], "Certificate 77, serial 1234")
+        self.assertLess(abs(got[0][1] - 406.031037e6), 60)
+
+    def test_homing_tone(self):
+        from spectrumdeck import finder as fi
+        r = fi.HomingRadio(-200000)
+        t = np.arange(24000) / 12000
+        sweep = np.cumsum(1500 - 1100 * (t * 3 % 1)) / 12000
+        self.assertAlmostEqual(r.sweeps(0.8 * np.sign(np.sin(2 * np.pi * sweep)) + RNG.normal(0, 0.1, 24000)), 3, delta=0.6)
+        self.assertEqual(r.sweeps(RNG.normal(0, 0.3, 24000)), 0)
+        self.assertEqual(r.sweeps(np.sin(2 * np.pi * 1000 * t)), 0)
+        voice = sum(np.sin(2 * np.pi * h * 140 * t + 3 * np.sin(2 * np.pi * 3 * t)) / h for h in range(1, 12)) * (np.sin(2 * np.pi * 2 * t) > -0.3)
+        self.assertEqual(r.sweeps(voice), 0)
+
+    # ---- pagers ----
+    def test_pager_speeds(self):
+        from spectrumdeck import finder as fi
+        f, w = fi.Finder(), fi.PAGERS[0]
+        f.lo, f.tool, f.channels, f.ignore = w.lo, None, [], {}
+        word = [int(b) for b in f"{0x7CD215D8:032b}"]
+        parts = []
+        for freq, speed in ((148.0875e6, 512), (148.5625e6, 1200)):
+            bits = [1, 0] * 288
+            for _ in range(int(3 * speed / 544)):
+                bits += word + list(RNG.integers(0, 2, 512))
+            parts.append((0.1, freq - w.lo + 250, self.fsk([1 - b for b in bits], speed, 4500, 0.15)))
+        for iq in self.blocks(self.raw(parts, 4)):
+            f.follow(iq, w)
+        self.assertEqual({k for k in f.seen}, {("pager", 148.0875e6, 512), ("pager", 148.5625e6, 1200)})
+        self.assertGreaterEqual(f.seen[("pager", 148.5625e6, 1200)]["count"], 4)
+
+    def test_noise_finds_nothing(self):
+        from spectrumdeck import finder as fi
+        raw = self.raw([], 3)
+        for w in (fi.BALLOONS[0], fi.PAGERS[0]):
+            f = fi.Finder()
+            f.lo, f.tool, f.channels, f.ignore = w.lo, None, [], {}
+            for iq in self.blocks(raw):
+                f.follow(iq, w)
+            self.assertFalse(f.seen)
+        r = fi.BeaconRadio(406.25e6)
+        self.assertEqual([g for iq in self.blocks(raw) for g in r.feed(iq)], [])
+
+    # ---- aircraft ----
+    @unittest.skipUnless(shutil.which("acarsdec"), "acarsdec missing")
+    def test_acars_on_four_channels(self):
+        from spectrumdeck import finder as fi
+        audio, w = acars_audio(), fi.TEXTS[0]
+        up = signal.resample_poly(audio, 25, 1)
+        parts = [(0.2, 131.55e6 - w.lo, 0.2 * (1 + up)), (0.2, 131.85e6 - w.lo, 0.1 * np.ones(len(up)))]
+        f = fi.Finder()
+        f.use([w])
+        f.start()
+        raw = self.raw(parts, 2.6, 0.005)
+        t = time.time()
+        k = 0
+        while not f.seen and time.time() - t < 20:
+            f.feed(raw[k:k + 102400].tobytes(), w.lo, self.FS)
+            k = (k + 102400) % (len(raw) // 102400 * 102400)
+            time.sleep(0.03)
+        f.stop()
+        v = next(iter(f.seen.values()))
+        self.assertEqual((v["who"].split()[-1], round(v["f"] / 1e6, 3)), ("VH-ABC", 131.55))
+        self.assertIn("HELLO MELBOURNE", v["text"])
+
+    # ---- tyres ----
+    @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
+    def test_rtl_433_knows_tyre_sensors(self):
+        from spectrumdeck import finder as fi
+        self.assertGreater(len(fi.TyreTool.protocols()), 10)
+
+    @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
+    def test_tyre_sensor_through_rtl_433(self):
+        # Toyota (Pacific PMV-C210): 52 us FSK, sync 01010101001111, then 72 bits of differential Manchester
+        from spectrumdeck import finder as fi
+        body = f"{0x0ABCDE12:032b}" + "0" + f"{(33 + 7) * 4:08b}" + f"{25 + 40:08b}" + "0" * 7 + f"{(33 + 7) * 4 ^ 255:08b}"
+        crc = 0x80
+        for v in int(body, 2).to_bytes(8, "big"):
+            crc ^= v
+            for _ in range(8):
+                crc = (crc << 1 ^ (7 if crc & 128 else 0)) & 255
+        chips = [int(c) for c in "01010101001111"]
+        for c in body + f"{crc:08b}" + "111":
+            chips.append(1 - chips[-1])
+            chips.append(chips[-1] if c == "1" else 1 - chips[-1])
+        raw = self.raw([(0.2, 60000, self.fsk(chips, 1e6 / 52, 35000, 0.1))], 0.7, 0.02)
+        f, w = fi.Finder(), fi.TYRES[0]
+        f.use([w])
+        f.start()
+        t, k = time.time(), 0
+        while not f.seen and time.time() - t < 20:
+            f.feed(raw[k:k + 102400].tobytes(), w.lo, self.FS)
+            k = (k + 102400) % (len(raw) // 102400 * 102400)
+            time.sleep(0.03)
+        f.stop()
+        v = f.tyres[("tyre", "Toyota", "0abcde12")]
+        self.assertAlmostEqual(v["kpa"], 33 * 6.894757, 0)
+        self.assertEqual(v["temp"], 25)
+        self.assertEqual(f.rows()[0][4], "228 kPa (33 psi), 25 °C")
+
+    def test_wheels(self):
+        from spectrumdeck import finder as fi
+        f = fi.Finder()
+        for i, n in (("a1", 5), ("a2", 4), ("a3", 3), ("a4", 2)):
+            for _ in range(n):
+                f.got_tyre({"model": "Toyota", "id": i, "pressure_kPa": 230.0, "temperature_C": 25, "freq": 433.9, "snr": 20.0})
+        f.got_tyre({"model": "Ford", "id": "zz", "pressure_PSI": 32.0})
+        on = f.wheels({})
+        self.assertEqual({k[2] for k, _, _ in on.values()}, {"a1", "a2", "a3", "a4"})
+        self.assertFalse(any(sure for _, _, sure in on.values()))
+        on = f.wheels({"RL": ["tyre", "Toyota", "a1"], "FR": ["tyre", "Toyota", "gone"]})
+        self.assertEqual((on["RL"][0][2], on["RL"][2], on["FR"][1], on["FR"][2]), ("a1", True, None, True))
+        self.assertEqual({on["FL"][0][2], on["RR"][0][2]}, {"a2", "a3"})
+        self.assertAlmostEqual(f.tyres[("tyre", "Ford", "zz")]["kpa"], 220.6, 1)
+        self.assertEqual(f.rows()[0][3], "zz")
+
+    def test_taking_turns(self):
+        from spectrumdeck import finder as fi
+        f = fi.Finder()
+        f.use(fi.CHOICES[0][1])
+        self.assertFalse(f.due())
+        f.until = 0
+        self.assertTrue(f.due())
+        f.advance(lambda w: w.kind != "tyres")
+        self.assertEqual(f.window.kind, "acars")
+        f.until, f.hold = 0, True
+        self.assertFalse(f.due())
+        f.since = time.time() - 80
+        f.linger(60)
+        self.assertLess(f.until - time.time(), 11)
+        for mhz, k in ((406.025, 7), (121.5, 8), (433.92, 1), (315, 2), (401.5, 6), (148.0875, 9), (131.55, 4), (136.975, 5)):
+            self.assertEqual(fi.choice_for(mhz * 1e6), k, mhz)
 
 
 class Flights(unittest.TestCase):
@@ -815,7 +1116,7 @@ class GpsText(unittest.TestCase):
         g.hidden = True
         for s in ("GNGGA,071555.000,3748.8160,S,14457.7860,E,1,07,1.2,31.0,M,-3.0,M,,",):
             g.sentence(gps.checked(self.line(s)))
-        shown = " ".join(v for _, v in g.facts())
+        shown = re.sub(r"\d{9,} s", "", " ".join(v for _, v in g.facts()))      # a clock value may hold the same digits
         self.assertIn("hidden", shown)
         for secret in ("37", "144", "QF22"):
             self.assertNotIn(secret, shown)

@@ -46,7 +46,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>R</b></td><td>record what you hear</td></tr>
 <tr><td><b>Q</b></td><td>record the raw signal (about 140 MB a minute)</td></tr>
 <tr><td><b>C</b></td><td>recordings</td></tr>
-<tr><td><b>B</b></td><td>signals page: Wi-Fi, Bluetooth, LoRa, APRS, sub-GHz, band sweep, ADS-B, ATC, AIS, GPS, satellites</td></tr>
+<tr><td><b>B</b></td><td>signals page: Wi-Fi, Bluetooth, LoRa, APRS, sub-GHz, finder, band sweep, ADS-B, ATC, AIS, GPS, satellites</td></tr>
 <tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
 <tr><td><b>F</b></td><td>full screen</td></tr></table>
 <p>Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
@@ -54,7 +54,8 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <b>Esc</b> goes back. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
 <b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
-work as they do here.</p>"""
+work as they do here.
+In the Finder tab, <b>N</b> goes to the next kind of signal.</p>"""
 
 
 def font(size, mono=False, bold=False):
@@ -1248,6 +1249,8 @@ class MainWindow(QMainWindow):
                 self.sig.step(-1 if k == K.Key_Up else 1)
             elif k == K.Key_Q:
                 self.toggle_raw()
+            elif k == K.Key_N and self.sig.tab == 11:
+                self.sig.next_one()
             elif k in (K.Key_N, K.Key_X, K.Key_R) and self.sig.tab == 7:
                 {K.Key_N: self.scan_next, K.Key_X: self.scan_skip, K.Key_R: self.toggle_record}[k]()
             elif k in (K.Key_F, K.Key_F11):

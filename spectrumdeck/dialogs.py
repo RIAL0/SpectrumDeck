@@ -68,20 +68,31 @@ def fill(t, rows):
     t.setUpdatesEnabled(True)
 
 
+NEON = ((0.0, (255, 23, 68)), (0.3, (255, 109, 0)), (0.55, (255, 234, 0)), (0.8, (118, 255, 3)), (1.0, (0, 230, 64)))
+
+
+def neon(v):
+    """Strength 0 to 1 as a vivid colour: red for weak, then orange and yellow, green for strong."""
+    v = max(0.0, min(1.0, v))
+    (a, p), (b, q) = next((x, y) for x, y in zip(NEON, NEON[1:]) if v <= y[0])
+    return QColor(*(round(i + (j - i) * (v - a) / (b - a)) for i, j in zip(p, q)))
+
+
 def shade(t, col, strengths):
-    """Colour a column by strength, 0 to 1, with the colours of the charts and text that stays readable on them."""
-    from .ui import CMAP
+    """Colour a column by strength, 0 to 1. Dark bold text stays readable on all of these colours."""
     for r, v in enumerate(strengths):
         it = t.item(r, col)
         if it is None:
             continue
-        c = None if v is None else QColor.fromRgba(int(CMAP[int(60 + 170 * max(0.02, min(1, v)))]))
+        c = None if v is None else neon(v)
         if it.data(Qt.ItemDataRole.UserRole) == (c and c.name()):
             continue
         it.setData(Qt.ItemDataRole.UserRole, c and c.name())
-        light = c and 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue() > 120
         it.setData(Qt.ItemDataRole.BackgroundRole, c and QBrush(c))
-        it.setData(Qt.ItemDataRole.ForegroundRole, c and QBrush(QColor("#101216" if light else "#ffffff")))
+        it.setData(Qt.ItemDataRole.ForegroundRole, c and QBrush(QColor("#000000")))
+        f = it.font()
+        f.setBold(c is not None)
+        it.setFont(f)
 
 
 def start(*cmd):
