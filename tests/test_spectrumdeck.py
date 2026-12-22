@@ -419,6 +419,18 @@ class Decoders(unittest.TestCase):
         self.assertEqual([r[7] for r in w.rows()], ["AC1200", "Built-in", "Built-in"])
         self.assertEqual(w.note, "2 access points: 1 on 2.4 GHz, 1 on 5 or 6 GHz. Built-in hears 2, AC1200 hears 1")
 
+    def test_monitor_picks_an_adapter(self):
+        m, home, card, stick = signals.Monitor(), ("wlan0", "Built-in"), ("wlan2", "AC1200"), ("wlan1", "USB adapter")
+        for found, wanted, get in (([home], None, []), ([home, stick], None, [stick]), ([home, stick, card], None, [card, stick]),
+                                   ([home, stick, card], stick, [stick]), ([home, stick, card], home, [card, stick])):
+            m.choose(found, wanted)
+            self.assertEqual(m.radios, get)
+        with mock.patch.object(m, "connected", return_value=True), self.assertRaisesRegex(RuntimeError, "carrying your network"):
+            m.run()
+        m.choose([home])
+        with self.assertRaisesRegex(RuntimeError, "needs a USB Wi-Fi adapter"):
+            m.run()
+
     def test_wifi_adapters_built_in_first(self):
         with tempfile.TemporaryDirectory() as d:
             for n, bus, ids in (("wlan0", "usb", ("0e8d", "7961")), ("wlan1", "pci", None), ("eth0", "pci", None)):

@@ -222,20 +222,29 @@ class Monitor(Source):
 
     def __init__(self):
         super().__init__()
-        self.radio, self.data, self.helper = None, {"ap": {}, "sta": {}, "frames": {}}, None
+        self.radios, self.data, self.helper = [], {"ap": {}, "sta": {}, "frames": {}}, None
         self.heard, self.names, self.rate, self.last, self.held = {}, {}, 0.0, (0.0, 0), 0   # heard: names of networks that hide them
 
+    def choose(self, found, wanted=None):
+        """The USB adapters to try, from [(interface, label)]: only the one picked in the menu, or all of them with the AC1200 first."""
+        usb = [r for r in found if r[1] != "Built-in"]
+        self.radios = [wanted] if wanted in usb else sorted(usb, key=lambda r: r[1] != "AC1200")
+
+    @staticmethod
+    def connected(radio):
+        return subprocess.run(["nmcli", "-g", "GENERAL.STATE", "device", "show", radio], capture_output=True, text=True).stdout.startswith("100")
+
     def run(self):
-        if not self.radio:
-            raise RuntimeError("monitor mode needs the AC1200. Switch its USB power on in the AIO v2 app")
-        up = subprocess.run(["nmcli", "-g", "GENERAL.STATE", "device", "show", self.radio], capture_output=True, text=True).stdout
-        if up.startswith("100"):
-            raise RuntimeError("the AC1200 is carrying your network connection. Disconnect it first, then try again")
+        if not self.radios:
+            raise RuntimeError("monitor mode needs a USB Wi-Fi adapter. Plug one in, or switch the AC1200's USB power on in the AIO v2 app")
+        radio, label = next((r for r in self.radios if not self.connected(r[0])), (None, ""))
+        if not radio:
+            raise RuntimeError("the USB Wi-Fi adapter is carrying your network connection. Disconnect it first, then try again")
         helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor.py")
         root = ["sudo", "-n"] if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0 else ["pkexec"]
         self.note = "Switching to monitor mode"
         self.data, self.last, self.rate, self.held = {"ap": {}, "sta": {}, "frames": {}}, (0.0, 0), 0.0, 0
-        p = subprocess.Popen([*root, "/usr/bin/python3", helper, self.radio], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        p = subprocess.Popen([*root, "/usr/bin/python3", helper, radio], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
         self.helper = p
         halt = self.halt
@@ -247,7 +256,10 @@ class Monitor(Source):
         p.wait(20)
         if not self.halt.is_set():
             self.halt.set()
-            raise RuntimeError(f"monitor mode ended: {(err[-1].strip() if err else 'no reason given')[:120]}")
+            why = err[-1].strip() if err else "no reason given"
+            if "not supported" in why:
+                why = f"this {label} can't do it with its present driver"
+            raise RuntimeError(f"monitor mode ended: {why[:120]}")
 
     def take(self, d):
         with self.lock:

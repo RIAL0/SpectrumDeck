@@ -474,11 +474,13 @@ class SignalsPage(QWidget):
         return [n for n, _ in self.bands] + [n for n, _ in signals.ACARS]
 
     def toggle_monitor(self):
-        """Monitor mode takes the AC1200 off normal Wi-Fi while it is on. The built-in adapter keeps its connection."""
+        """Monitor mode takes a USB adapter off normal Wi-Fi while it is on. The built-in adapter keeps its connection."""
         on = self.b_mon.isChecked()
         self.halt()
         if on:
-            self.monitor.radio = next((n for n, label in self.radios if label != "Built-in"), None)
+            self.radios = signals.wifi_adapters() if len(self.radios) < 2 else self.radios      # one may have been plugged in since
+            k = self.opts.currentIndex()
+            self.monitor.choose(self.radios, self.radios[k - 1] if len(self.radios) > 1 and 0 < k <= len(self.radios) else None)
         self.begin()
 
     def adapters(self, found):
@@ -519,7 +521,6 @@ class SignalsPage(QWidget):
         self.car.setVisible(False)
         self.wchart.mon = (self.monitor.counts(), "Starting") if self.src is self.monitor else None
         self.wchart.update()
-        self.opts.setEnabled(self.src is not self.monitor)      # monitor mode always uses the AC1200
         self.b_mon.setText("Monitor mode: on" if self.src is self.monitor else "Monitor mode")
         self.b_mute.setVisible(speaking or i == 3)      # the tabs that play sound
         self.opts.setEnabled(self.src is not self.monitor)

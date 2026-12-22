@@ -32,7 +32,7 @@ Supported but not tested: RTL-SDR Blog V3, NooElec NESDR and other RTL2832U dong
 |---|---|---|---|
 | uConsole CM5, built in | works | works | no |
 | AC1200 USB card (MediaTek MT7921AUN) | works | works | works |
-| TP-Link Archer T2UB Nano (AC600, USB, Realtek RTL8821CU) | works | works | no |
+| TP-Link Archer T2UB Nano (AC600, USB, Realtek RTL8821CU) | works | works | works |
 
 **Computer**
 
@@ -93,7 +93,7 @@ The Signals button is at the top right, or press `B`. Click a table row, or move
 | Tab | Uses | Shows |
 |---|---|---|
 | Wi-Fi | built-in Wi-Fi, a USB adapter such as the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
-| Wi-Fi, Monitor mode | the AC1200 only | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime |
+| Wi-Fi, Monitor mode | a USB Wi-Fi adapter whose driver supports it | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime |
 | Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
@@ -168,7 +168,7 @@ The map opens on the listed city nearest to you, never on your own position. Pre
 
 In the sky view, the edge is the horizon and the middle is straight up, with north at the top and east on the right. Orange satellites are in sunlight, grey ones in the Earth's shadow. "Visible now" means sunlit, over 10° up, and dark where you are; many are still too faint to see. Click a satellite or a row for its passes and frequencies. Double-click a row to tune to it, corrected for Doppler shift at that moment. The correction does not follow it afterwards.
 
-**Monitor mode** listens to every Wi-Fi frame on 35 channels in turn, longer on the busy ones. An orange banner shows that it is on, with live counts. Pick a network or device to stay on its channel. A hidden network's name is filled in when one of its own devices joins while this is listening, and stays filled in on the normal list until SpectrumDeck closes. "Same box as" is a guess from the address. It never transmits, and it keeps only addresses, names and counts, not the contents. While it is on, the AC1200 is off normal Wi-Fi; the built-in adapter keeps your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
+**Monitor mode** listens to every Wi-Fi frame on 35 channels in turn, longer on the busy ones. An orange banner shows that it is on, with live counts. Pick a network or device to stay on its channel. A hidden network's name is filled in when one of its own devices joins while this is listening, and stays filled in on the normal list until SpectrumDeck closes. "Same box as" is a guess from the address. It never transmits, and it keeps only addresses, names and counts, not the contents. While it is on, the USB adapter is off normal Wi-Fi; the built-in adapter keeps your connection. With several USB adapters it takes the one picked in the menu, or the AC1200 first, and never one that is carrying your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
 
 An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and ships appear on the map after they send a position, which can take a few seconds.
 
