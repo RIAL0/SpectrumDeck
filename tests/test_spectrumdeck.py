@@ -1588,6 +1588,7 @@ class Window(unittest.TestCase):
         s.row_clicked(0, 0)
         self.assertEqual(s.whose(), ("APRS", "VK3AAA", "VK3AAA"))
         self.assertEqual(s.b_comment.text(), "Add a comment")
+        self.assertEqual(s.b_comment.fontInfo().pixelSize(), 14)            # as the details under it
         write("old")
         write("  =neighbour & co\nsecond line ")
         s.show_comment()

@@ -227,6 +227,7 @@ class SignalsPage(QWidget):
         side.setSpacing(4)
         self.b_comment = win.button("", self.edit_comment)
         self.b_comment.setToolTip("View, add or change your comment (T)")
+        self.b_comment.setStyleSheet("QPushButton { font-size:14px }")        # as the details under it
         side.addWidget(self.b_comment)
         side.addWidget(self.facts, 1)
         self.panel.hide()
@@ -807,11 +808,12 @@ class SignalsPage(QWidget):
         self.b_comment.setVisible(bool(who))
         if who:
             text = self.win.history.comment(*who[:2])
+            self.b_comment.ensurePolished()
             line = self.b_comment.fontMetrics().elidedText("Comment: " + " ".join(text.split()), Qt.TextElideMode.ElideRight, 372)
             line = line.replace("&", "&&") if text else "Add a comment"
             if self.b_comment.text() != line:
                 self.b_comment.setText(line)
-                self.b_comment.setStyleSheet(f"QPushButton {{ text-align:left; color:{'#ffb03a' if text else '#9aa0ab'} }}")
+                self.b_comment.setStyleSheet(f"QPushButton {{ text-align:left; font-size:14px; color:{'#ffb03a' if text else '#9aa0ab'} }}")
 
     def edit_comment(self):
         who = self.whose() if not self.panel.isHidden() else None
