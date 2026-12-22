@@ -23,6 +23,7 @@ BG, PANEL, RAISED, LINE = "#15171b", "#1c1f25", "#272b33", "#343944"
 TEXT, DIM, AMBER, CYAN, GREEN, RED = "#eceae4", "#a0a5ae", "#ffb03a", "#6cc7dc", "#7bd88f", "#ff6b5e"
 SANS, MONO = "Lato", "DejaVu Sans Mono"
 SPANS = [None, 500e3, 200e3, 50e3]
+GAINS = 14                              # most steps in the gain menu, so it fits the screen
 ALL = "All lists"
 HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>Up / Down</b></td><td>previous / next channel this SDR can receive</td></tr>
@@ -36,10 +37,10 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>[ &nbsp; ]</b></td><td>squelch down / up (0 is always open)</td></tr>
 <tr><td><b>- &nbsp; =</b></td><td>volume down / up</td></tr>
 <tr><td><b>V</b></td><td>mute / unmute (recording carries on)</td></tr>
-<tr><td><b>M / D</b></td><td>change mode / go to a band</td></tr>
-<tr><td><b>Z</b></td><td>zoom the spectrum</td></tr>
+<tr><td><b>M / D</b></td><td>pick a mode / pick a band</td></tr>
+<tr><td><b>Z</b></td><td>pick how much the spectrum shows</td></tr>
 <tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
-<tr><td><b>G / A</b></td><td>step the gain by hand / automatic gain</td></tr>
+<tr><td><b>G / A</b></td><td>pick the gain / automatic gain</td></tr>
 <tr><td><b>/</b></td><td>search channels</td></tr>
 <tr><td><b>S / E</b></td><td>save this frequency to a list / edit or delete this channel</td></tr>
 <tr><td><b>J / *</b></td><td>show your favourites, or go back / make this channel a favourite</td></tr>
@@ -714,7 +715,8 @@ class MainWindow(QMainWindow):
             QScrollBar::handle:vertical {{ background:{LINE}; min-height:30px; border-radius:5px }}
             QScrollBar:horizontal {{ background:{PANEL}; height:10px }}
             QScrollBar::handle:horizontal {{ background:{LINE}; min-width:30px; border-radius:5px }}
-            QScrollBar::add-line, QScrollBar::sub-line {{ height:0; width:0 }}""")
+            QScrollBar::add-line, QScrollBar::sub-line {{ height:0; width:0 }}
+            QToolTip {{ background:{RAISED}; color:{DIM}; border:1px solid {LINE}; padding:3px 6px; font-family:{SANS}; font-size:14px }}""")
         root = QWidget()
         self.pages = QStackedWidget()
         frame, strip = QWidget(), QHBoxLayout()
@@ -763,7 +765,7 @@ class MainWindow(QMainWindow):
         files.setSpacing(5)
         for k, (text, slot) in enumerate((("Lists (L)", self.open_lists), ("Files (C)", self.open_recordings),
                                           ("Edit (E)", self.edit_channel),
-                                          ("Keys (?)", self.help), ("SDR (O)", self.open_source), ("", self.next_span))):
+                                          ("Keys (?)", self.help), ("SDR (O)", self.open_source), ("", self.open_spans))):
             b = self.b_zoom = self.button(text, slot)           # the last one is Span
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide
             b.setStyleSheet("QPushButton { padding:6px 2px }")
@@ -785,7 +787,7 @@ class MainWindow(QMainWindow):
         self.freq_l = FreqLabel()
         self.freq_l.stepped.connect(lambda hz: self.tune_free(self.engine.freq + hz))
         self.freq_l.setFont(font(44, mono=True, bold=True))
-        self.freq_l.setStyleSheet(f"font-family:'{MONO}'; font-size:44px; font-weight:bold; color:{AMBER}")
+        self.freq_l.setStyleSheet(f"FreqLabel {{ font-family:'{MONO}'; font-size:44px; font-weight:bold; color:{AMBER} }}")     # named, or its hint is as big
         self.name_l, self.what_l, self.info_l = QLabel(), QLabel(), QLabel()
         for x in (self.name_l, self.what_l, self.info_l):       # a long name is cut short; it must never widen the window
             x.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -850,10 +852,10 @@ class MainWindow(QMainWindow):
         self.b_scan.setCheckable(True)
         self.b_next = self.button("Next (N)", self.scan_next)
         self.b_skip = self.button("Skip (X)", self.scan_skip)
-        self.b_mode = self.button("", self.next_mode)
+        self.b_mode = self.button("", self.open_modes)
         self.b_band = self.button("Band", self.open_bands)
         self.b_band.setToolTip("Go to a band (D). It opens where you left it")
-        self.b_gain = self.button("", self.next_gain)
+        self.b_gain = self.button("", self.open_gains)
         self.b_type = self.button("MHz", self.type_freq)
         self.b_type.setToolTip("Type a frequency (T)")
         for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_gain, self.b_type):
@@ -1153,9 +1155,32 @@ class MainWindow(QMainWindow):
         self.tune_free(self.engine.freq + d * step)
 
     # ---- controls ----
-    def next_mode(self):
+    def choices(self, items=()):
+        """A menu to pick from. items: (words, words at the right, is it the one now, what picking it does)."""
+        m = QMenu(self)
+        m.setStyleSheet(f"QMenu {{ background:{PANEL}; border:1px solid {LINE} }} QMenu::item {{ padding:3px 18px 3px 26px }} "
+                        f"QMenu::item:selected {{ background:{LINE} }} QMenu::item:disabled {{ color:{DIM} }}")
+        for words, right, now, do in items:
+            a = m.addAction(f"{words}\t{right}" if right else words)
+            a.setCheckable(True)
+            a.setChecked(now)
+            a.triggered.connect(lambda _, do=do: do())
+        return m
+
+    @staticmethod
+    def pop(button, m):
+        """Show a menu just above its button."""
+        m.exec(button.mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)))
+        m.deleteLater()
+
+    def mode_menu(self):
+        return self.choices([(m, f"{ch.MODE_BW[m] / 1e3:g} kHz, {ch.MODE_USE[m]}", m == self.engine.mode, lambda m=m: self.set_mode(m)) for m in ch.MODES])
+
+    def open_modes(self):
+        self.pop(self.b_mode, self.mode_menu())
+
+    def set_mode(self, m):
         self.stop_scan()
-        m = ch.MODES[(ch.MODES.index(self.engine.mode) + 1) % len(ch.MODES)]
         self.engine.tune(self.engine.freq, m, lo=self.engine.lo)
 
     def note_band(self):
@@ -1166,9 +1191,7 @@ class MainWindow(QMainWindow):
             self.settings.setdefault("bands", {})[band[1]] = [e.freq, e.mode]
 
     def band_menu(self):
-        m, group, now = QMenu(self), "", ch.pick_of(self.engine.freq)
-        m.setStyleSheet(f"QMenu {{ background:{PANEL}; border:1px solid {LINE} }} QMenu::item {{ padding:3px 18px 3px 26px }} "
-                        f"QMenu::item:selected {{ background:{LINE} }} QMenu::item:disabled {{ color:{DIM} }}")
+        m, group, now = self.choices(), "", ch.pick_of(self.engine.freq)
         for p in ch.PICKS:
             if p[0] != group:
                 group = p[0]
@@ -1181,8 +1204,7 @@ class MainWindow(QMainWindow):
         return m
 
     def open_bands(self):
-        m = self.band_menu()
-        m.exec(self.b_band.mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)))
+        self.pop(self.b_band, self.band_menu())
 
     def go_band(self, p):
         self.stop_scan()
@@ -1192,8 +1214,13 @@ class MainWindow(QMainWindow):
             f, mode = round(p[5] * 1e6), p[6]
         self.tune_free(f, mode)
 
-    def next_span(self):
-        self.view.span = SPANS[(SPANS.index(self.view.span) + 1) % len(SPANS)]
+    def span_menu(self):
+        return self.choices([(f"{n / 1e3:g} kHz" if n else f"{self.engine.fs / 1e6:g} MHz", "" if n else "all the SDR sees", n == self.view.span,
+                           lambda n=n: setattr(self.view, "span", n)) for n in SPANS])
+
+    def open_spans(self):
+        if not self.engine.scan:                    # a scan picks its own
+            self.pop(self.b_zoom, self.span_menu())
 
     def next_rate(self):
         self.stop_scan()
@@ -1205,14 +1232,22 @@ class MainWindow(QMainWindow):
         self.engine.tune(self.engine.freq, self.engine.mode)
         self.plot.reset()
 
-    def next_gain(self):
+    def gain_menu(self):
+        """Auto, then the SDR's own steps. When it has many, evenly spread ones and the one in use."""
+        e, g = self.engine, self.engine.dev.gains
+        auto = e.gain_mode == "auto"
+        some = {g[round(i * (len(g) - 1) / (GAINS - 1))] for i in range(GAINS)} if len(g) > GAINS else set(g)
+        if not auto and e.gain in g:
+            some.add(e.gain)
+        return self.choices([("Auto", "the app sets it", auto, lambda: e.set_gain("auto")),
+                          *((f"{x / 10:g} dB", "least" if x == g[0] else "most" if x == g[-1] else "", not auto and x == e.gain,
+                             lambda x=x: e.set_gain("manual", x)) for x in sorted(some))])
+
+    def open_gains(self):
         if self.engine.dev.hf:
             self.say("The internal SDR has no gain control below 24 MHz.")
-            return
-        g = self.engine.dev.gains
-        if g:
-            higher = [x for x in g if x > self.engine.gain]
-            self.engine.set_gain("manual", (higher or g)[0])
+        else:
+            self.pop(self.b_gain, self.gain_menu())
 
     def set_sql(self, v):
         self.engine.squelch.threshold = float(v)
@@ -1654,7 +1689,7 @@ class MainWindow(QMainWindow):
         elif k == K.Key_A:
             self.engine.set_gain("auto")
         else:
-            act = {K.Key_M: self.next_mode, K.Key_Z: self.next_span, K.Key_W: self.next_rate, K.Key_G: self.next_gain, K.Key_T: self.type_freq, K.Key_D: self.open_bands, K.Key_J: self.open_favs,
+            act = {K.Key_M: self.open_modes, K.Key_Z: self.open_spans, K.Key_W: self.next_rate, K.Key_G: self.open_gains, K.Key_T: self.type_freq, K.Key_D: self.open_bands, K.Key_J: self.open_favs,
                    K.Key_S: self.save_channel, K.Key_E: self.edit_channel, K.Key_L: self.open_lists,
                    K.Key_X: self.scan_skip, K.Key_N: self.scan_next, K.Key_P: self.toggle_power,
                    K.Key_R: self.toggle_record, K.Key_Q: self.toggle_raw, K.Key_C: self.open_recordings,

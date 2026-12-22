@@ -44,6 +44,7 @@ PICKS = [
 ]
 MODES = ["NFM", "FM", "WFM", "AM", "USB", "LSB"]
 MODE_BW = {"NFM": 11000, "FM": 16000, "WFM": 180000, "AM": 8000, "USB": 2800, "LSB": 2800}
+MODE_USE = {"NFM": "two-way radio", "FM": "older, wider radios", "WFM": "FM stations", "AM": "airband, AM stations", "USB": "sideband", "LSB": "sideband"}
 RANGE = [100e3, 1766e6]                     # what the chosen SDR can tune; the engine updates it
 PLAIN = "Frequency (MHz)"                   # frequency column of a simple reference table
 FREQ_COLUMNS = ("RX Freq[MHZ]", PLAIN, "Frequency")

@@ -218,8 +218,9 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | digits, then Enter, or T | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |
 | [ ] and - =, V | squelch (0 is always open; FM broadcast ignores it), volume, mute (recording carries on) |
-| M, D, Z, W | mode, band, zoom, 1.2 / 2.4 MHz |
-| G, A | manual gain step, automatic gain |
+| M, D, Z | menus: mode, band, span |
+| W | 1.2 / 2.4 MHz |
+| G, A | gain menu, automatic gain |
 | J, * | show favourites or go back, make this channel a favourite |
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | P, O | radio on / off, choose the SDR |

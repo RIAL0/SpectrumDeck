@@ -1514,6 +1514,79 @@ class Window(unittest.TestCase):
         self.assertEqual((w.favs, w.pick.currentText()), (set(), "Test"))         # the last one gone, the list closes
         w.hide()
 
+    def test_menus_for_mode_span_and_gain(self):
+        w, e = self.w, self.w.engine
+
+        def pick(m, start):
+            a = next(a for a in m.actions() if a.text().startswith(start))
+            a.trigger()
+
+        def now(m):
+            return [a.text().split("\t")[0] for a in m.actions() if a.isChecked()]
+        w.tune_free(120.5e6, "AM")
+        self.assertEqual(now(w.mode_menu()), ["AM"])
+        pick(w.mode_menu(), "USB")
+        self.assertEqual((e.mode, e.freq), ("USB", 120.5e6))
+        pick(w.span_menu(), "200 kHz")
+        self.assertEqual((w.view.span, now(w.span_menu())), (200e3, ["200 kHz"]))
+        pick(w.span_menu(), f"{e.fs / 1e6:g} MHz")
+        self.assertIsNone(w.view.span)
+        with mock.patch.object(e.dev, "gains", list(range(0, 500, 10))), mock.patch.object(e.dev, "hf", False):
+            e.set_gain("auto")
+            m = w.gain_menu()
+            self.assertEqual(now(m), ["Auto"])
+            self.assertLess(m.sizeHint().height(), 600)
+            pick(m, "49 dB")
+            self.assertEqual((e.gain_mode, e.gain, now(w.gain_menu())), ("manual", 490, ["49 dB"]))
+            e.set_gain("manual", 20)                                    # a step the menu leaves out shows when it is the one in use
+            self.assertEqual(now(w.gain_menu()), ["2 dB"])
+            for name in ("mode", "span", "gain", "band"):
+                if os.environ.get("HINT_PICTURE"):
+                    m = getattr(w, name + "_menu")()
+                    m.resize(m.sizeHint())
+                    m.grab().save(os.environ["HINT_PICTURE"].replace("hint", "menu-" + name))
+            pick(w.gain_menu(), "Auto")
+            self.assertEqual(e.gain_mode, "auto")
+
+    def test_buttons_open_their_menus(self):
+        from PyQt6.QtCore import Qt, QTimer
+        from PyQt6.QtTest import QTest
+        w, e = self.w, self.w.engine
+        w.show()
+        w.tune_free(120.5e6, "AM")
+
+        def enter(row):
+            m = self.app.activePopupWidget()
+            m.setActiveAction(m.actions()[row])
+            QTest.keyClick(m, Qt.Key.Key_Return)
+        for b, row, get, want in ((w.b_mode, 0, lambda: e.mode, "NFM"), (w.b_zoom, 1, lambda: w.view.span, 500e3), (w.b_zoom, 0, lambda: w.view.span, None)):
+            b.setEnabled(True)
+            QTimer.singleShot(100, lambda: enter(row))
+            b.click()
+            self.assertEqual(get(), want)
+        w.hide()
+
+    def test_hints_are_small_and_grey(self):
+        from PyQt6.QtWidgets import QToolTip, QWidget
+        from spectrumdeck.ui import DIM
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        having = [x for x in w.findChildren(QWidget) if x.toolTip()]
+        self.assertIn(w.freq_l, having)
+        for x in having:
+            QToolTip.showText(w.mapToGlobal(w.rect().center()), x.toolTip(), x)
+            tip = next(t for t in self.app.topLevelWidgets() if t.inherits("QTipLabel") and t.isVisible())
+            tip.ensurePolished()
+            self.assertEqual((tip.fontInfo().pixelSize(), tip.palette().windowText().color().name()), (14, DIM), x.toolTip())
+            if x is w.freq_l and os.environ.get("HINT_PICTURE"):
+                tip.grab().save(os.environ["HINT_PICTURE"])
+                w.grab().save(os.environ["HINT_PICTURE"].replace(".png", "-main.png"))
+            QToolTip.hideText()
+            tip.hide()
+        self.assertEqual(w.freq_l.fontInfo().pixelSize(), 44)
+        w.hide()
+
     def test_the_three_top_buttons_are_even(self):
         from PyQt6.QtWidgets import QGridLayout
         w = self.w
