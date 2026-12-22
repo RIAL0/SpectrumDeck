@@ -32,7 +32,7 @@ Supported but not tested: RTL-SDR Blog V3, NooElec NESDR and other RTL2832U dong
 |---|---|---|---|
 | uConsole CM5, built in | works | works | no |
 | AC1200 USB card (MediaTek MT7921AUN) | works | works | works |
-| TP-Link Archer T2UB Nano (AC600, USB) | works | works | no |
+| TP-Link Archer T2UB Nano (AC600, USB, Realtek RTL8821CU) | works | works | no |
 
 **Computer**
 
