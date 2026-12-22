@@ -28,7 +28,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>H</b></td><td>hide or show the channels it can't receive</td></tr>
 <tr><td><b>Left / Right</b></td><td>tune down / up one step</td></tr>
 <tr><td><b>Tab</b></td><td>next channel list</td></tr>
-<tr><td><b>0-9 and .</b></td><td>type a frequency in MHz, then Enter</td></tr>
+<tr><td><b>0-9 and .</b></td><td>type a frequency in MHz, then Enter. <b>T</b> opens a box for it</td></tr>
 <tr><td><b>Space</b></td><td>start / stop scanning this list</td></tr>
 <tr><td><b>N</b></td><td>scanning: move on now, and check this channel again next time round</td></tr>
 <tr><td><b>X</b></td><td>scanning: skip this channel until the scan restarts</td></tr>
@@ -49,7 +49,8 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>B</b></td><td>the decoder for this channel, or the last tab you used. <b>B</b> again comes back</td></tr>
 <tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
 <tr><td><b>F</b></td><td>full screen</td></tr></table>
-<p>Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
+<p>Click the top half of a digit in the big frequency to raise it, the bottom half to lower it, or scroll on it.
+Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
 <p>In the other tabs: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
 <b>Esc</b> goes back to the main screen. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
@@ -510,6 +511,65 @@ class Instruments(QWidget):
         p.drawText(QRectF(0, cy + 1, w, 18), Qt.AlignmentFlag.AlignCenter, f"above noise, {fr['level']:.0f} dBFS")
 
 
+class FreqLabel(QLabel):
+    """The big frequency. The top half of a digit raises it, the bottom half lowers it, and so does the scroll wheel."""
+    stepped = pyqtSignal(int)               # Hz, up or down
+
+    def __init__(self):
+        super().__init__()
+        self.over, self.turned = None, 0    # (which character, is it the top half) under the pointer
+        self.setMouseTracking(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.setToolTip("Click the top of a digit to raise it, the bottom to lower it")
+
+    def wide(self):
+        return self.fontMetrics().horizontalAdvance("0")
+
+    def digit(self, pos):
+        i, text = int((pos.x() - self.contentsRect().left()) // self.wide()), self.text()
+        return (i, pos.y() < self.height() / 2) if 0 <= i < len(text) and text[i].isdigit() and not text.endswith("_") else None
+
+    def worth(self, i):
+        """Hz that one step of character i is worth."""
+        point = self.text().index(".")
+        return round(1e6 * 10.0 ** (point - i - (i < point)))
+
+    def mousePressEvent(self, ev):
+        at = self.digit(ev.position())
+        if at and ev.button() == Qt.MouseButton.LeftButton:
+            self.stepped.emit(self.worth(at[0]) * (1 if at[1] else -1))
+
+    def mouseDoubleClickEvent(self, ev):
+        self.mousePressEvent(ev)            # fast clicks all count
+
+    def wheelEvent(self, ev):
+        at = self.digit(ev.position())
+        self.turned += ev.angleDelta().y()
+        n, self.turned = int(self.turned / 120), self.turned - 120 * int(self.turned / 120)
+        if at and n:
+            self.stepped.emit(self.worth(at[0]) * n)
+        ev.accept()
+
+    def mouseMoveEvent(self, ev):
+        at = self.digit(ev.position())
+        if at != self.over:
+            self.over = at
+            self.setCursor(Qt.CursorShape.PointingHandCursor if at else Qt.CursorShape.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, ev):
+        self.over = None
+        self.update()
+
+    def paintEvent(self, ev):
+        if self.over and self.over[0] < len(self.text()):
+            w, half = self.wide(), self.height() // 2
+            p = QPainter(self)
+            p.fillRect(QRect(self.contentsRect().left() + self.over[0] * w, 0 if self.over[1] else half, w, half), QColor(LINE))
+            p.end()
+        super().paintEvent(ev)
+
+
 TABS = (("Main", None), ("Wi-Fi", 0), ("BT", 1), ("ADS-B", 6), ("ATC", 7), ("AIS", 8), ("Satellites", 10), ("GPS", 9), ("Sub-GHz", 4),
         ("Band sweep", 5), ("Finder", 11), ("APRS", 3), ("LoRa", 2))       # the top row, with SignalsPage's tab numbers
 
@@ -536,6 +596,7 @@ class MainWindow(QMainWindow):
         engine.volume = settings.get("volume", 0.6)
         engine.squelch.threshold = settings.get("squelch", 6)
         self.vol.setValue(int(engine.volume * 100))
+        self.set_vol(self.vol.value())              # Qt says nothing when it was 0 already
         self.sql.setValue(int(engine.squelch.threshold))
         self.restore(settings.get("freq"), settings.get("mode"))
         self.banner = QPushButton(self)             # over both pages, because it matters on either
@@ -637,7 +698,8 @@ class MainWindow(QMainWindow):
         mid.setContentsMargins(8, 6, 8, 0)
         mid.setSpacing(6)
         head = QHBoxLayout()
-        self.freq_l = QLabel()
+        self.freq_l = FreqLabel()
+        self.freq_l.stepped.connect(lambda hz: self.tune_free(self.engine.freq + hz))
         self.freq_l.setFont(font(44, mono=True, bold=True))
         self.freq_l.setStyleSheet(f"font-family:'{MONO}'; font-size:44px; font-weight:bold; color:{AMBER}")
         self.name_l, self.what_l, self.info_l = QLabel(), QLabel(), QLabel()
@@ -695,7 +757,9 @@ class MainWindow(QMainWindow):
         self.b_mode = self.button("", self.next_mode)
         self.b_zoom = self.button("", self.next_span)
         self.b_gain = self.button("", self.next_gain)
-        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_zoom, self.b_gain):
+        self.b_type = self.button("MHz (T)", self.type_freq)
+        self.b_type.setToolTip("Type a frequency")
+        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_zoom, self.b_gain, self.b_type):
             ctl.addWidget(b)
         self.sql_l, self.sql = self.slider(ctl, 0, 30, self.set_sql)
         self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
@@ -871,6 +935,19 @@ class MainWindow(QMainWindow):
         self.current = None
         self.match()
         self.reveal()
+
+    def type_freq(self):
+        dialogs.TuneBox(self).exec()
+
+    def tune_typed(self, text):
+        """Tune to a frequency typed in MHz. False if it isn't one this SDR can receive."""
+        try:
+            f = round(float(text.strip().replace(",", ".")) * 1e6)
+        except (ValueError, OverflowError):
+            self.say("Type a frequency in MHz, such as 156.8")
+            return False
+        self.tune_free(f, ch.map_mode("", f))
+        return ch.RANGE[0] <= f <= ch.RANGE[1]
 
     def click_tune(self, f, per_px):
         near = min(self.chans_sorted, key=lambda c: abs(c.freq - f), default=None)
@@ -1346,11 +1423,7 @@ class MainWindow(QMainWindow):
         if t and t in "0123456789.":
             self.entry = (self.entry + t)[:9]
         elif self.entry and k in (K.Key_Return, K.Key_Enter):
-            try:
-                f = round(float(self.entry) * 1e6)
-                self.tune_free(f, ch.map_mode("", f))
-            except ValueError:
-                self.say("Type a frequency in MHz, such as 156.8")
+            self.tune_typed(self.entry)
             self.entry = ""
         elif self.entry and k == K.Key_Backspace:
             self.entry = self.entry[:-1]
@@ -1384,7 +1457,7 @@ class MainWindow(QMainWindow):
         elif k == K.Key_A:
             self.engine.set_gain("auto")
         else:
-            act = {K.Key_M: self.next_mode, K.Key_Z: self.next_span, K.Key_W: self.next_rate, K.Key_G: self.next_gain,
+            act = {K.Key_M: self.next_mode, K.Key_Z: self.next_span, K.Key_W: self.next_rate, K.Key_G: self.next_gain, K.Key_T: self.type_freq,
                    K.Key_S: self.save_channel, K.Key_E: self.edit_channel, K.Key_L: self.open_lists,
                    K.Key_X: self.scan_skip, K.Key_N: self.scan_next, K.Key_P: self.toggle_power,
                    K.Key_R: self.toggle_record, K.Key_Q: self.toggle_raw, K.Key_C: self.open_recordings,

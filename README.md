@@ -196,6 +196,10 @@ SpectrumDeck checks the battery, the power chip and the temperatures every 5 sec
 
 The HackRF's amplifier and antenna power are always off. Its gain is set for you, first stage first.
 
+## Tuning
+
+Click the top half of a digit in the big frequency to raise it, and the bottom half to lower it. The scroll wheel does the same. The "MHz" button (`T`) opens a box to type a frequency in, or just start typing on the main screen and press Enter. You can also click the spectrum or the waterfall.
+
 ## Keys
 
 | Key | Action |
@@ -203,7 +207,7 @@ The HackRF's amplifier and antenna power are always off. Its gain is set for you
 | Up / Down, Left / Right | previous / next channel the SDR can receive, tune one step |
 | H | hide or show the channels it can't receive |
 | Tab, / | next list, search |
-| digits, then Enter | tune to a frequency in MHz |
+| digits, then Enter, or T | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |
 | [ ] and - =, V | squelch (0 is always open; FM broadcast ignores it), volume, mute (recording carries on) |
 | M, Z, W | mode, zoom, 1.2 / 2.4 MHz |

@@ -1417,6 +1417,42 @@ class Window(unittest.TestCase):
         ch.RANGE[:] = self.was
         shutil.rmtree(self.dir)
 
+    def test_digits_of_the_frequency(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+
+        def click(i, top):
+            w.labels(None)
+            self.app.processEvents()
+            x = w.freq_l
+            QTest.mouseClick(x, Qt.MouseButton.LeftButton, pos=QPoint(int((i + 0.5) * x.wide()), 5 if top else x.height() - 5))
+            return w.engine.freq
+        w.tune_free(104.3e6, "WFM")
+        self.assertEqual([click(0, True), click(1, True), click(2, False), click(4, True), click(7, True)],
+                         [204.3e6, 214.3e6, 213.3e6, 213.4e6, 213.4001e6])
+        self.assertEqual(click(3, True), 213.4001e6)            # the point is not a digit
+        self.assertEqual(w.engine.mode, "WFM")
+        w.tune_free(99.9e6)
+        self.assertEqual(click(3, True), 100e6)                 # it carries, like counting
+        w.tune_free(1700e6)
+        self.assertEqual(click(1, True), 1700e6)                # beyond the SDR's range nothing changes
+        w.tune_free(104.3e6)
+        w.entry = "15"
+        self.assertEqual(click(0, True), 104.3e6)               # not while a frequency is being typed
+        w.hide()
+
+    def test_typed_frequency(self):
+        from spectrumdeck.dialogs import TuneBox
+        b = TuneBox(self.w)
+        for text, ok in (("", False), ("nan", False), ("inf", False), ("5000", False), ("156,8", True)):
+            b.freq.setText(text)
+            b.go()
+            self.assertEqual(b.result() == 1, ok, text)
+        self.assertEqual(self.w.engine.freq, 156.8e6)
+
     def test_history_window(self):
         from spectrumdeck.dialogs import HistoryBox
         w = self.w

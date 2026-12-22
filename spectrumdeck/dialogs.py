@@ -268,6 +268,32 @@ class ListsBox(Box):
         self.win.start_fm()
 
 
+class TuneBox(Box):
+    """Type a frequency to tune to."""
+
+    def __init__(self, win):
+        super().__init__(win, "Tune to a frequency", 420, 170)
+        form = QFormLayout()
+        self.freq = QLineEdit(f"{win.engine.freq / 1e6:.6f}".rstrip("0").rstrip("."))
+        self.freq.setStyleSheet("font-size:26px")
+        self.freq.selectAll()
+        self.freq.returnPressed.connect(self.go)
+        form.addRow("Frequency, MHz", self.freq)
+        self.v.addLayout(form)
+        self.note = QLabel(f"This SDR covers {win.reach()}.")
+        self.note.setWordWrap(True)
+        self.v.addWidget(self.note)
+        self.buttons(None, ("Tune", self.go), ("Cancel", self.reject))
+        self.freq.setFocus()
+
+    def go(self):
+        if self.win.tune_typed(self.freq.text()):
+            self.accept()
+        else:
+            self.note.setText(f"Type a frequency in MHz, such as 156.8. This SDR covers {self.win.reach()}.")
+            self.freq.selectAll()
+
+
 class ChannelBox(Box):
     """Save a new channel, or edit or delete one in its own file."""
 
