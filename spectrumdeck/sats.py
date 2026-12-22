@@ -1,0 +1,384 @@
+"""Satellites overhead: orbits from CelesTrak, radio frequencies from SatNOGS, worked out here with the sgp4 library."""
+import csv
+import gzip
+import io
+import json
+import math
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import numpy as np
+
+from . import channels as ch
+from . import maps
+from .signals import Source, clock
+
+FOLDER = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "spectrumdeck", "orbits")
+ORBITS = "https://celestrak.org/NORAD/elements/gp.php?GROUP={}&FORMAT=csv"
+RADIOS = "https://db.satnogs.org/api/transmitters/?format=json&alive=true"
+GROUPS = [("Worth listening to", ("stations", "weather", "amateur")), ("Space stations", ("stations",)), ("Brightest to see", ("visual",)),
+          ("Weather", ("weather",)), ("Amateur radio", ("amateur",)), ("Navigation (GPS and others)", ("gnss",)), ("Starlink", ("starlink",))]
+FRESH, LEAST = 12 * 3600, 2 * 3600 + 300        # refetch after; and never sooner than CelesTrak's own 2 hour update
+LIGHT, SPIN, ROWS = 299792.458, 7.2921159e-5, 250
+
+
+# ---------------------------------------------------------------- data
+def fetch(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "SpectrumDeck", "Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        if r.status != 200:
+            raise OSError(f"the server answered {r.status}")
+        data = r.read()
+        return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+
+
+def cached(name, url, older, folder=None, get=fetch):
+    """(bytes or None, when it was fetched, what went wrong). Asks the server only when the saved copy is older than that,
+    and after a refusal waits as long as after a success."""
+    folder = folder or FOLDER
+    os.makedirs(folder, exist_ok=True)
+    path, tried = os.path.join(folder, name), os.path.join(folder, name + ".tried")
+    age = {p: time.time() - os.path.getmtime(p) if os.path.exists(p) else 1e12 for p in (path, tried)}
+    wrong = ""
+    if age[path] > older and age[tried] > min(older, LEAST):
+        try:
+            data = get(url)
+            with open(path + ".part", "wb") as f:
+                f.write(data)
+            os.replace(path + ".part", path)
+        except urllib.error.HTTPError as e:
+            wrong = f"the server refused ({e.code})"
+            with open(tried, "w"):
+                pass
+        except (OSError, EOFError) as e:
+            wrong = f"no download ({getattr(e, 'reason', None) or e})"
+    elif age[tried] < LEAST and age[path] > older:
+        wrong = "the server refused earlier. Trying again later"
+    if not os.path.exists(path):
+        return None, 0, wrong
+    with open(path, "rb") as f:
+        return f.read(), os.path.getmtime(path), wrong
+
+
+def orbits(text):
+    """{number: (name, launch id, sgp4 satellite)} from CelesTrak's CSV."""
+    from sgp4 import omm
+    from sgp4.api import Satrec
+    out = {}
+    for row in csv.DictReader(io.StringIO(text)):
+        try:
+            s = Satrec()
+            omm.initialize(s, row)
+            out[int(row["NORAD_CAT_ID"])] = (row["OBJECT_NAME"].strip(), row["OBJECT_ID"], s)
+        except (KeyError, ValueError, TypeError):
+            continue
+    return out
+
+
+def radios(data):
+    """{number: [(Hz, mode, description)]} of working downlinks."""
+    out = {}
+    for t in json.loads(data):
+        if t.get("downlink_low") and t.get("norad_cat_id") and t.get("status") == "active":
+            out.setdefault(t["norad_cat_id"], []).append((t["downlink_low"], t.get("mode") or "", t.get("description") or ""))
+    return {k: sorted(set(v)) for k, v in out.items()}
+
+
+# ---------------------------------------------------------------- where things are
+def julian(t):
+    """Unix times as the (whole, fraction) pair sgp4 wants."""
+    d = np.asarray(t, float) / 86400 + 2440587.5
+    whole = np.floor(d)
+    return whole, d - whole
+
+
+def turn(t):
+    """Angle between the stars and Greenwich, in radians."""
+    d = np.asarray(t, float) / 86400 + 2440587.5 - 2451545.0
+    c = d / 36525
+    return np.radians((280.46061837 + 360.98564736629 * d + 0.000387933 * c * c) % 360)
+
+
+def ground(lat, lon, km=0.0):
+    """Earth-fixed position (km) of a place."""
+    a, e2 = 6378.137, 0.00669437999014
+    la, lo = np.radians(lat), np.radians(lon)
+    n = a / np.sqrt(1 - e2 * np.sin(la) ** 2)
+    return np.stack([(n + km) * np.cos(la) * np.cos(lo), (n + km) * np.cos(la) * np.sin(lo), (n * (1 - e2) + km) * np.sin(la)], -1)
+
+
+def below(r):
+    """(lat, lon, height km) under Earth-fixed positions."""
+    a, e2 = 6378.137, 0.00669437999014
+    x, y, z = r[..., 0], r[..., 1], r[..., 2]
+    p = np.hypot(x, y)
+    la = np.arctan2(z, p * (1 - e2))
+    for _ in range(5):
+        n = a / np.sqrt(1 - e2 * np.sin(la) ** 2)
+        la = np.arctan2(z + e2 * n * np.sin(la), p)
+    n = a / np.sqrt(1 - e2 * np.sin(la) ** 2)
+    high = np.where(np.abs(la) < 1.4, p / np.maximum(np.cos(la), 1e-9) - n, np.abs(z) / np.maximum(np.abs(np.sin(la)), 1e-9) - n * (1 - e2))
+    return np.degrees(la), np.degrees(np.arctan2(y, x)), high
+
+
+def sun(t):
+    """Direction of the sun in the frame sgp4 uses."""
+    d = np.asarray(t, float) / 86400 + 2440587.5 - 2451545.0
+    g = np.radians(357.529 + 0.98560028 * d)
+    q = np.radians(280.459 + 0.98564736 * d + 1.915 * np.sin(g) + 0.02 * np.sin(2 * g))
+    e = np.radians(23.439)
+    return np.stack([np.cos(q), np.cos(e) * np.sin(q), np.sin(e) * np.sin(q)], -1)
+
+
+class Sky:
+    """Positions of a set of satellites, seen from one place."""
+
+    def __init__(self, sats):
+        from sgp4.api import SatrecArray
+        self.many = SatrecArray(sats)
+
+    def at(self, times, place=None):
+        """Arrays of shape satellites x times: Earth-fixed position, sunlit, and from a place: height, azimuth, distance, rate."""
+        times = np.atleast_1d(np.asarray(times, float))
+        err, r, v = self.many.sgp4(*julian(times))
+        th = turn(times)
+        c, s = np.cos(th), np.sin(th)
+
+        def spin(q):
+            return np.stack([c * q[..., 0] + s * q[..., 1], -s * q[..., 0] + c * q[..., 1], q[..., 2]], -1)
+        fixed, move = spin(r), spin(v)
+        move = move - np.stack([-SPIN * fixed[..., 1], SPIN * fixed[..., 0], 0 * fixed[..., 2]], -1)
+        light = sun(times)
+        along = np.sum(r * light, -1)
+        out = {"ok": err == 0, "r": fixed, "speed": np.linalg.norm(v, axis=-1),
+               "lit": (along > 0) | (np.linalg.norm(r - along[..., None] * light, axis=-1) > 6371)}
+        if place is not None:
+            la, lo = np.radians(place[0]), np.radians(place[1])
+            d = fixed - ground(place[0], place[1])
+            far = np.linalg.norm(d, axis=-1)
+            east = -np.sin(lo) * d[..., 0] + np.cos(lo) * d[..., 1]
+            north = -np.sin(la) * np.cos(lo) * d[..., 0] - np.sin(la) * np.sin(lo) * d[..., 1] + np.cos(la) * d[..., 2]
+            up = np.cos(la) * np.cos(lo) * d[..., 0] + np.cos(la) * np.sin(lo) * d[..., 1] + np.sin(la) * d[..., 2]
+            out.update(el=np.where(err == 0, np.degrees(np.arcsin(up / far)), -90), az=np.degrees(np.arctan2(east, north)) % 360, far=far,
+                       rate=np.sum(d * move, -1) / far)
+            s_ = sun(times)
+            here = ground(place[0], place[1]) / 6371
+            fixed_sun = np.stack([c * s_[..., 0] + s * s_[..., 1], -s * s_[..., 0] + c * s_[..., 1], s_[..., 2]], -1)
+            out["dark"] = fixed_sun @ here < -0.1           # the sun is at least 6 degrees down
+        return out
+
+
+def passes(el, times):
+    """[(rise, set, best height, time of best)] from heights sampled over time. None for an end outside the samples."""
+    up = el > 0
+    edge = np.flatnonzero(np.diff(up.astype(np.int8)))
+    starts = ([0] if up[0] else []) + [k + 1 for k in edge if up[k + 1]]
+    out = []
+
+    def cross(k):                       # straight line between two samples
+        return float(times[k] + (times[k + 1] - times[k]) * -el[k] / (el[k + 1] - el[k]))
+    for a in starts:
+        z = next((k for k in edge if k >= a), None)
+        b = len(el) if z is None else z + 1
+        m = a + int(np.argmax(el[a:b]))
+        out.append((cross(a - 1) if a else None, cross(z) if z is not None else None, float(el[m]), float(times[m])))
+    return out
+
+
+def day(t):
+    """A time of day, with the weekday when it isn't today."""
+    a = time.localtime(t)
+    return time.strftime("%H:%M" if a.tm_yday == time.localtime().tm_yday else "%a %H:%M", a)
+
+
+class Satellites(Source):
+    columns = ("Satellite", "Now", "Direction", "Next", "Highest", "Distance", "Altitude", "Speed", "Sunlight", "Radio to try")
+
+    def __init__(self, place):
+        super().__init__()
+        self.place, self.group, self.pick, self.force = place, 0, None, False
+        self.now, self.path, self.track, self.again = [], None, None, threading.Event()
+
+    # ---- working ----
+    def load(self):
+        data, stamps, wrong = {}, [], ""
+        older, self.force = LEAST if self.force else FRESH, False
+        name, groups = GROUPS[self.group]
+        self.note = f"Getting orbits: {name.lower()}"
+        for g in groups:
+            raw, when, bad = cached(g + ".csv", ORBITS.format(g), older)
+            wrong = bad or wrong
+            if raw:
+                data.update(orbits(raw.decode("utf-8", "replace")))
+                stamps.append(when)
+        raw, _, _ = cached("radios.json", RADIOS, 7 * 86400)
+        try:
+            self.radio = radios(raw) if raw else {}
+        except (ValueError, TypeError, AttributeError):
+            self.radio = {}
+        if not data:
+            raise RuntimeError(f"no orbits yet: {wrong or 'nothing came back'}. Connect to the internet and press Start")
+        self.stamp, self.wrong = min(stamps), wrong
+        self.ids = list(data)
+        self.names, self.launch = [data[k][0] for k in self.ids], [data[k][1] for k in self.ids]
+        self.sats = [data[k][2] for k in self.ids]
+        self.sky = Sky(self.sats)
+
+    def run(self):
+        try:
+            import sgp4  # noqa: F401
+        except ImportError:
+            raise RuntimeError("sgp4 is missing. Install it with: sudo apt install python3-sgp4") from None
+        self.now, self.path, self.track = [], None, None
+        self.load()
+        coming, worked, where = {}, 0, None
+        while not self.halt.is_set():
+            if self.force:
+                self.load()
+                worked = 0
+            t, place = time.time(), self.place()
+            if place is None:
+                self.note = "Your position isn't known yet. Wait for the GPS, or press Set place"
+                self.halt.wait(1)
+                continue
+            if where is None or maps.distance(where, place[:2])[0] > 20:
+                where, worked = place[:2], 0
+            if t - worked > 600 and len(self.ids) <= 700:           # every pass in the next day
+                self.note = "Working out the passes"
+                times = np.arange(t - 1200, t + 86400, 60.0)
+                coming = {}
+                for a in range(0, len(self.ids), 100):              # in parts, to keep memory small
+                    el = Sky(self.sats[a:a + 100]).at(times, place)["el"]
+                    coming.update({self.ids[a + k]: passes(e, times) for k, e in enumerate(el)})
+                worked = t
+            self.step(t, place, coming)
+            self.again.wait(1)
+            self.again.clear()
+
+    def step(self, t, place, coming):
+        s = self.sky.at([t], place)
+        el = s["el"][:, 0]
+        la, lo, high = below(s["r"][:, 0])
+        out = []
+        for k in np.flatnonzero(s["ok"][:, 0]):
+            n = self.ids[k]
+            if el[k] <= 0 and n not in coming and n != self.pick:
+                continue
+            nxt = next((p for p in coming.get(n, ()) if p[1] is None or p[1] > t), None)
+            out.append(dict(id=n, k=int(k), name=self.names[k], el=float(el[k]), az=float(s["az"][k, 0]), far=float(s["far"][k, 0]),
+                            rate=float(s["rate"][k, 0]), lat=float(la[k]), lon=float(lo[k]), high=float(high[k]), speed=float(s["speed"][k, 0]),
+                            lit=bool(s["lit"][k, 0]), seen=bool(s["lit"][k, 0] and s["dark"][0] and el[k] > 10), next=nxt))
+        out.sort(key=lambda v: (v["el"] <= 0, -v["el"] if v["el"] > 0 else v["next"][0] or t if v["next"] else 1e12))
+        up = [v for v in out if v["el"] > 0]
+        shown = up[:60]
+        if shown:                                                   # where each came from and is going
+            some = Sky([self.sats[v["k"]] for v in shown]).at(t + np.arange(-180, 301, 30), place)
+            for v, e, a in zip(shown, some["el"], some["az"]):
+                v["trail"] = list(zip(e.tolist(), a.tolist()))
+        path = track = None
+        v = next((v for v in out if v["id"] == self.pick), None)
+        if v:
+            one = Sky([self.sats[v["k"]]])
+            loop = min(86400, 2 * math.pi / self.sats[v["k"]].no_kozai * 60)        # one trip around, in seconds
+            q = one.at(t + np.linspace(-0.25 * loop, loop, 200))
+            a, b, _ = below(q["r"][0])
+            track = list(zip(a.tolist(), b.tolist()))
+            if v["next"]:
+                a, b = v["next"][0] or t - 1200, v["next"][1] or t + 7200
+                q = one.at(np.linspace(a, b, 60), place)
+                path = list(zip(q["el"][0].tolist(), q["az"][0].tolist()))
+        with self.lock:
+            self.now, self.path, self.track, self.coming = out, path, track, coming
+        old = time.time() - self.stamp
+        age = "under an hour" if old < 3600 else f"{old / 3600:.0f} h" if old < 172800 else f"{old / 86400:.0f} days"
+        eye = sum(v["seen"] for v in up)
+        self.note = (f"{len(up)} of {len(self.ids)} overhead now" + (f", {eye} bright enough to look for" if eye else "")
+                     + f". Orbits are {age} old" + (", too old to trust: update them" if old > 10 * 86400 else "")
+                     + (f" ({self.wrong})" if self.wrong else "") + ("" if place[2] else ". Using your last or set place, not live GPS"))
+        self.changed += 1
+
+    def update(self):
+        """Fetch orbits again, if CelesTrak can have new ones."""
+        old = time.time() - getattr(self, "stamp", 0)
+        if old < LEAST:
+            return f"These orbits are {old / 60:.0f} minutes old. New ones come out every two hours."
+        self.force = True
+        self.again.set()
+        return "Updating the orbits"
+
+    def choose(self, key):
+        self.pick = key
+        self.again.set()
+
+    # ---- results ----
+    def listed(self):
+        with self.lock:
+            return self.now[:ROWS]
+
+    def keys(self):
+        return [v["id"] for v in self.listed()]
+
+    def best(self, n):
+        """The easiest downlink to hear with this SDR: (Hz, mode, description) or None."""
+        def rank(r):
+            words = f"{r[1]} {r[2]}".upper()
+            return (0 if "FM" in r[1].upper() and "GMSK" not in words else 1 if any(w in words for w in ("APT", "AFSK", "SSTV", "VOICE")) else
+                    2 if any(w in words for w in ("CW", "SSB", "USB")) else 3, r[0])
+        return min((r for r in getattr(self, "radio", {}).get(n, ()) if ch.RANGE[0] <= r[0] <= ch.RANGE[1]), key=rank, default=None)
+
+    @staticmethod
+    def when(v):
+        p = v["next"]
+        if v["el"] > 0:
+            return f"sets {day(p[1])}" if p and p[1] else "stays up"
+        return f"rises {day(p[0])}" if p and p[0] else "not today"
+
+    def rows(self):
+        out = []
+        for v in self.listed():
+            r = self.best(v["id"])
+            out.append((v["name"], f"{v['el']:.0f}° up" if v["el"] > 0 else "below horizon", f"{v['az']:.0f}° {maps.compass(v['az'])}",
+                        self.when(v), f"{max(v['next'][2], v['el']):.0f}°" if v["next"] else "", f"{v['far']:,.0f} km", f"{v['high']:,.0f} km",
+                        f"{v['speed']:.1f} km/s", "visible now" if v["seen"] else "in sunlight" if v["lit"] else "in shadow",
+                        f"{r[0] / 1e6:.3f} {r[1]}" if r else ""))
+        return out
+
+    def details(self, key):
+        with self.lock:
+            v = next((v for v in self.now if v["id"] == key), None)
+            more = getattr(self, "coming", {}).get(key, ())
+        if v is None:
+            return []
+        s, t = self.sats[v["k"]], time.time()
+        out = [("Satellite", v["name"]), ("Now", f"{v['el']:.1f}° up, {v['az']:.0f}° {maps.compass(v['az'])}" if v["el"] > 0 else "below the horizon"),
+               ("Distance", f"{v['far']:,.0f} km, {'coming closer' if v['rate'] < 0 else 'going away'}"),
+               ("Over", f"{v['lat']:.1f}, {v['lon']:.1f}"), ("Altitude", f"{v['high']:,.0f} km"),
+               ("Speed", f"{v['speed']:.2f} km/s ({v['speed'] * 3600:,.0f} km/h)"),
+               ("Sunlight", "in sunlight, and dark here: look up" if v["seen"] else "in sunlight" if v["lit"] else "in the Earth's shadow")]
+        for p in [p for p in more if p[1] is None or p[1] > t][:4]:
+            out.append(("Pass", f"{day(p[0]) if p[0] else 'now'} to {day(p[1]) if p[1] else 'later'}, up to {p[2]:.0f}° at {day(p[3])}"))
+        for f, mode, text in getattr(self, "radio", {}).get(key, ())[:10]:
+            shift = -f * v["rate"] / LIGHT
+            hear = "" if ch.RANGE[0] <= f <= ch.RANGE[1] else ", out of this SDR's range"
+            out.append((mode or "Radio", f"{f / 1e6:.4f} MHz {text}{hear}" + (f". Tune {(f + shift) / 1e6:.4f} now" if v["el"] > 0 and not hear else "")))
+        period = 2 * math.pi / s.no_kozai
+        return out + [("Orbit", f"{period:.0f} min, tilted {math.degrees(s.inclo):.1f}°"), ("Catalogue number", key), ("Launch", self.launch[v["k"]]),
+                      ("Orbit data from", clock(self.stamp) + time.strftime(" %d %b", time.localtime(self.stamp)))]
+
+    def tuning(self, key):
+        """(Hz now, with Doppler shift, mode) to listen to a satellite, or None."""
+        r = self.best(key)
+        v = next((v for v in self.listed() if v["id"] == key), None)
+        if not r or not v:
+            return None
+        words = r[1].upper()
+        mode = "USB" if any(w in words for w in ("CW", "USB", "SSB")) else "LSB" if "LSB" in words else "FM"
+        return round(r[0] * (1 - (v["rate"] / LIGHT if v["el"] > 0 else 0))), mode
+
+    def points(self):
+        """For the map: what is overhead, and the picked one."""
+        up = sorted((v for v in self.listed() if v["el"] > 0 or v["id"] == self.pick), key=lambda v: v["id"] != self.pick)
+        return [(v["name"] if n < 40 else "", v["lat"], v["lon"], None, 0) for n, v in enumerate(up)]

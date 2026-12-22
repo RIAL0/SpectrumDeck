@@ -96,16 +96,27 @@ def wifi_adapters(root="/sys/class/net"):
     for n in sorted(os.listdir(root)):
         if not os.path.exists(os.path.join(root, n, "wireless")) and not os.path.exists(os.path.join(root, n, "phy80211")):
             continue
-        dev = os.path.realpath(os.path.join(root, n, "device"))
-        usb = os.path.basename(os.path.realpath(os.path.join(dev, "subsystem"))) == "usb"
-        try:
-            with open(os.path.join(os.path.dirname(dev), "idVendor")) as a, \
-                    open(os.path.join(os.path.dirname(dev), "idProduct")) as b:
-                ac1200 = (a.read().strip(), b.read().strip()) == ("0e8d", "7961")
-        except OSError:
-            ac1200 = False
-        out.append((usb, n, "AC1200" if ac1200 else "USB Wi-Fi" if usb else "Built-in"))
-    return [(n, label) for _, n, label in sorted(out)]
+        out.append((*whose(os.path.join(root, n)), n))
+    return [(n, label) for _, label, n in sorted(out, key=lambda v: (v[0], v[2]))]
+
+
+def whose(path):
+    """(is it USB, label) of the card behind a Wi-Fi or Bluetooth adapter's folder in /sys."""
+    dev = os.path.realpath(os.path.join(path, "device"))
+    usb = os.path.basename(os.path.realpath(os.path.join(dev, "subsystem"))) == "usb"
+    try:
+        with open(os.path.join(os.path.dirname(dev), "idVendor")) as a, open(os.path.join(os.path.dirname(dev), "idProduct")) as b:
+            ac1200 = (a.read().strip(), b.read().strip()) == ("0e8d", "7961")
+    except OSError:
+        ac1200 = False
+    return usb, "AC1200" if ac1200 else "USB adapter" if usb else "Built-in"
+
+
+def bluetooth_adapters(root="/sys/class/bluetooth"):
+    """[(adapter, label)], built-in first."""
+    names_ = [n for n in (os.listdir(root) if os.path.isdir(root) else []) if re.fullmatch(r"hci\d+", n)]
+    out = sorted((*whose(os.path.join(root, n)), n) for n in names_)
+    return [(n, label) for _, label, n in out]
 
 
 class Wifi(Source):
@@ -287,17 +298,22 @@ def near(rssi):
 
 
 class Bluetooth(Source):
-    columns = ("Name", "What it is", "Maker", "Signal", "Address", "Address type", "Kind", "Services", "First seen", "Last seen")
+    columns = ("Name", "What it is", "Maker", "Signal", "Adapter", "Address", "Address type", "Kind", "Services", "First seen", "Last seen")
 
     def __init__(self):
         super().__init__()
-        self.seen = {}
+        self.seen, self.radios = {}, []
+
+    def use(self, radios):
+        with self.lock:
+            self.radios, self.seen = list(radios), {}
 
     def run(self):
         import dbus
         bus = dbus.SystemBus(private=True)
         om = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
-        found = {str(p): i["org.bluez.Adapter1"] for p, i in om.GetManagedObjects().items() if "org.bluez.Adapter1" in i}
+        found = {str(p): i["org.bluez.Adapter1"] for p, i in om.GetManagedObjects().items() if "org.bluez.Adapter1" in i
+                 and (not self.radios or str(p).rsplit("/", 1)[-1] in dict(self.radios))}
         if not found:
             raise RuntimeError("no Bluetooth adapter found")
         using, why = [], ""
@@ -313,7 +329,8 @@ class Bluetooth(Source):
             raise RuntimeError(f"Bluetooth can't scan ({why or 'switched off'})")
         try:
             while not self.halt.is_set():
-                self.update([i["org.bluez.Device1"] for i in om.GetManagedObjects().values() if "org.bluez.Device1" in i])
+                heard = [i["org.bluez.Device1"] for i in om.GetManagedObjects().values() if "org.bluez.Device1" in i]
+                self.update([d for d in heard if str(d["Adapter"]) in found])
                 self.halt.wait(1.5)
         finally:
             for a in using:
@@ -324,10 +341,12 @@ class Bluetooth(Source):
             bus.close()
 
     def update(self, devices):
-        t, fresh = time.time(), {}
+        t, fresh, each, labels = time.time(), {}, {}, dict(self.radios)
         for d in devices:
             if "RSSI" in d:                 # without it: known from before, not heard in this scan
                 addr = str(d["Address"])
+                hci = str(d.get("Adapter", "")).rsplit("/", 1)[-1]
+                each.setdefault(addr, {})[labels.get(hci, hci)] = int(d["RSSI"])
                 if addr not in fresh or int(d["RSSI"]) > int(fresh[addr]["RSSI"]):
                     fresh[addr] = d         # heard by both adapters: keep the stronger
         with self.lock:
@@ -346,7 +365,7 @@ class Bluetooth(Source):
                     addr_type=("Fixed random" if top == 3 else "Changes for privacy") if random else "Fixed",
                     kind="Classic" if "Class" in d else "Low energy", services=[names.service(u) for u in uuids],
                     tx=int(d["TxPower"]) if "TxPower" in d else None, paired=bool(d.get("Paired")), linked=bool(d.get("Connected")),
-                    cls=int(d["Class"]) if "Class" in d else None, first=old["first"], n=old["n"] + 1, t=t)
+                    cls=int(d["Class"]) if "Class" in d else None, first=old["first"], n=old["n"] + 1, t=t, by=each[addr])
             self.note = f"{sum(t - v['t'] < 10 for v in self.seen.values())} devices in range, " \
                         f"{len(self.seen)} seen since start"
             self.changed += 1
@@ -359,7 +378,7 @@ class Bluetooth(Source):
         return [v["addr"] for v in self.devices()]
 
     def rows(self):
-        return [(v["name"], v["what"], v["maker"], f"{v['rssi']} dBm", v["addr"], v["addr_type"], v["kind"], ", ".join(v["services"]),
+        return [(v["name"], v["what"], v["maker"], f"{v['rssi']} dBm", " + ".join(sorted(v["by"], key=lambda k: -v["by"][k])), v["addr"], v["addr_type"], v["kind"], ", ".join(v["services"]),
                  clock(v["first"]), clock(v["t"])) for v in self.devices()]
 
     def details(self, key):
@@ -367,7 +386,8 @@ class Bluetooth(Source):
         if not v:
             return []
         out = [("Name", v["name"] or "Not given"), ("What it is", v["what"]), ("Maker", v["maker"]), *v["more"],
-               ("Signal", f"{v['rssi']} dBm, {near(v['rssi'])}"), ("Best signal", f"{v['best']} dBm"),
+               ("Signal", f"{v['rssi']} dBm, {near(v['rssi'])}"), *((f"Heard by {k or 'adapter'}", f"{r} dBm") for k, r in v["by"].items()),
+               ("Best signal", f"{v['best']} dBm"),
                ("Transmit power", f"{v['tx']} dBm" if v["tx"] is not None else ""), ("Address", v["addr"]), ("Address type", v["addr_type"]),
                ("Kind", v["kind"]), ("Class", f"0x{v['cls']:06X}" if v["cls"] is not None else ""), ("Services", ", ".join(v["services"])),
                ("Paired", "yes" if v["paired"] else "no"), ("Connected", "yes" if v["linked"] else "no")]

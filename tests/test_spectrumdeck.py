@@ -1,4 +1,6 @@
 import ctypes as C
+import gzip
+import importlib.util
 import json
 import os
 import shutil
@@ -8,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import wave
 from unittest import mock
 
@@ -15,7 +18,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
-from spectrumdeck import airsea, devices, dsp, monitor, names, record, signals
+from spectrumdeck import airsea, devices, dsp, gps, maps, monitor, names, record, sats, signals
 
 RNG = np.random.default_rng(1)
 
@@ -587,9 +590,182 @@ class Names(unittest.TestCase):
         b = signals.Bluetooth()
         b.update([{"Address": "C1:22:33:44:55:66", "AddressType": "random", "RSSI": -60, "ManufacturerData": {0x4C: [0x10, 1, 0]}},
                   {"Address": "C1:22:33:44:55:66", "AddressType": "random", "RSSI": -50}, {"Address": "00:00:00:00:00:01"}])
-        self.assertEqual([(r[3], r[5]) for r in b.rows()], [("-50 dBm", "Fixed random")])
+        self.assertEqual([(r[3], r[6]) for r in b.rows()], [("-50 dBm", "Fixed random")])
         self.assertEqual(len(b.rows()[0]), len(b.columns))
         self.assertTrue(b.details("C1:22:33:44:55:66"))
+
+    def test_bluetooth_by_adapter(self):
+        b = signals.Bluetooth()
+        b.use([("hci0", "Built-in"), ("hci1", "AC1200")])
+        b.update([{"Address": "C1:22:33:44:55:66", "RSSI": r, "Adapter": f"/org/bluez/hci{k}"} for k, r in ((0, -70), (1, -52))])
+        self.assertEqual(b.rows()[0][3:5], ("-52 dBm", "AC1200 + Built-in"))
+        self.assertIn(("Heard by Built-in", "-70 dBm"), b.details("C1:22:33:44:55:66"))
+
+
+def vint(*vs):
+    out = b""
+    for v in vs:
+        while v > 127:
+            out += bytes([v & 127 | 128])
+            v >>= 7
+        out += bytes([v])
+    return out
+
+
+class Maps(unittest.TestCase):
+    def test_tile_ids(self):
+        self.assertEqual([maps.tile_id(*t) for t in ((0, 0, 0), (1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 0), (12, 3423, 1763))],
+                         [0, 1, 2, 3, 4, 19078479])
+
+    def test_places_and_distance(self):
+        x, y = maps.world(-37.8, 145.0)
+        self.assertAlmostEqual(maps.latlon(x, y)[0], -37.8, places=6)
+        km, way = maps.distance((-37.8136, 144.9631), (-33.8688, 151.2093))
+        self.assertAlmostEqual(km, 713, delta=3)
+        self.assertEqual(maps.compass(way), "NE")
+
+    def world_file(self):
+        """A tiny world: zoom 0 and 1, with a leaf directory, and two neighbours that share one tile."""
+        tile = {k: gzip.compress(f"tile {k}".encode()) for k in range(4)}
+        body = b"".join(tile[k] for k in range(4))
+        n = [len(tile[k]) for k in range(4)]
+        leaf = gzip.compress(vint(3, 1, 1, 1, 1, 1, 2, n[1], n[2], n[3], n[0] + 1, 0, 0))       # tiles 1, 2, and 3 with 4
+        root = gzip.compress(vint(2, 0, 1, 1, 0, n[0], len(leaf), 1, 1))
+        at = 127
+        parts = [(at, len(root)), (at + len(root), 0), (at + len(root), len(leaf)), (at + len(root) + len(leaf), len(body))]
+        head = b"PMTiles\x03" + b"".join(struct.pack("<QQ", *p) for p in parts) + bytes(24) + bytes([1, 2, 2, 1, 0, 1])
+        return head.ljust(127, b"\0") + root + leaf + body
+
+    def test_download_and_use_offline(self):
+        data = self.world_file()
+        reads = []
+
+        def read(url, start, size, tries=3):
+            reads.append((start, size))
+            return data[start:start + size]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(maps, "read", read):
+            p = maps.plan((-180, -85, 180, 85), 1)
+            self.assertEqual(sum(len(q[2]) for q in p.parts), 5)
+            before = len(reads)
+            maps.fetch(p, "Test: map", "World", folder=d)
+            self.assertEqual(len(reads) - before, 1)            # neighbours are read together
+            m = maps.saved(d)
+            self.assertEqual([(x["name"], x["maxzoom"]) for x in m], [("Test: map", 1)])
+            st = maps.Store(d)
+            self.assertEqual(gzip.decompress(st.find(1, 1, 0)[3]), b"tile 3")
+            self.assertEqual(st.find(5, 31, 31)[:3], (1, 1, 1))     # deeper than the map goes: a part of a larger tile
+            st.close()
+            with self.assertRaises(maps.Cancelled):
+                maps.fetch(p, "Other", "World", halted=lambda: True, folder=d)
+            self.assertEqual(os.listdir(d), ["Test- map.map"])      # nothing half finished is left
+
+    def test_vector_tile(self):
+        def f(k, b):
+            return vint(k << 3 | 2, len(b)) + b
+        geo = vint(9, 4, 4, 18, 0, 16, 16, 0, 15)               # the example polygon shape from the specification
+        feat = f(2, vint(0, 0)) + vint(3 << 3, 3) + f(4, geo)
+        layer = f(1, b"water") + f(2, feat) + f(3, b"kind") + f(4, f(1, b"ocean")) + vint(5 << 3, 4096)
+        got = maps.layers(gzip.compress(f(3, layer) + f(3, f(1, b"other"))), {"water"})
+        extent, ((a, shape, g),) = got["water"]
+        self.assertEqual((extent, a, shape), (4096, {"kind": "ocean"}, 3))
+        self.assertEqual([x.tolist() for x in maps.shapes(g)], [[[2, 2], [2, 10], [10, 10]]])
+
+
+class GpsText(unittest.TestCase):
+    @staticmethod
+    def line(body):
+        c = 0
+        for x in body:
+            c ^= ord(x)
+        return f"${body}*{c:02X}"
+
+    def test_fix(self):
+        g = gps.Gps()
+        g.since = time.time()
+        for s in ("GNGGA,071555.000,3748.8160,S,14457.7860,E,1,07,1.2,31.0,M,-3.0,M,,", "GNRMC,071555.000,A,3748.8160,S,14457.7860,E,10.0,90.0,221226,,,A,V",
+                  "GNGSA,A,3,05,12,,,,,,,,,,,2.0,1.2,1.6,1", "GPGSV,1,1,02,05,45,120,33,12,10,300,,0", "GPTXT,01,01,01,ANTENNA OK"):
+            g.sentence(gps.checked(self.line(s)))
+        self.assertTrue(g.fixed())
+        f = dict(g.facts())
+        self.assertEqual((f["Position"], f["Fix"], f["Grid square"], f["Antenna"]), ("-37.813600, 144.963100", "3D", "QF22le", "Ok"))
+        self.assertTrue(f["Speed"].startswith("18.5"))
+        self.assertEqual(f["Time (UTC)"], "2026-12-22 07:15:55")
+        self.assertEqual(g.rows()[0], ("GPS", 5, "33 dB", "45°", "120° SE", "yes"))
+        self.assertEqual(g.rows()[1][2], "not heard")
+        self.assertTrue(g.details(("GPS", 5)))
+
+    def test_nothing_yet_and_damage(self):
+        g = gps.Gps()
+        self.assertIsNone(gps.checked("$GNGGA,1*00"))
+        for s in ("GNGGA,071555.000,,,,,0,00,25.5,,,,,,", "GNRMC,071555.000,V,,,,,,,221226,,,N,V", "GLGSV,1,1,01,78,,,27,0"):
+            g.sentence(gps.checked(self.line(s)))
+        self.assertFalse(g.fixed())
+        self.assertIsNone(g.place())
+        self.assertEqual(g.rows(), [("GLONASS", 78, "27 dB", "", "", "")])
+
+
+class Orbits(unittest.TestCase):
+    HEAD = ("OBJECT_NAME,OBJECT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,INCLINATION,RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY,EPHEMERIS_TYPE,"
+            "CLASSIFICATION_TYPE,NORAD_CAT_ID,ELEMENT_SET_NO,REV_AT_EPOCH,BSTAR,MEAN_MOTION_DOT,MEAN_MOTION_DDOT\n")
+
+    def test_ground_and_back(self):
+        la, lo, h = sats.below(sats.ground(np.array([-37.8, 0.0, 89.0]), np.array([145.0, -120.0, 10.0]), 400.0))
+        np.testing.assert_allclose(la, [-37.8, 0, 89], atol=1e-5)
+        np.testing.assert_allclose(lo, [145, -120, 10], atol=1e-9)
+        np.testing.assert_allclose(h, 400, atol=1e-3)
+
+    def test_greenwich_angle(self):
+        self.assertAlmostEqual(np.degrees(sats.turn(946728000.0)).item(), 280.4606, places=3)      # noon, 1 January 2000
+
+    def test_passes(self):
+        t = np.arange(0, 100.0, 10)
+        got = sats.passes(np.array([5.0, 1, -3, -9, -2, 6, 8, 2, -2, -4]), t)
+        self.assertEqual(len(got), 2)
+        self.assertIsNone(got[0][0])
+        self.assertAlmostEqual(got[0][1], 12.5)
+        self.assertEqual((round(got[1][0], 1), round(got[1][1], 1), got[1][2], got[1][3]), (42.5, 75.0, 8.0, 60.0))
+        self.assertEqual(sats.passes(np.array([-1.0, -2]), t[:2]), [])
+
+    def test_asks_the_server_politely(self):
+        asked = []
+
+        def get(url):
+            asked.append(url)
+            return b"x"
+
+        def refuse(url):
+            asked.append(url)
+            raise urllib.error.HTTPError(url, 403, "no", {}, None)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(sats.cached("a", "u", 100, d, refuse)[0])
+            self.assertIn("refused", sats.cached("a", "u", 100000, d, get)[2])
+            self.assertEqual(len(asked), 1)                     # refused: it does not ask again for two hours
+            self.assertEqual(sats.cached("b", "u", 100, d, get)[0], b"x")
+            self.assertEqual(sats.cached("b", "u", 100, d, get)[0], b"x")
+            self.assertEqual(len(asked), 2)                     # the saved copy is new enough
+            os.utime(os.path.join(d, "b"), (1, 1))
+            data, _, wrong = sats.cached("b", "u", 100, d, refuse)
+            self.assertEqual((data, "refused" in wrong), (b"x", True))
+
+    @unittest.skipUnless(importlib.util.find_spec("sgp4"), "sgp4 missing")
+    def test_a_satellite_that_stays_put(self):
+        """A satellite that turns with the Earth, seen from 30 degrees west of it on the equator."""
+        t = 1766361600.0
+        angle = np.degrees(sats.turn(t)).item()
+        row = f"STILL,2000-001A,2025-12-22T00:00:00.000000,1.00273791,0.00001,0.001,0,0,{(angle + 150) % 360:.4f},0,U,99999,1,1,0,0,0\n"
+        data = sats.orbits(self.HEAD + row)
+        s = sats.Sky([data[99999][2]]).at([t, t + 3600], (0.0, 120.0))
+        np.testing.assert_allclose(s["az"][0], 90, atol=0.5)
+        np.testing.assert_allclose(s["el"][0], 55, atol=0.5)
+        np.testing.assert_allclose(s["rate"][0], 0, atol=0.02)
+        x = sats.Satellites(lambda: (0.0, 120.0, True))
+        x.ids, x.names, x.launch, x.sats, x.stamp, x.wrong = [99999], ["STILL"], ["2000"], [data[99999][2]], time.time(), ""
+        x.sky, x.pick, x.radio = sats.Sky(x.sats), 99999, {99999: [(137.1e6, "APT", "weather"), (2e9, "FM", "")]}
+        x.step(t, (0.0, 120.0, True), {})
+        self.assertEqual(len(x.rows()[0]), len(x.columns))
+        self.assertEqual(x.tuning(99999)[1], "FM")
+        self.assertAlmostEqual(x.tuning(99999)[0], 137.1e6, delta=20)
+        self.assertTrue(x.details(99999) and x.points() and x.track)
 
 
 class Devices(unittest.TestCase):

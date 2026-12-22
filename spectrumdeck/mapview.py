@@ -1,0 +1,650 @@
+"""The map: draws saved vector maps under aircraft, ships and your own position. Also the box that downloads maps."""
+import math
+import os
+import sqlite3
+import threading
+import time
+from collections import OrderedDict
+
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF
+from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QWidget
+
+from . import maps
+from .dialogs import Box, fill, table
+
+TILE = 512
+SEA, LAND, GREEN, TOWN, LINE = "#152433", "#23272e", "#25302a", "#2a2e36", "#5a5268"
+ROADS = {"highway": ("#77694a", 2.4, 3), "major_road": ("#4c515c", 1.5, 7), "minor_road": ("#3a3f49", 1.0, 11), "aeroway": ("#58708a", 3.0, 9),
+         "ferry": ("#31506b", 1.0, 8), "rail": ("#3d3a44", 1.0, 10)}      # colour, width, first zoom
+GREENS = {"park", "forest", "wood", "national_park", "nature_reserve"}
+TOWNS = {"residential", "industrial", "commercial"}
+CITIES = [("Melbourne", -37.8136, 144.9631), ("Sydney", -33.8688, 151.2093), ("Brisbane", -27.4698, 153.0251), ("Adelaide", -34.9285, 138.6007),
+          ("Perth", -31.9523, 115.8613), ("Hobart", -42.8821, 147.3272), ("Darwin", -12.4634, 130.8456), ("Canberra", -35.2809, 149.13),
+          ("Auckland", -36.8509, 174.7645)]
+
+
+def draw_tile(got, z, x, y):
+    """(image, place names) for one square of the map, from the tile itself or from a part of a larger one."""
+    tz, tx, ty, raw = got
+    up = z - tz
+    found = maps.layers(raw, {"earth", "landuse", "water", "boundaries", "roads", "places", "pois"})
+    img = QImage(TILE, TILE, QImage.Format.Format_RGB32)
+    img.fill(QColor(SEA))
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    names = []
+
+    def trace(rows, extent, closed):
+        k = TILE * (1 << up) / extent
+        ox, oy = (x - (tx << up)) * TILE, (y - (ty << up)) * TILE
+        path = QPainterPath()
+        for geo in rows:
+            for s in maps.shapes(geo):
+                q = s * k - (ox, oy)
+                if len(q) < 2 or q[:, 0].max() < -8 or q[:, 1].max() < -8 or q[:, 0].min() > TILE + 8 or q[:, 1].min() > TILE + 8:
+                    continue
+                if len(q) > 8:                          # leave out points closer than a pixel
+                    r = q.round()
+                    keep = (r[1:] != r[:-1]).any(axis=1)
+                    q = q[[True, *keep[:-1].tolist(), True]]
+                path.addPolygon(QPolygonF([QPointF(a, b) for a, b in q.tolist()]))
+                if closed:
+                    path.closeSubpath()
+        return path
+
+    def area(layer, colour, ok=lambda a: True):
+        if layer in found:
+            extent, rows = found[layer]
+            p.fillPath(trace([g for a, t, g in rows if t == 3 and ok(a)], extent, True), QColor(colour))
+
+    def lines(layer, colour, width, ok, dash=False):
+        if layer in found:
+            extent, rows = found[layer]
+            pen = QPen(QColor(colour), width)
+            if dash:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            p.strokePath(trace([g for a, t, g in rows if t == 2 and ok(a)], extent, False), pen)
+    area("earth", LAND)
+    area("landuse", GREEN, lambda a: a.get("kind") in GREENS)
+    area("landuse", TOWN, lambda a: a.get("kind") in TOWNS)
+    area("landuse", "#2c3440", lambda a: a.get("kind") == "aerodrome")
+    area("water", SEA)
+    if z >= 7:
+        lines("water", SEA, 1.3, lambda a: a.get("kind_detail") in ("river", "canal"))
+    for kind in ("ferry", "rail", "minor_road", "aeroway", "major_road", "highway"):
+        colour, width, first = ROADS[kind]
+        if z >= first:
+            lines("roads", colour, width * (1 + max(0, z - 10) * 0.15), lambda a: a.get("kind") == kind)
+    lines("boundaries", LINE, 1.2, lambda a: a.get("kind") in ("country", "region"), True)
+    p.end()
+    for layer in ("places", "pois"):
+        extent, rows = found.get(layer, (1, []))
+        for a, t, g in rows:
+            name = a.get("name:en") or a.get("name")
+            airport = layer == "pois" and a.get("kind") == "aerodrome" and z >= 8 and (a.get("iata") or z >= 11)
+            if t != 1 or not name or not (airport or layer == "places" and a.get("kind") in ("country", "region", "locality")):
+                continue
+            if not airport and float(a.get("min_zoom", 0) or 0) > z + 1:
+                continue
+            for s in maps.shapes(g):
+                wx, wy = (tx + s[0][0] / extent) / (1 << tz), (ty + s[0][1] / extent) / (1 << tz)
+                if int(wx * (1 << z)) == x and int(wy * (1 << z)) == y:
+                    size = {"country": 30, "region": 20}.get(a.get("kind"), int(a.get("population_rank") or 0))
+                    names.append((f"{name} ({a['iata']})" if airport and a.get("iata") else name, float(wx), float(wy),
+                                  6 if airport else size, "airport" if airport else a.get("kind")))
+    return img, names
+
+
+class MapView(QWidget):
+    """Drag to move, scroll or + and - to zoom. Follows what it shows until you move it."""
+    drawn = pyqtSignal()
+
+    def __init__(self, win):
+        super().__init__()
+        self.win, self.points, self.me = win, [], None
+        self.cx, self.cy, self.scale, self.auto = *maps.world(-37.81, 144.96), 512 * 2 ** 7.0, True
+        self.tiles, self.want, self.grab, self.empty = OrderedDict(), [], None, "Positions appear here"
+        self.lock, self.have, self.alive, self.fresh = threading.Lock(), threading.Event(), True, True
+        self.any = bool(maps.saved())
+        self.worker = None
+        self.drawn.connect(self.update)
+        self.setMouseTracking(False)
+        self.bar = []
+        for text, slot, tip in (("+", lambda: self.zoom(2), "Zoom in"), ("−", lambda: self.zoom(0.5), "Zoom out"),
+                                ("Fit", self.follow, "Show everything again"), ("Wide", self.widen, "Hide or show the panel beside the map"),
+                                ("Maps", self.choose, "Download maps for use without internet")):
+            b = QPushButton(text, self)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setToolTip(tip)
+            b.setStyleSheet("QPushButton { padding:4px 9px; font-size:14px }")
+            b.clicked.connect(lambda _, f=slot: f())
+            b.adjustSize()
+            self.bar.append(b)
+        self.bar[3].setCheckable(True)
+        self.wide = lambda on: None             # set by the page
+        self.track, self.far = None, 400        # a line of (lat, lon) to draw; how near (km) things must be to keep you in view
+
+    # ---- tiles, drawn on a thread of their own ----
+    def work(self):
+        store = None
+        while self.alive:
+            if self.fresh:
+                self.fresh = False
+                if store:
+                    store.close()
+                store = maps.Store()
+            with self.lock:
+                key = self.want.pop() if self.want else None
+            if key is None:
+                self.have.wait(1)
+                self.have.clear()
+                continue
+            try:
+                got = store.find(*key)
+                out = draw_tile(got, *key) if got else (None, [])
+            except (sqlite3.Error, ValueError, IndexError, KeyError, OSError, EOFError):
+                out = (None, [])                # a damaged tile stays blank
+            with self.lock:
+                self.tiles[key] = out
+                while len(self.tiles) > 90:     # 1 MB each
+                    self.tiles.popitem(last=False)
+            if self.alive:
+                self.drawn.emit()
+        if store:
+            store.close()
+
+    def stop(self):
+        self.alive = False
+        self.have.set()
+        if self.worker:
+            self.worker.join(5)
+
+    def reload(self):
+        """The saved maps changed."""
+        with self.lock:
+            self.tiles.clear()
+            self.want.clear()
+        self.any, self.fresh = bool(maps.saved()), True
+        self.have.set()
+        self.update()
+
+    # ---- moving ----
+    def spot(self, lat, lon):
+        x, y = maps.world(lat, lon)
+        return QPointF(self.width() / 2 + (x - self.cx) * self.scale, self.height() / 2 + (y - self.cy) * self.scale)
+
+    def centre(self):
+        return maps.latlon(self.cx, self.cy)
+
+    def fit(self):
+        """Move only when something is outside the view or everything has shrunk into a corner, so the map keeps still."""
+        spots = [(q[1], q[2]) for q in self.points]
+        if self.me and (not spots or min(maps.distance(self.me, s)[0] for s in spots) < self.far):
+            spots.append(self.me[:2])
+        if not spots:
+            return
+        w, h = max(self.width(), 100), max(self.height(), 100)
+        q = [maps.world(*s) for s in spots]
+        x0, x1, y0, y1 = min(a for a, _ in q), max(a for a, _ in q), min(b for _, b in q), max(b for _, b in q)
+        least = (40 if len(spots) > 1 or self.points else 12) / 40030 / max(0.1, math.cos(math.radians(spots[0][0])))
+        dx, dy = max(x1 - x0, least), max(y1 - y0, least * h / w)
+        scale = min((w - 120) / dx, (h - 70) / dy)
+        inside = all(30 < self.spot(*s).x() < w - 30 and 24 < self.spot(*s).y() < h - 16 for s in spots)
+        if not inside or not 0.5 < scale / self.scale < 2.5:
+            self.cx, self.cy, self.scale = (x0 + x1) / 2, (y0 + y1) / 2, min(scale * 0.85, TILE * 2 ** 15)
+
+    def follow(self):
+        self.auto, self.scale = True, 1.0
+        if not self.points and not self.me:
+            self.home()
+        self.update()
+
+    def home(self):
+        """Nothing to show yet: the middle of the most detailed saved map."""
+        m = maps.saved()
+        self.scale = TILE * 2 ** 7.0
+        if m:
+            b = m[0]["bounds"]
+            self.cx, self.cy = maps.world((b[1] + b[3]) / 2, (b[0] + b[2]) / 2)
+            self.scale = min(TILE * 2 ** 14, 0.9 * self.width() / max(1e-6, (b[2] - b[0]) / 360))
+
+    def zoom(self, k, at=None):
+        self.auto = False
+        new = min(TILE * 2 ** 16, max(200.0, self.scale * k))
+        if at is not None:                      # keep the place under the pointer where it is
+            dx, dy = at.x() - self.width() / 2, at.y() - self.height() / 2
+            self.cx += dx / self.scale - dx / new
+            self.cy += dy / self.scale - dy / new
+        self.scale = new
+        self.update()
+
+    def widen(self):
+        self.wide(self.bar[3].isChecked())
+
+    def choose(self):
+        MapsBox(self.win, self).exec()
+
+    def wheelEvent(self, ev):
+        self.zoom(2 ** (ev.angleDelta().y() / 240), ev.position())
+
+    def mousePressEvent(self, ev):
+        self.grab = ev.position(), self.cx, self.cy
+
+    def mouseMoveEvent(self, ev):
+        if self.grab:
+            d = ev.position() - self.grab[0]
+            if self.auto and d.manhattanLength() < 6:
+                return
+            self.auto = False
+            self.cx, self.cy = self.grab[1] - d.x() / self.scale, min(1, max(0, self.grab[2] - d.y() / self.scale))
+            self.update()
+
+    def mouseReleaseEvent(self, _):
+        self.grab = None
+
+    def resizeEvent(self, _):
+        x = self.width() - 6
+        for b in reversed(self.bar):
+            x -= b.width()
+            b.move(x, 6)
+            x -= 4
+
+    # ---- drawing ----
+    def background(self, p):
+        """Draw the squares that are ready, ask for the rest, and return the place names."""
+        if self.worker is None:
+            self.worker = threading.Thread(target=self.work, daemon=True, name="map")
+            self.worker.start()
+        z = max(0, min(16, round(math.log2(self.scale / TILE))))
+        n, w, h = 1 << z, self.width(), self.height()
+        side = self.scale / n
+        x0, y0 = self.cx - w / 2 / self.scale, self.cy - h / 2 / self.scale
+        need, names = [], []
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        with self.lock:
+            for tx in range(math.floor(x0 * n), math.floor((x0 + w / self.scale) * n) + 1):
+                for ty in range(max(0, math.floor(y0 * n)), min(n - 1, math.floor((y0 + h / self.scale) * n)) + 1):
+                    key = z, tx % n, ty
+                    left, top = round((tx / n - x0) * self.scale), round((ty / n - y0) * self.scale)
+                    to = QRectF(left, top, round((tx / n - x0) * self.scale + side) - left, round((ty / n - y0) * self.scale + side) - top)
+                    got = self.tiles.get(key)
+                    if got is None:
+                        need.append(key)
+                        for up in range(1, z + 1):      # meanwhile, a blurred part of a square that is ready
+                            big = self.tiles.get((z - up, key[1] >> up, ty >> up))
+                            if big and big[0]:
+                                s = TILE / (1 << up)
+                                p.drawImage(to, big[0], QRectF((key[1] % (1 << up)) * s, (ty % (1 << up)) * s, s, s))
+                                break
+                        continue
+                    self.tiles.move_to_end(key)
+                    if got[0]:
+                        p.drawImage(to, got[0])
+                        names += got[1]
+            self.want = need
+        if need:
+            self.have.set()
+        return names
+
+    def grid(self, p):
+        from .ui import DIM
+        w, h = self.width(), self.height()
+        north, west = maps.latlon(self.cx - w / 2 / self.scale, max(0, self.cy - h / 2 / self.scale))
+        south, east = maps.latlon(self.cx + w / 2 / self.scale, min(1, self.cy + h / 2 / self.scale))
+        step = next((s for s in (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20) if s / 360 * self.scale > 70), 45)
+        for k in range(math.floor(south / step), math.ceil(north / step) + 1):
+            y = self.spot(k * step, west).y()
+            p.setPen(QColor("#2a2e36"))
+            p.drawLine(QPointF(0, y), QPointF(w, y))
+            p.setPen(QColor(DIM))
+            p.drawText(QPointF(4, y - 3), f"{k * step:g}")
+        for k in range(math.floor(west / step), math.ceil(east / step) + 1):
+            x = self.spot(self.centre()[0], k * step).x()
+            p.setPen(QColor("#2a2e36"))
+            p.drawLine(QPointF(x, 0), QPointF(x, h))
+            p.setPen(QColor(DIM))
+            p.drawText(QPointF(x + 3, h - 4), f"{k * step:g}")
+
+    def paintEvent(self, _):
+        from .ui import AMBER, DIM, PANEL, TEXT, font
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor(PANEL))
+        w, h = self.width(), self.height()
+        if self.auto:
+            self.fit()
+        p.setFont(font(12))
+        fm, taken = p.fontMetrics(), [QRectF(b.geometry()) for b in self.bar]
+        if self.any:
+            names = self.background(p)
+        else:
+            names = []
+            if self.points or self.me:
+                self.grid(p)
+        shown = [(self.spot(a, o), name, track, age) for name, a, o, track, age in self.points]
+        tags = []
+        for q, name, _, _ in shown:                             # these labels win over place names
+            wide = fm.horizontalAdvance(name)
+            for box in (QRectF(q.x() + 8, q.y() - 19, wide, 16), QRectF(q.x() + 8, q.y() + 3, wide, 16), QRectF(q.x() - 8 - wide, q.y() - 19, wide, 16),
+                        QRectF(q.x() - 8 - wide, q.y() + 3, wide, 16)):
+                if name and 0 < box.left() and box.right() < w and not any(box.intersects(t) for t in taken):
+                    taken.append(box)
+                    tags.append(box)
+                    break
+            else:
+                tags.append(None)                               # no room: zoom in to see it
+        taken += [QRectF(q.x() - 5, q.y() - 5, 10, 10) for q, *_ in shown]
+        for name, x, y, size, kind in sorted(names, key=lambda v: -v[3]):
+            q = QPointF(w / 2 + (x - self.cx) * self.scale, h / 2 + (y - self.cy) * self.scale)
+            box = QRectF(q.x() - fm.horizontalAdvance(name) / 2 - 3, q.y() - 8, fm.horizontalAdvance(name) + 6, 16)
+            if box.right() < 0 or box.left() > w or any(box.intersects(t) for t in taken):
+                continue
+            taken.append(box)
+            p.setPen(QColor(0, 0, 0, 170))
+            p.drawText(box.translated(1, 1), Qt.AlignmentFlag.AlignCenter, name)
+            p.setPen(QColor("#8fb7d6" if kind == "airport" else "#c3c7cf" if size >= 9 else "#8d939e"))
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, name)
+        if self.track:
+            pen = QPen(QColor("#7bd88f"), 1.6)
+            path = QPainterPath()
+            for k, (a, o) in enumerate(self.track):
+                q = self.spot(a, o)
+                if k and abs(o - self.track[k - 1][1]) < 180:
+                    path.lineTo(q)
+                else:
+                    path.moveTo(q)
+            p.strokePath(path, pen)
+        if self.me:
+            q = self.spot(*self.me[:2])
+            c = QColor("#5ab4ff" if self.me[2] else "#7f8792")
+            p.setPen(QPen(QColor("white"), 2))
+            p.setBrush(c)
+            p.drawEllipse(q, 6, 6)
+        for (q, name, track, age), box in zip(shown, tags):
+            c = QColor(AMBER)
+            c.setAlpha(255 if age < 30 else 110)
+            p.setPen(QPen(c, 2))
+            p.setBrush(c)
+            p.drawEllipse(q, 3.5, 3.5)
+            if track is not None:
+                r = math.radians(track)
+                p.drawLine(q, QPointF(q.x() + 16 * math.sin(r), q.y() - 16 * math.cos(r)))
+            if box:
+                p.setPen(QColor(0, 0, 0, 190))
+                p.drawText(box.translated(1, 1), Qt.AlignmentFlag.AlignCenter, name)
+                p.setPen(QColor(TEXT if age < 30 else DIM))
+                p.drawText(box, Qt.AlignmentFlag.AlignCenter, name)
+        px = self.scale / 40075 / max(0.05, math.cos(math.radians(self.centre()[0])))       # pixels per km
+        km = next((k for k in (0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000) if k * px > 50), 5000)
+        if self.any or shown or self.me:
+            p.setPen(QPen(QColor(TEXT), 2))
+            p.drawLine(QPointF(w - 12 - km * px, h - 10), QPointF(w - 12, h - 10))
+            p.drawText(QRectF(w - 92, h - 30, 80, 16), Qt.AlignmentFlag.AlignRight, f"{km:g} km")
+        else:
+            p.setPen(QColor(DIM))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, f"{self.empty}\nPress Maps to download a background map")
+        if self.any:
+            p.setFont(font(10))
+            p.setPen(QColor(DIM))
+            p.drawText(QPointF(6, h - 6), maps.CREDIT)
+
+
+class MapsBox(Box):
+    """Saved maps, and downloading more."""
+
+    def __init__(self, win, view):
+        super().__init__(win, "Offline maps", 760, 480)
+        self.view, self.job, self.plan, self.halt = view, None, None, threading.Event()
+        self.t = table(["Map", "Area", "Size", "Downloaded"])
+        self.v.addWidget(self.t, 1)
+        form = QFormLayout()
+        self.where, self.area = QComboBox(), QComboBox()
+        self.where.setEditable(True)
+        self.spots = {}
+        if view.me:
+            self.spots["My GPS position"] = view.me[:2]
+        if not view.auto or view.points:
+            self.spots["Middle of the map on screen"] = view.centre()
+        self.spots.update({n: (a, o) for n, a, o in CITIES})
+        self.where.addItems(self.spots)
+        self.area.addItems([a[0] for a in maps.AREAS])
+        self.area.setCurrentIndex(1)
+        self.where.editTextChanged.connect(self.forget)
+        self.area.currentIndexChanged.connect(self.forget)
+        form.addRow("Around", self.where)
+        form.addRow("Area", self.area)
+        self.v.addLayout(form)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.v.addWidget(self.note)
+        self.b_get, self.b_remove, _ = self.buttons(("Check size", self.go), None, ("Remove", self.remove), ("Close", self.accept))
+        self.hint()
+        self.refresh()
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.poll)
+        self.clock.start(200)
+
+    def hint(self):
+        self.note.setText("Pick a place, or type a latitude and longitude such as -37.81, 144.96. Downloading needs internet once. "
+                          "After that the map works offline.")
+
+    def refresh(self):
+        self.maps = maps.saved()
+        fill(self.t, [(m["name"], m["area"], f"{m['size'] / 1e6:.0f} MB", m["made"]) for m in self.maps])
+
+    def forget(self, *_):
+        if not self.job and self.plan:
+            self.plan = None
+            self.b_get.setText("Check size")
+            self.hint()
+
+    def target(self):
+        """(name, lat, lon) or None"""
+        text = self.where.currentText().strip()
+        if text in self.spots:
+            return (text, *self.spots[text])
+        try:
+            la, lo = (float(v) for v in text.replace(",", " ").split())
+        except ValueError:
+            return None
+        return (f"{la:.2f}, {lo:.2f}", la, lo) if abs(la) <= 85 and abs(lo) <= 180 else None
+
+    def go(self):
+        if self.job:                            # the button reads Cancel
+            self.halt.set()
+            return
+        to = self.target()
+        if to is None:
+            self.note.setText("That place isn't in the list. Type a latitude and longitude, such as -37.81, 144.96.")
+            return
+        name, la, lo = to
+        area, km, z = maps.AREAS[self.area.currentIndex()]
+        kind = area.split(":")[0].split(",")[0]
+        self.halt.clear()
+        self.state = {"text": "Starting", "done": None, "error": None}
+        s, p = self.state, self.plan
+        if name in ("My GPS position", "Middle of the map on screen"):
+            name = f"{la:.2f}, {lo:.2f}"
+
+        def run():
+            try:
+                if p is None:
+                    box = maps.bounds(la, lo, km) if km else (-180, -85, 180, 85)
+                    s["done"] = "plan", maps.plan(box, z, lambda t: s.update(text=t), self.halt.is_set)
+                else:
+                    maps.fetch(p, "World" if not km else f"{name} {kind.lower()}", area, lambda n: s.update(
+                        text=f"Downloading: {n / 1e6:.0f} of {p.bytes / 1e6:.0f} MB"), self.halt.is_set)
+                    s["done"] = "map", None
+            except maps.Cancelled:
+                s["error"] = "Cancelled. Nothing was saved."
+            except (OSError, ValueError, sqlite3.Error) as e:
+                s["error"] = f"That didn't work: {getattr(e, 'reason', None) or e}. Check the internet connection and try again."
+        self.job = threading.Thread(target=run, daemon=True)
+        self.job.start()
+        self.b_get.setText("Cancel")
+        for w in (self.where, self.area, self.b_remove):
+            w.setEnabled(False)
+
+    def poll(self):
+        if not self.job:
+            return
+        s = self.state
+        if self.job.is_alive():
+            self.note.setText(s["text"])
+            return
+        self.job, self.plan = None, None
+        for w in (self.where, self.area, self.b_remove):
+            w.setEnabled(True)
+        if s["error"]:
+            self.note.setText(s["error"])
+        elif s["done"][0] == "plan":
+            self.plan = s["done"][1]
+            st = os.statvfs(os.path.expanduser("~"))
+            free = st.f_bavail * st.f_frsize
+            if self.plan.bytes * 1.3 > free - 1e9:
+                self.note.setText(f"This map is {self.plan.bytes / 1e6:.0f} MB, and the disk is nearly full.")
+                self.plan = None
+            else:
+                self.note.setText(f"This map is about {max(1, self.plan.bytes / 1e6):.0f} MB. Press Download to save it.")
+        else:
+            self.note.setText("Saved. This map now works without internet.")
+            self.refresh()
+            self.view.reload()
+            if not self.view.points and not self.view.me:
+                self.view.home()
+        self.b_get.setText("Download" if self.plan else "Check size")
+
+    def remove(self):
+        r = self.t.currentRow()
+        if 0 <= r < len(self.maps) and self.ask("Remove map", f"Delete the map \"{self.maps[r]['name']}\" from this computer?"):
+            os.remove(self.maps[r]["path"])
+            self.refresh()
+            self.view.reload()
+
+    def done(self, r):
+        self.halt.set()                         # closing the box cancels a download
+        self.clock.stop()
+        super().done(r)
+
+
+class SkyChart(QWidget):
+    """GPS satellites as seen from here, with the position facts beside them."""
+
+    def __init__(self, gps):
+        super().__init__()
+        self.gps = gps
+
+    def dome(self, p, r, c):
+        """The empty sky: the horizon outside, straight up in the middle."""
+        from .ui import DIM, LINE as EDGE, font
+        p.setFont(font(12))
+        p.setPen(QColor(EDGE))
+        for k in (1, 2 / 3, 1 / 3):                             # horizon, 30 and 60 degrees up
+            p.drawEllipse(c, r * k, r * k)
+        p.drawLine(QPointF(c.x() - r, c.y()), QPointF(c.x() + r, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - r), QPointF(c.x(), c.y() + r))
+        p.setPen(QColor(DIM))
+        for t, dx, dy in (("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0)):
+            p.drawText(QRectF(c.x() + dx * (r + 11) - 10, c.y() + dy * (r + 11) - 9, 20, 18), Qt.AlignmentFlag.AlignCenter, t)
+
+    def paintEvent(self, _):
+        from .ui import AMBER, CMAP, DIM, GREEN, PANEL, TEXT, font
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor(PANEL))
+        h = self.height()
+        r = min(h / 2 - 22, self.width() * 0.2)
+        c = QPointF(r + 24, h / 2)
+        self.dome(p, r, c)
+        with self.gps.lock:
+            sats = self.gps.satellites()
+        for s in reversed(sats):
+            if s["el"] is None or s["az"] is None:
+                continue
+            a, d = math.radians(s["az"]), r * (90 - max(0, s["el"])) / 90
+            q = QPointF(c.x() + d * math.sin(a), c.y() - d * math.cos(a))
+            col = QColor.fromRgba(int(CMAP[int(70 + 170 * min(1, (s["db"] or 0) / 45))])) if s["db"] else QColor("#454a55")
+            p.setPen(QPen(QColor("white") if s["used"] else QColor(PANEL), 1.5))
+            p.setBrush(col)
+            p.drawEllipse(q, 9, 9)
+            p.setFont(font(9))
+            p.setPen(QColor("#101216") if s["db"] else QColor(TEXT))
+            p.drawText(QRectF(q.x() - 9, q.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter, str(s["n"]))
+        x, y = c.x() + r + 36, 12
+        step = min(24, (h - 16) / 11)
+        for k, (label, v) in enumerate(self.gps.facts()):
+            p.setFont(font(13))
+            p.setPen(QColor(DIM))
+            p.drawText(QRectF(x, y, 110, step), Qt.AlignmentFlag.AlignVCenter, label)
+            p.setFont(font(15 if not k else 13, bold=not k))
+            p.setPen(QColor((GREEN if self.gps.fixed() else AMBER) if not k else TEXT))
+            p.drawText(QRectF(x + 112, y, self.width() - x - 114, step), Qt.AlignmentFlag.AlignVCenter, v)
+            y += step
+
+
+class OrbitChart(SkyChart):
+    """Satellites passing overhead, with where each came from and is going. Click one for its details."""
+    picked = pyqtSignal(object)
+
+    def __init__(self, sats):
+        super().__init__(None)
+        self.sats, self.spots = sats, []
+
+    def paintEvent(self, _):
+        from .ui import AMBER, DIM, GREEN, PANEL, TEXT, font
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor(PANEL))
+        r = min(self.height() / 2 - 20, self.width() / 2 - 30)
+        c = QPointF(self.width() / 2, self.height() / 2)
+        self.dome(p, r, c)
+
+        def at(el, az):
+            a, d = math.radians(az), r * (90 - el) / 90
+            return QPointF(c.x() + d * math.sin(a), c.y() - d * math.cos(a))
+
+        def line(spots, pen):
+            path, on = QPainterPath(), False
+            for el, az in spots:
+                if el < 0:
+                    on = False
+                    continue
+                path.lineTo(at(el, az)) if on else path.moveTo(at(el, az))
+                on = True
+            p.strokePath(path, pen)
+        with self.sats.lock:
+            up, path, pick = [v for v in self.sats.now if v["el"] > 0], self.sats.path, self.sats.pick
+        if path:
+            pen = QPen(QColor(GREEN), 1.6, Qt.PenStyle.DashLine)
+            line(path, pen)
+        self.spots = [(at(v["el"], v["az"]), v["id"]) for v in up]
+        many, taken = len(up) > 60, []
+        for v in up:
+            half = len(v.get("trail", ())) and 7                # the first seven points are the last three minutes
+            if half and not many:
+                line(v["trail"][:half], QPen(QColor("#3c5566"), 2))
+                line(v["trail"][half - 1:], QPen(QColor("#6cc7dc"), 1))
+        p.setFont(font(12))
+        fm = p.fontMetrics()
+        for v in sorted(up, key=lambda v: (v["id"] != pick, -v["el"])):
+            q = at(v["el"], v["az"])
+            mine = v["id"] == pick
+            p.setPen(QPen(QColor(PANEL), 1))
+            p.setBrush(QColor(GREEN if mine else AMBER if v["lit"] else "#7f8792"))
+            size = 5.5 if mine else 2.5 if many else 4
+            p.drawEllipse(q, size, size)
+            wide = fm.horizontalAdvance(v["name"])
+            box = QRectF(q.x() + 8 if q.x() + 12 + wide < self.width() else q.x() - 8 - wide, q.y() - 9, wide, 18)
+            if mine or not many and not any(box.intersects(t) for t in taken):
+                taken.append(box)
+                p.setPen(QColor(TEXT if mine or v["el"] > 10 else DIM))
+                p.drawText(box, Qt.AlignmentFlag.AlignVCenter, v["name"])
+        if not up:
+            p.setPen(QColor(DIM))
+            p.drawText(QRectF(0, c.y() - 30, self.width(), 20), Qt.AlignmentFlag.AlignCenter, "Nothing overhead yet")
+
+    def mousePressEvent(self, ev):
+        near = min(self.spots, key=lambda s: (s[0] - ev.position()).manhattanLength(), default=None)
+        if near and (near[0] - ev.position()).manhattanLength() < 28:
+            self.picked.emit(near[1])

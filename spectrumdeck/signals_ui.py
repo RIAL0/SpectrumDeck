@@ -1,16 +1,17 @@
 """The Signals page: what is on the air around you, beyond voice."""
 import html
-import math
 import time
 from collections import deque
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QInputDialog, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, record, signals
+from . import airsea, devices, maps, record, sats, signals
 from . import channels as ch
+from .gps import Gps
+from .mapview import CITIES, MapView, OrbitChart, SkyChart
 from .dialogs import fill, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
@@ -165,64 +166,11 @@ class SweepChart(QWidget):
         p.drawImage(0, cut, QImage(img.tobytes(), w, len(img), w * 4, QImage.Format.Format_RGB32))
 
 
-class MapChart(QWidget):
-    """Aircraft or ships at their reported positions, on a plain latitude and longitude grid that fits them all."""
-
-    def __init__(self):
-        super().__init__()
-        self.points = []
-
-    def paintEvent(self, _):
-        from .ui import AMBER, DIM, PANEL, TEXT, font
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor(PANEL))
-        w, h = self.width(), self.height()
-        p.setFont(font(12))
-        p.setPen(QColor(DIM))
-        if not self.points:
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Positions appear here")
-            return
-        la, lo = [q[1] for q in self.points], [q[2] for q in self.points]
-        mid_la, mid_lo = (min(la) + max(la)) / 2, (min(lo) + max(lo)) / 2
-        squash = max(0.1, math.cos(math.radians(mid_la)))
-        scale = min((h - 50) / max(max(la) - min(la), 0.05), (w - 110) / max((max(lo) - min(lo)) * squash, 0.05))    # px per degree
-
-        def at(a, o):
-            return QPointF(w / 2 + (o - mid_lo) * squash * scale, h / 2 - (a - mid_la) * scale)
-        step = next((s for s in (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10) if s * scale > 55), 20)
-        grid = QPen(QColor("#2a2e36"))
-        for k in range(math.floor((mid_la - h / 2 / scale) / step), math.ceil((mid_la + h / 2 / scale) / step) + 1):
-            y = at(k * step, mid_lo).y()
-            p.setPen(grid)
-            p.drawLine(QPointF(0, y), QPointF(w, y))
-            p.setPen(QColor(DIM))
-            p.drawText(QPointF(4, y - 3), f"{k * step:g}")
-        for k in range(math.floor((mid_lo - w / 2 / scale / squash) / step), math.ceil((mid_lo + w / 2 / scale / squash) / step) + 1):
-            x = at(mid_la, k * step).x()
-            p.setPen(grid)
-            p.drawLine(QPointF(x, 0), QPointF(x, h))
-            p.setPen(QColor(DIM))
-            p.drawText(QPointF(x + 3, h - 4), f"{k * step:g}")
-        km = next((k for k in (1, 2, 5, 10, 20, 50, 100, 200, 500) if k / 111.2 * scale > 50), 1000)
-        p.setPen(QPen(QColor(TEXT), 2))
-        p.drawLine(QPointF(w - 12 - km / 111.2 * scale, 12), QPointF(w - 12, 12))
-        p.drawText(QRectF(w - 92, 16, 80, 16), Qt.AlignmentFlag.AlignRight, f"{km} km")
-        for name, a, o, track, age in self.points:
-            c, q = QColor(AMBER), at(a, o)
-            c.setAlpha(255 if age < 30 else 110)
-            p.setPen(QPen(c, 2))
-            p.setBrush(c)
-            p.drawEllipse(q, 3.5, 3.5)
-            if track is not None:
-                r = math.radians(track)
-                p.drawLine(q, QPointF(q.x() + 16 * math.sin(r), q.y() - 16 * math.cos(r)))
-            p.setPen(QColor(TEXT if age < 30 else DIM))
-            p.drawText(QPointF(q.x() + 8, q.y() - 6), name)
+MAPPED = (6, 8, 9, 10)             # tabs with a map
 
 
 class SignalsPage(QWidget):
-    TABS = ["Wi-Fi", "Bluetooth", "LoRa mesh", "APRS", "Sub-GHz", "Band sweep", "ADS-B", "ATC", "AIS"]
+    TABS = ["Wi-Fi", "Bluetooth", "LoRa mesh", "APRS", "Sub-GHz", "Band sweep", "ADS-B", "ATC", "AIS", "GPS", "Satellites"]
 
     def __init__(self, win):
         super().__init__()
@@ -233,6 +181,8 @@ class SignalsPage(QWidget):
         self.lora, self.aprs, self.sub = signals.Lora(), signals.Aprs(), signals.SubGhz()
         self.monitor, self.voice, self.acars = signals.Monitor(), signals.Voice(), signals.Acars()
         self.adsb, self.ais = airsea.Adsb(), airsea.Ais()
+        self.gps, self.sats = Gps(), sats.Satellites(self.place)
+        self.gps.port = win.settings.get("gps_port", self.gps.port)
         self.hsweep, self.hits, self.paused_radio = None, [], False
         self.kept, self.row_key, self.listed = None, None, []       # radio settings to put back; the picked row; keys of the rows
         v = QVBoxLayout(self)
@@ -263,23 +213,25 @@ class SignalsPage(QWidget):
         for x in (self.plot, self.fall):
             x.panned.connect(self.pan)
         self.plot.labels = False
-        radio, self.map = QWidget(), MapChart()
-        both = QHBoxLayout(radio)
-        both.setContentsMargins(0, 0, 0, 0)
-        rv = QVBoxLayout()
-        both.addLayout(rv, 1)
-        both.addWidget(self.map, 1)
+        radio, self.map, self.sky = QWidget(), MapView(win), SkyChart(self.gps)
+        self.dome = OrbitChart(self.sats)
+        self.dome.picked.connect(self.show_key)
+        rv = QVBoxLayout(radio)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(4)
         rv.addWidget(self.plot, 5)
         rv.addWidget(self.fall, 5)
         self.charts = QStackedWidget()
-        for c in (self.wchart, self.bchart, radio, self.schart):
+        for c in (self.wchart, self.bchart, radio, self.schart, self.sky, self.dome):
             self.charts.addWidget(c)
-        v.addWidget(self.charts, 5)
+        high = QHBoxLayout()
+        high.addWidget(self.charts, 1)
+        high.addWidget(self.map, 1)
+        v.addLayout(high, 5)
+        self.map.wide = lambda on: self.charts.setVisible(not (on and self.tab in MAPPED))
         self.holder = QStackedWidget()
         self.tables = {}
-        for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.acars):
+        for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.acars, self.gps, self.sats):
             t = table(src.columns if src else ("Frequency, MHz", "Above noise", "Level", "In your lists"), None)
             t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             t.cellDoubleClicked.connect(self.row_picked)
@@ -304,12 +256,13 @@ class SignalsPage(QWidget):
         self.b_save = win.button("Save table", self.save)
         self.b_raw = win.button("Record raw (Q)", win.toggle_raw)
         self.b_raw.setCheckable(True)
+        self.b_place, self.b_orbits = win.button("Set place", self.set_place), win.button("Update orbits", self.update_orbits)
         self.b_mon = win.button("Monitor mode", self.toggle_monitor)
         self.b_mon.setCheckable(True)
         self.b_next, self.b_skip = win.button("Next (N)", win.scan_next), win.button("Skip (X)", win.scan_skip)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        for b in (self.b_mon, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
+        for b in (self.b_place, self.b_orbits, self.b_mon, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
             foot.addWidget(b)
         v.addLayout(foot)
 
@@ -346,13 +299,17 @@ class SignalsPage(QWidget):
         self.tab, self.picked, self.shown = i, None, -1
         for k, b in enumerate(self.tabs):
             b.setChecked(k == i)
-        self.charts.setCurrentIndex([0, 1, 2, 2, 2, 3, 2, 2, 2][i])
-        self.map.setVisible(i in (6, 8))
-        self.map.points = []
+        self.charts.setCurrentIndex([0, 1, 2, 2, 2, 3, 2, 2, 2, 4, 5][i])
+        self.map.setVisible(i in MAPPED)
+        self.map.widen()
+        self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i == 10 else 400
+        self.b_place.setVisible(i in (9, 10))
+        self.b_orbits.setVisible(i == 10)
+        self.map.empty = "Your position appears here" if i == 9 else "Positions appear here"
         self.b_mon.setChecked(False)
         self.opts.clear()
-        items = {0: self.adapters(), 2: list(signals.PRESETS), 4: [n for n, _ in ISM], 5: [n for n, _, _ in signals.SWEEPS],
-                 7: self.airbands()}.get(i, [])
+        items = {0: self.adapters(signals.wifi_adapters()) if i == 0 else [], 1: self.adapters(signals.bluetooth_adapters()) if i == 1 else [], 2: list(signals.PRESETS), 4: [n for n, _ in ISM], 5: [n for n, _, _ in signals.SWEEPS],
+                 7: self.airbands(), 10: [n for n, _ in sats.GROUPS]}.get(i, [])
         self.opts.addItems(items)
         self.opts.setVisible(len(items) > 1)
         near = {2: [p[0] for p in signals.PRESETS.values()], 4: [f for _, f in ISM],
@@ -379,9 +336,9 @@ class SignalsPage(QWidget):
             self.monitor.radio = next((n for n, label in self.radios if label != "Built-in"), None)
         self.begin()
 
-    def adapters(self):
-        """Wi-Fi choices: every adapter together, then each alone."""
-        self.radios = signals.wifi_adapters()
+    def adapters(self, found):
+        """Wi-Fi or Bluetooth choices: every adapter together, then each alone."""
+        self.radios = found
         one = [f"{label} only" for _, label in self.radios]
         return (["Both adapters together" if len(one) == 2 else "All adapters together"] + one) if len(one) > 1 else one
 
@@ -394,7 +351,7 @@ class SignalsPage(QWidget):
         """Start the current tab's finder and point the SDR where it helps."""
         e, i = self.win.engine, self.tab
         e.muted = i != 3
-        self.src, self.sweeping = [self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais][i], False
+        self.src, self.sweeping = [self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.gps, self.sats][i], False
         self.message, self.shown = "", -1
         self.close_facts()
         if i == 0 and self.b_mon.isChecked():
@@ -408,9 +365,9 @@ class SignalsPage(QWidget):
         self.opts.setEnabled(self.src is not self.monitor)
         if self.src is self.monitor:
             pass
-        elif i == 0:
+        elif i in (0, 1):
             k = self.opts.currentIndex()
-            self.wifi.use(self.radios if len(self.radios) < 2 or k <= 0 else [self.radios[k - 1]])
+            self.src.use(self.radios if len(self.radios) < 2 or k <= 0 else [self.radios[k - 1]])
         elif i == 2:
             self.lora.preset = self.opts.currentText()
             self.point(signals.PRESETS[self.lora.preset][0], "FM", signals.PRESETS[self.lora.preset][2] * 1e3)
@@ -447,6 +404,13 @@ class SignalsPage(QWidget):
             e.tune(airsea.Ais.CENTRE, "FM", 60e3, lo=airsea.Ais.CENTRE)
             self.plot.reset()
             e.iq_tap = self.ais.feed
+        if i in MAPPED:
+            self.gps.wake = i == 9              # the other maps use the GPS only if it is already on
+            self.map.me = self.place()
+            self.sats.group = max(0, self.opts.currentIndex()) if i == 10 else 0
+            self.map.update()
+            if self.src is not self.gps:
+                self.gps.start()
         if self.src:
             self.src.start()
 
@@ -496,7 +460,7 @@ class SignalsPage(QWidget):
 
     def halt(self):
         e, was = self.win.engine, self.src
-        for s in (self.src, self.hsweep):
+        for s in (self.src, self.hsweep, self.gps):
             if s:
                 s.stop()
         self.src = self.hsweep = None
@@ -549,6 +513,13 @@ class SignalsPage(QWidget):
     def row_picked(self, r, _):
         if self.tab == 5 and r < len(self.hits):
             self.tune(self.hits[r][0])
+        elif self.tab == 10 and r < len(self.listed):
+            to = self.sats.tuning(self.listed[r])
+            if to:
+                self.picked = to
+                self.close_page()
+            else:
+                self.message, self.message_until = "No radio signal is listed for this one that the SDR can receive.", time.time() + 5
 
     def current_table(self):
         return self.holder.currentWidget()
@@ -563,10 +534,51 @@ class SignalsPage(QWidget):
             self.close_facts()
             return
         self.row_key = key
+        self.sats.choose(key if self.tab == 10 else None)
         self.show_facts()
+
+    def show_key(self, key):
+        """A satellite clicked in the sky."""
+        if key in self.listed:
+            self.row_key = None
+            self.row_clicked(self.listed.index(key), 0)
+            self.current_table().setCurrentCell(self.listed.index(key), 0)
+
+    # ---- where you are ----
+    def place(self):
+        """(lat, lon, is it live): the GPS, or the place it last found or you set. It stays in this computer's settings."""
+        p = self.gps.place()
+        if p:
+            self.win.settings["place"] = [round(p[0], 4), round(p[1], 4)]
+            return p
+        old = self.win.settings.get("place")
+        return (*old, False) if old else None
+
+    def set_place(self):
+        now = self.place()
+        text, ok = QInputDialog.getItem(self, "Set place", "Used until the GPS finds you. Pick a city, or type a latitude and longitude:",
+                                        ([f"{now[0]}, {now[1]}"] if now else []) + [n for n, _, _ in CITIES], 0, True)
+        if not ok:
+            return
+        spot = next(((a, o) for n, a, o in CITIES if n == text.strip()), None)
+        try:
+            spot = spot or tuple(float(v) for v in text.replace(",", " ").split())
+            if len(spot) != 2 or abs(spot[0]) > 85 or abs(spot[1]) > 180:
+                raise ValueError
+        except ValueError:
+            self.message, self.message_until = "That isn't a place. Type it like -37.81, 144.96", time.time() + 6
+            return
+        self.win.settings["place"] = list(spot)
+        self.gps.last = None
+
+    def update_orbits(self):
+        self.message, self.message_until = self.sats.update(), time.time() + 5
+        if not self.sats.running:
+            self.begin()
 
     def close_facts(self):
         self.row_key = None
+        self.sats.choose(None)
         self.facts.hide()
         for t in self.tables.values():
             t.setCurrentCell(-1, -1)
@@ -574,6 +586,10 @@ class SignalsPage(QWidget):
     def show_facts(self):
         s = self.table_source()
         pairs = s.details(self.row_key) if self.listed else list(zip(s.columns, self.row_key))
+        there = s.seen.get(self.row_key, {}) if s in (self.adsb, self.ais) else {}
+        if self.map.me and "lat" in there:
+            km, way = maps.distance(self.map.me, (there["lat"], there["lon"]))
+            pairs.insert(2, ("From you", f"{km:.1f} km {maps.compass(way)} ({way:.0f}°)"))
         if pairs:
             bar = self.facts.verticalScrollBar()
             at = bar.value()
@@ -642,12 +658,23 @@ class SignalsPage(QWidget):
             if self.tab in (6, 8):
                 self.map.points = s.points()
                 self.map.update()
+            elif self.tab == 9:
+                self.sky.update()
+            elif self.tab == 10:
+                self.map.points, self.map.track = s.points(), s.track
+                self.map.update()
+                self.dome.update()
             if self.tab == 0:
                 self.wchart.nets = s.networks()
                 self.wchart.update()
             elif self.tab == 1:
                 self.bchart.devs = s.devices()
                 self.bchart.update()
+        if self.tab in MAPPED:
+            me = self.place()
+            if me != self.map.me:
+                self.map.me = me
+                self.map.update()
         if getattr(self, "message_until", 0) and time.time() > self.message_until:
             self.message, self.message_until = "", 0
         text = self.message or (s.note if s else self.hsweep.note if self.hsweep else "")

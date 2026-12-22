@@ -1,6 +1,6 @@
 # SpectrumDeck
 
-Preset-channel receiver for the uConsole CM5 and the RTL-SDR on the HackerGadgets AIO v2. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS) and ships (AIS). Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+Preset-channel receiver for the uConsole CM5 and the RTL-SDR on the HackerGadgets AIO v2. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
 Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
@@ -56,7 +56,7 @@ The Signals button is at the top right, or press `B`. Click a table row to see e
 |---|---|---|
 | Wi-Fi | built-in Wi-Fi, the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
 | Wi-Fi, Monitor mode | the AC1200 only | also the devices on each network, what networks they look for, frame counts, Wi-Fi generation, load, uptime |
-| Bluetooth | every Bluetooth adapter that is on | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
+| Bluetooth | built-in Bluetooth, the AC1200's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria) packets. Only Meshtastic's public default channel is readable |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
@@ -64,8 +64,40 @@ The Signals button is at the top right, or press `B`. Click a table row to see e
 | ADS-B | SDR at 1090 MHz | aircraft: flight, altitude, speed, heading, squawk, and a map of positions |
 | ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s. The ACARS choices show aircraft text messages (needs `acarsdec`) |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
+| GPS | the AIO v2's GPS receiver | position, altitude, speed, accuracy, grid square, a map, and every satellite it hears with its signal |
+| Satellites | your position, and orbits from the internet | what is overhead now, moving along its track, on a sky view and a map: height, direction, next pass, distance, whether it is sunlit, and its radio frequencies |
 
 ![Band sweep](screenshot-sweep.png)
+
+![Aircraft on an offline map, with made-up aircraft](screenshot-map.png)
+
+![Satellites overhead, seen from the middle of Sydney](screenshot-satellites.png)
+
+The aircraft in the first of these two pictures are made up.
+
+### Offline maps
+
+The ADS-B, AIS, GPS and Satellites tabs have a map. Press Maps on it, pick a place and an area, press Check size, then Download. After that the map needs no internet. Download as many areas as you like; the most detailed one is used wherever it reaches.
+
+| Area | Detail | Size around Melbourne |
+|---|---|---|
+| Town, 30 km around | all streets | 28 MB |
+| Region, 150 km around | main roads | 8 MB |
+| State, 500 km around | highways | 9 MB |
+| Country, 2500 km around | outlines and cities | 5 MB |
+| World | outlines | 15 MB |
+
+Drag to move, scroll or + and - to zoom. Fit shows everything again, and Wide hides the panel beside the map. Maps are kept in `~/.local/share/spectrumdeck-maps/`. They come from the [Protomaps](https://protomaps.com) build of [OpenStreetMap](https://www.openstreetmap.org/copyright) (© OpenStreetMap contributors, ODbL). Only the tiles for your area are fetched, when you ask, so that server can see roughly which area you chose.
+
+### GPS and your position
+
+The GPS needs a view of the sky and can take a few minutes the first time. The GPS tab switches the receiver on if it is off, and closing SpectrumDeck switches it back off. The ADS-B and AIS tabs use it only if it is already on, to show you on the map and how far away things are. Indoors, use Set place to pick a city or type a position. The last position is saved in `settings.json` on your computer and is not sent anywhere.
+
+### Satellites
+
+Orbits come from [CelesTrak](https://celestrak.org) and radio frequencies from [SatNOGS DB](https://db.satnogs.org) (CC BY-SA 4.0). They are saved, so the tab works offline too. Orbits are fetched again when they are over 12 hours old, and never more often than CelesTrak allows (every 2 hours). They slowly go out of date: pass times are good for a few days, and rough after a week or two.
+
+In the sky view, the edge is the horizon and the middle is straight up. Orange satellites are in sunlight, grey ones in the Earth's shadow. "Visible now" means sunlit, over 10° up, and dark where you are; many are still too faint to see. Click a satellite or a row for its passes and frequencies. Double-click a row to tune to it, corrected for Doppler shift at that moment. The correction does not follow it afterwards.
 
 **Monitor mode** listens to every Wi-Fi frame on 35 channels in turn. It never transmits, and it keeps only addresses, names and counts, not the contents. While it is on, the AC1200 is off normal Wi-Fi; the built-in adapter keeps your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
 
@@ -102,7 +134,7 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 ./uninstall.sh
 ```
 
-Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433 and acarsdec, and says so if one is missing. Everything goes in the user's home folder, no sudo.
+Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433, acarsdec and python3-sgp4, and says so if one is missing. Everything goes in the user's home folder, no sudo.
 
 Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed.
 
