@@ -1003,6 +1003,8 @@ class Finder(Packets):
         with self.lock:
             old = self.seen.pop(key, None)
             count = (old["count"] if old else 0) + 1
+            if key[0] != "other" and (not old or old["text"] != text or key[0] != "pager"):       # pager data without a new message is no news
+                self.fresh.append((time.time(), (kind, f, who, text)))
             self.seen[key] = {"time": now(), "at": time.time(), "kind": kind, "f": f, "who": who, "text": text, "level": level, "pairs": pairs,
                               "count": count, "first": old["first"] if old else now()}
             while len(self.seen) > self.LIMIT:

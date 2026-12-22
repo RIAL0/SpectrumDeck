@@ -8,7 +8,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, maps, record, routes, sats, signals
+from . import airsea, devices, finder, history, maps, record, routes, sats, signals
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .mapview import CITIES, MapView, OrbitChart, SkyChart, TripChart
@@ -740,6 +740,9 @@ class SignalsPage(QWidget):
         s = self.table_source()
         pairs = s.details(self.row_key) if self.listed else list(zip(s.columns, self.row_key))
         there = s.seen.get(self.row_key, {}) if s in (self.adsb, self.ais) else {}
+        if pairs and self.listed:
+            tab = next(k for k, v in self.sources().items() if v is s) if s in self.sources().values() else ""
+            pairs = [*pairs, *self.win.history.pairs(tab, history.key_of(tab, s, self.row_key))]
         me = self.map.me
         if s is self.finder and self.finder.seen.get(self.row_key, {}).get("spot"):
             (lat, lon), me = self.finder.seen[self.row_key]["spot"], self.shown_place()
@@ -755,6 +758,11 @@ class SignalsPage(QWidget):
                 for k, v in pairs if str(v)) + "</table>")
             self.facts.show()
             bar.setValue(at)
+
+    def sources(self):
+        """Every tab that hears something, by its name in the history. Satellites is left out: it works out where they are, and hears nothing."""
+        return {"Wi-Fi": self.wifi, "Wi-Fi monitor": self.monitor, "BT": self.bt, "ADS-B": self.adsb, "ACARS": self.texts, "AIS": self.ais, "ATC": self.voice,
+                "GPS": self.gps, "Sub-GHz": self.sub, "Band sweep": self.swept, "Finder": self.finder, "APRS": self.aprs, "LoRa": self.lora}
 
     def table_source(self):
         return next(s for s, t in self.tables.items() if t is self.current_table())
@@ -786,7 +794,14 @@ class SignalsPage(QWidget):
             if k not in names:
                 names[k] = ", ".join(dict.fromkeys(c.name for c in self.known(f)))[:80]
             return names[k]
-        fill(t, self.swept.rows(listed))
+        past = self.swept.past
+
+        def before(f):
+            k = history.sweep_key(f)
+            if k not in past:
+                past[k] = self.win.history.known("Band sweep", k)
+            return past[k] and past[k][0]
+        fill(t, self.swept.rows(listed, before=before))
         shade(t, 1, [s["up"] / 40 if s["on"] else None for s in self.swept.seen])
 
     def rows(self):

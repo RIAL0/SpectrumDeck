@@ -147,12 +147,18 @@ class SignalRecorder:
             return self.path
 
 
+def plain(v):
+    """Text that a spreadsheet would run as a formula gets a ' in front: network and device names come from strangers."""
+    v = str(v)
+    return "'" + v if v[:1] in ("=", "@", "\t", "\r") or v[:1] in ("+", "-") and not re.fullmatch(r"[+-][\d.,]+( ?[\w%°/]+)?", v) else v
+
+
 def save_table(name, header, rows):
     p = unique(os.path.join(folder("Logs"), f"{stamp()} {safe(name)}.csv"))
     with open(p, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(header)
-        w.writerows(rows)
+        w.writerows([plain(v) for v in r] for r in rows)
     return p
 
 

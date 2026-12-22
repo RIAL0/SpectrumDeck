@@ -456,6 +456,7 @@ class Packets(Source):
     def __init__(self):
         super().__init__()
         self.log, self.ids, self.count = deque(maxlen=HEARD), deque(maxlen=HEARD), 0
+        self.fresh = deque(maxlen=5000)                         # (time, row) that the history has not collected yet
 
     def number(self):
         self.count += 1
@@ -464,6 +465,7 @@ class Packets(Source):
     def add(self, row, key=None):
         with self.lock:
             self.log.appendleft(row)
+            self.fresh.append((time.time(), row))
             self.ids.appendleft(key or self.number())
             self.changed += 1
 
@@ -1112,7 +1114,7 @@ class SweepLog:
     columns = ("MHz", "Above noise", "Best", "Level", "Width", "On air", "Pattern", "First heard", "Last heard", "Probably", "In your lists")
 
     def __init__(self, start=0, stop=1):
-        self.start, self.stop, self.n, self.seen, self.names = start, stop, 0, [], {}
+        self.start, self.stop, self.n, self.seen, self.names, self.past = start, stop, 0, [], {}, {}
 
     def feed(self, row, now=None):
         """Take one finished sweep. Returns how many signals are in it."""
@@ -1202,8 +1204,13 @@ class SweepLog:
             return "steady" if s["best"] - s["low"] < 6 else "always there, varies"
         return "most of the time" if share > 0.5 else "comes and goes" if share > 0.1 else "rare"
 
-    def rows(self, known=lambda f: "", now=None):
+    def rows(self, known=lambda f: "", now=None, before=lambda f: None):
+        """before: when the history first heard this frequency, or None."""
         now = now or time.time()
+
+        def first(s):
+            t = min(s["first"], before(s["f"]) or s["first"])
+            return time.strftime("%H:%M:%S" if now - t < 43200 else "%d %b %H:%M" if now - t < 300 * 86400 else "%d %b %Y", time.localtime(t))
 
         def ago(t):
             d = int(now - t)
@@ -1213,7 +1220,7 @@ class SweepLog:
             w = s["width"]
             return f"under {s['bin'] / 1e3:.0f} kHz" if w <= s["bin"] * 1.01 else f"{w / 1e3:.0f} kHz" if w < 1e6 else f"{w / 1e6:.1f} MHz"
         return [(f"{s['f'] / 1e6:.3f}", f"{s['up']:.0f} dB" if s["on"] else "", f"{s['best']:.0f} dB", f"{s['level']:.0f} dBFS" if s["on"] else "",
-                 wide(s), f"{100 * s['count'] / (self.n - s['from'] + 1):.0f} %", self.pattern(s), time.strftime("%H:%M:%S", time.localtime(s["first"])),
+                 wide(s), f"{100 * s['count'] / (self.n - s['from'] + 1):.0f} %", self.pattern(s), first(s),
                  "now" if s["on"] else ago(s["last"]),
                  f"probably interference, every {s['every'] / 1e6:.2f} MHz" if s.get("every") else usual(s["f"]), known(s["f"])) for s in self.seen]
 

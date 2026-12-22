@@ -22,9 +22,11 @@ from scipy import signal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
-from spectrumdeck import airsea, devices, dsp, gps, maps, monitor, names, power, record, sats, signals
+from spectrumdeck import airsea, devices, dsp, gps, history, maps, monitor, names, power, record, sats, signals
 
 RNG = np.random.default_rng(1)
+
+history.FOLDER = tempfile.mkdtemp()             # never the real history
 
 
 def blocks(fs, seconds, make, noise=0.003):
@@ -1303,6 +1305,99 @@ class Pixels(unittest.TestCase):
         for a, b, w in ((0, 4096, 630), (-900, 2000, 630), (3000, 5000, 300), (100, 300, 640), (9000, 9900, 50)):
             np.testing.assert_array_equal(to_pixels(rows, a, b, w), [to_pixels(r, a, b, w) for r in rows])
 
+class HistoryTest(unittest.TestCase):
+    """What was heard is still known in the next session."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.h = history.History(self.d)
+
+    def tearDown(self):
+        self.h.close()
+        shutil.rmtree(self.d)
+
+    def signal(self, t, name="Tower", best="20 dB", h=None):
+        h = h or self.h
+        h.save([("ATC", "120.5", name, "120.500", t, t, best, {"Note": "voice"})], [])
+        h.q.join()
+
+    def test_counts_returns_and_days_across_sessions(self):
+        t = time.mktime((2026, 12, 1, 12, 0, 0, 0, 0, -1))
+        self.signal(t)
+        self.signal(t + 60)                             # still the same visit
+        self.assertEqual(self.h.known("ATC", "120.5"), (t, t + 60, 1, 1))
+        self.h.close()
+        self.h = history.History(self.d)
+        self.signal(t + 3600, best="9 dB")
+        self.signal(t + 86400, name="")
+        self.assertEqual(self.h.known("ATC", "120.5"), (t, t + 86400, 3, 2))
+        row = self.h.signals()[0]
+        self.assertEqual((row[1], row[7]), ("Tower", "20 dB"))          # the name and the best signal are kept
+        self.assertIn(("Came back", "2 times, heard on 2 days"), self.h.pairs("ATC", "120.5"))
+
+    def test_packets_become_messages_and_senders(self):
+        s = signals.Aprs()
+        s.add(("10:00:00", "VK3AAA-9", "APRS", "WIDE1-1", "Position", "", "one"))
+        s.add(("10:00:05", "VK3AAA-9", "APRS", "WIDE1-1", "Status", "", "100% two"))
+        self.h.take({"APRS": s})
+        self.h.q.join()
+        self.assertEqual(self.h.count(), (1, 2))
+        self.assertEqual(len(self.h.messages("APRS", "100%")), 1)       # % is only a character here
+        self.assertEqual(self.h.messages("LoRa"), [])
+        self.h.take({"APRS": s})
+        self.h.q.join()
+        self.assertEqual(self.h.count(), (1, 2))                        # nothing is written twice
+        self.assertEqual(self.h.known("APRS", history.key_of("APRS", s, s.keys()[0]))[2], 1)
+
+    def test_networks_and_devices(self):
+        w, t = signals.Wifi(), time.time()
+        w.seen = {("Built-in", "02:00:00:00:00:01"): dict(ssid="Harbour", chan=6, freq=2437, width=20, signal=70, best=70, security="WPA2", bssid="02:00:00:00:00:01",
+                                                          adapter="Built-in", t=t, first=t - 5, rate="100", wpa="", rsn="", mode="", active=False)}
+        self.h.take({"Wi-Fi": w})
+        self.h.q.join()
+        self.assertEqual([r[:3] + r[7:8] for r in self.h.signals()], [("Wi-Fi", "Harbour", "2437", "70 %")])
+        self.assertTrue(self.h.known("Wi-Fi", history.key_of("Wi-Fi", w, w.keys()[0])))
+
+    def test_one_aircraft_is_one_signal_and_pagers_have_no_text(self):
+        from spectrumdeck import finder
+        f = finder.Finder()
+        f.aircraft("ACARS", 131.55e6, "VH-ZZZ", "ZZ1", "H1", "FIRST", 12)
+        f.aircraft("ACARS", 131.55e6, "VH-ZZZ", "ZZ1", "H1", "SECOND", 12)
+        for _ in range(3):                                              # more data, but no new message
+            f.note_signal(("pager", 148e6, 1200), "Pager transmitter (POCSAG 1200)", 148e6, "", "To pager 123: text, about 40 characters", 15,
+                          [("Speed", "1200"), ("10:00:00", "To 123: text, about 40 characters")])
+        self.h.take({"Finder": f})
+        self.h.q.join()
+        self.assertEqual(self.h.count(), (2, 3))
+        self.assertNotIn("10:00:00", str(self.h.signals("Finder", "pager")))
+
+    def test_clear_and_switch_off(self):
+        s = signals.Aprs()
+        s.add(("10:00:00", "VK3AAA", "APRS", "", "Status", "", "one"))
+        self.h.take({"APRS": s})
+        self.h.clear()
+        self.assertEqual(self.h.count(), (0, 0))
+        self.h.on = False
+        s.add(("10:00:00", "VK3AAA", "APRS", "", "Status", "", "two"))
+        self.h.take({"APRS": s})
+        self.h.on = True
+        self.h.take({"APRS": s})
+        self.h.q.join()
+        self.assertEqual(self.h.count(), (0, 0))                        # what came in while it was off stays out
+
+    def test_a_folder_that_cannot_be_written_stops_nothing(self):
+        with open(os.path.join(self.d, "file"), "w"):
+            pass
+        h = history.History(os.path.join(self.d, "file"))
+        self.signal(time.time(), h=h)
+        self.assertIn("can't be saved", h.note)
+        self.assertEqual(h.signals(), [])
+        h.close()
+
+    def test_export_cannot_carry_a_formula(self):
+        self.assertEqual([record.plain(v) for v in ("=1+1", "@SUM(1)", "+cmd|x", "-62 dBm", "-37.8", "Cafe", 5)],
+                         ["'=1+1", "'@SUM(1)", "'+cmd|x", "-62 dBm", "-37.8", "Cafe", "5"])
+
+
 class Window(unittest.TestCase):
     """The channel list with an SDR that can't reach all of it. No SDR is needed."""
     def setUp(self):
@@ -1321,6 +1416,23 @@ class Window(unittest.TestCase):
     def tearDown(self):
         ch.RANGE[:] = self.was
         shutil.rmtree(self.dir)
+
+    def test_history_window(self):
+        from spectrumdeck.dialogs import HistoryBox
+        w = self.w
+        w.history.clear()
+        w.sig.aprs.add(("10:00:00", "VK3AAA-9", "APRS", "", "Status", "", "hello"))
+        self.assertTrue(set(w.sig.sources().values()) >= {s for s in w.sig.tables if s not in (None, w.sig.sats)})        # no tab is forgotten
+        with mock.patch.object(record, "HOME", self.dir):
+            b = HistoryBox(w)
+            self.assertEqual(b.tables[0].item(0, 1).text(), "VK3AAA-9")
+            b.what.setCurrentIndex(1)
+            self.assertIn("hello", b.tables[1].item(0, 3).text())
+            b.export_all()
+            w.sig.aprs.add(("10:00:01", "VK3BBB", "APRS", "", "Status", "", "bye"))
+            b.export()
+            self.assertEqual(len(os.listdir(record.folder("Logs"))), 3)     # every export is a new file
+        w.history.clear()
 
     def test_arrows_skip_what_the_sdr_cannot_receive(self):
         w, seen = self.w, []

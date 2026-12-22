@@ -1,0 +1,282 @@
+"""Everything SpectrumDeck has heard, kept between sessions in a small database on this computer.
+
+Signals: one row for each thing heard (a network, an aircraft, a channel...), with when it was first and last heard and how often it
+came back. Messages: every packet, transmission and decoded message, one row each. Pager messages are only a number and a length,
+because that is all the app reads. The computer's own position is never written here."""
+import json
+import os
+import queue
+import re
+import sqlite3
+import threading
+import time
+
+FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "spectrumdeck-history")
+AWAY = 600                                  # silent for this many seconds, then heard: it came back
+EVERY = 5                                   # seconds between looks at the tabs
+MOST_SIGNALS, MOST_MESSAGES = 100_000, 200_000      # the oldest go first
+TIMES = {"Time", "First seen", "Last seen", "First heard", "Last heard"}        # kept as real dates instead
+
+
+def day(t):
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def date(t):
+    return time.strftime("%d %b %Y %H:%M" if day(t)[:4] != day(time.time())[:4] else "%d %b %H:%M", time.localtime(t))
+
+
+def number(text):
+    """(-62.0, 'dBm') from '-62 dBm'."""
+    m = re.match(r"\s*(-?\d+(?:\.\d+)?)\s*(\D*)$", str(text or ""))
+    return (float(m[1]), m[2].strip()) if m else (None, "")
+
+
+def info(columns, row):
+    return {c: str(v) for c, v in zip(columns, row) if c not in TIMES and v not in ("", None)}
+
+
+# ---------------------------------------------------------------- what each tab has heard
+def packet(tab, row):
+    """(key, name, MHz, best) of the sender of one packet, or None when it doesn't say who sent it."""
+    if tab == "ATC":
+        return row[2], row[1], row[2], row[4]
+    if tab == "Sub-GHz":
+        return ("|".join((row[1], row[3], row[4])) if row[3] else f"{row[1]}|{float(row[2] or 0):.2f}"), f"{row[1]} {row[3]}".strip(), row[2], row[7]
+    if tab == "LoRa":
+        return None if row[1] in ("", "?") else (row[1], row[1], "", row[6])
+    return row[1], row[1], "", ""           # APRS
+
+
+def finder_key(key):
+    """One aircraft is one signal, whatever it says. The Finder itself gives every message a row."""
+    if len(key) == 5:                       # (ACARS or VDL2, tail, flight, label, text)
+        return "aircraft|" + (str(key[1]) or str(key[2]))
+    return "|".join(str(k) for k in key)
+
+
+def sweep_key(f):
+    return f"{round(f / 1e5) / 10:.1f}" if 87.5e6 <= f <= 108e6 else f"{round(f / 25e3) * 0.025:.3f}"
+
+
+LISTS = {"Wi-Fi": (6, 0, 2, 4), "Wi-Fi monitor": (6, 1, 4, 2), "BT": (5, 0, None, 3), "ADS-B": (5, 0, None, 13), "AIS": (1, 0, None, None)}
+#       where each table has its key, name, MHz and signal strength
+
+
+def key_of(tab, source, key):
+    """The history's key for a row picked in a tab, or None."""
+    if tab in ("Wi-Fi", "BT", "ADS-B", "AIS", "Wi-Fi monitor"):
+        return str(key[1] if tab == "Wi-Fi" else key)
+    if tab in ("Finder", "ACARS"):
+        return finder_key(key)
+    if tab in ("ATC", "Sub-GHz", "LoRa", "APRS"):
+        row = dict(zip(source.keys(), source.rows())).get(key)
+        who = packet(tab, row) if row else None
+        return who and who[0]
+    return None
+
+
+def signals_in(tab, s):
+    """[(key, name, MHz, first, last, best text, details)] of a tab that keeps a list."""
+    if tab in LISTS:
+        k, n, f, b = LISTS[tab]
+        got = {"Wi-Fi": lambda: {v["bssid"]: v for v in s.networks()}, "BT": lambda: {v["addr"]: v for v in s.devices()},
+               "Wi-Fi monitor": lambda: {v["addr"]: v for v in s.entries() if v["sig"] is not None}}.get(tab, lambda: {v["id"]: v for v in s.items()})()
+        for row in s.rows():
+            v = got.get(row[k])
+            if v:
+                yield str(row[k]), row[n], row[f] if f is not None else "", v["first"], v["t"], row[b] if b is not None else "", info(s.columns, row)
+    elif tab in ("Finder", "ACARS"):
+        with s.lock:
+            seen = list(s.seen.items())
+        for key, v in seen:
+            pairs = {k: str(x) for k, x in v["pairs"] if x not in ("", None) and not re.match(r"\d\d:\d\d", k)}       # times: single pager messages
+            yield (finder_key(key), v["who"] or v["kind"], f"{v['f'] / 1e6:.4f}" if v["f"] else "", v["at"], v["at"],
+                   f"{v['level']:.0f} dB" if v["level"] is not None else "", {"Kind": v["kind"], **pairs})
+    elif tab == "GPS" and s.running:
+        with s.lock:
+            sats = [v for v in s.satellites() if v["db"]]
+        for v in sats:
+            t = time.time()
+            yield f"{v['system']} {v['n']}", f"{v['system']} {v['n']}", "", t, t, f"{v['db']} dB", {}
+    elif tab == "Band sweep":
+        for v, row in zip(s.seen, s.rows()):
+            if v["count"] >= 3:                                         # a single blip is as likely to be noise
+                yield sweep_key(v["f"]), f"{sweep_key(v['f'])} MHz", f"{v['f'] / 1e6:.3f}", v["first"], v["last"], row[2], info(s.columns, row)
+
+
+# ---------------------------------------------------------------- the database
+class History:
+    def __init__(self, folder=None, on=True):
+        self.path = os.path.join(folder or FOLDER, "history.db")
+        self.on, self.note, self.sent, self.since = on, "", {}, 0
+        self.q, self.db = queue.Queue(), None
+        self.thread = threading.Thread(target=self.write, daemon=True, name="history")
+        self.thread.start()
+
+    @staticmethod
+    def open(path):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        db = sqlite3.connect(path, timeout=10)
+        os.chmod(path, 0o600)
+        db.executescript("""pragma journal_mode=wal; pragma synchronous=normal;
+            create table if not exists signals (tab text, key text, name text, mhz text, first real, last real, visits int, days int,
+                best real, unit text, details text, primary key (tab, key)) without rowid;
+            create index if not exists by_last on signals (last);
+            create table if not exists messages (t real, tab text, name text, details text);
+            create index if not exists by_t on messages (t);""")
+        return db
+
+    # ---- writing, on its own thread, so a slow SSD never holds up the screen ----
+    def write(self):
+        db = None
+        while True:
+            job = self.q.get()
+            try:
+                if job is None:
+                    break
+                db = db or self.open(self.path)
+                job(db)
+                db.commit()
+                self.note = ""
+            except (sqlite3.Error, OSError) as e:
+                self.note = f"The history can't be saved: {e}"
+                if db:
+                    try:
+                        db.rollback()
+                    except sqlite3.Error:
+                        db = None
+            finally:
+                self.q.task_done()
+        if db:
+            db.close()
+
+    def save(self, signals, messages):
+        def job(db):
+            for tab, key, name, mhz, first, last, best, details in signals:
+                top, unit = number(best)
+                old = db.execute("select first, last, visits, days, best, details, name from signals where tab=? and key=?", (tab, key)).fetchone()
+                if old:
+                    visits, days = old[2] + (last - old[1] > AWAY), old[3] + (day(last) > day(old[1]))
+                    details = {**json.loads(old[5]), **details}
+                    top = max((x for x in (top, old[4]) if x is not None), default=None)
+                    first, last, name = min(first, old[0]), max(last, old[1]), name or old[6]
+                else:
+                    visits = days = 1
+                db.execute("insert or replace into signals values (?,?,?,?,?,?,?,?,?,?,?)", (
+                    tab, key, str(name), str(mhz), first, last, visits, days, top, unit, json.dumps(details, ensure_ascii=False)))
+            db.executemany("insert into messages values (?,?,?,?)", ((t, tab, str(n), json.dumps(d, ensure_ascii=False)) for t, tab, n, d in messages))
+        if signals or messages:
+            self.q.put(job)
+
+    def tidy(self):
+        def job(db):
+            db.execute("delete from signals where last < (select last from signals order by last desc limit 1 offset ?)", (MOST_SIGNALS,))
+            db.execute("delete from messages where t < (select t from messages order by t desc limit 1 offset ?)", (MOST_MESSAGES,))
+        self.q.put(job)
+
+    def clear(self):
+        def job(db):
+            db.execute("delete from signals")
+            db.execute("delete from messages")
+            db.commit()
+            db.execute("vacuum")
+            db.execute("pragma wal_checkpoint(truncate)")
+        self.since = time.time()
+        self.sent.clear()
+        self.q.put(job)
+        self.q.join()
+
+    def close(self):
+        self.q.put(None)
+        self.thread.join(5)
+        if self.db:
+            self.db.close()
+            self.db = None
+
+    # ---- collecting ----
+    def take(self, sources, heard=(), all_of_it=False):
+        """sources: {tab: source}. heard: [(Hz, channel name, first, last, best dB, details)] from the Main tab."""
+        signals, messages, now = [], [], time.time()
+
+        def add(tab, key, name, mhz, first, last, best, details):
+            was = self.sent.get((tab, key), 0)
+            if self.on and last > max(was, self.since) and (all_of_it or not was or last - was >= 2 * EVERY):
+                self.sent[tab, key] = last
+                signals.append((tab, key, name, mhz, max(first, self.since), last, best, details))
+        for tab, s in sources.items():
+            fresh = getattr(s, "fresh", None)
+            while fresh:
+                t, row = fresh.popleft()
+                if not self.on or t < self.since:
+                    continue
+                if tab in ("Finder", "ACARS"):
+                    kind, f, who, text = row
+                    messages.append((t, tab, who or kind, {"Kind": kind, "MHz": f"{f / 1e6:.4f}" if f else "", "Message": text}))
+                    continue
+                d, who = info(s.columns, row), packet(tab, row)
+                messages.append((t, tab, who[1] if who else "", d))
+                if who:
+                    self.sent[tab, who[0]] = t
+                    signals.append((tab, who[0], who[1], who[2], t, t, who[3], d))
+            if self.on:
+                for item in signals_in(tab, s):
+                    add(tab, *item)
+        for f, name, first, last, best, details in heard:
+            add("Main", f"{f / 1e6:.4f}", name or f"{f / 1e6:.4f} MHz", f"{f / 1e6:.4f}", first, last, f"{best:.0f} dB", details)
+        if len(self.sent) > 20000:
+            self.sent = {k: t for k, t in self.sent.items() if now - t < 3600}
+        self.save(signals, messages)
+
+    # ---- reading, from the screen's thread ----
+    def read(self, sql, args=()):
+        try:
+            if self.db is None:
+                if not os.path.exists(self.path):
+                    return []
+                self.db = sqlite3.connect(self.path, timeout=0.2)
+            return self.db.execute(sql, args).fetchall()
+        except sqlite3.Error:
+            return []
+
+    def known(self, tab, key):
+        """(first, last, visits, days) or None."""
+        return next(iter(self.read("select first, last, visits, days from signals where tab=? and key=?", (tab, key))), None) if key else None
+
+    def pairs(self, tab, key):
+        k = self.known(tab, key)
+        return [("First heard ever", date(k[0])), ("Came back", f"{'once' if k[2] == 2 else f'{k[2] - 1} times'}, heard on {k[3]} day{'s' * (k[3] > 1)}" if k[2] > 1 else "not yet")] if k else []
+
+    def where(self, tab, text):
+        sql, args = [], []
+        if tab:
+            sql, args = ["tab = ?"], [tab]
+        for word in text.split():
+            sql.append("(name like ? escape '!' or details like ? escape '!' or tab like ? escape '!')")
+            args += ["%" + re.sub(r"([%_!])", r"!\1", word) + "%"] * 3
+        return " where " + " and ".join(sql) if sql else "", args
+
+    def signals(self, tab="", text="", most=-1):
+        w, a = self.where(tab, text)
+        return [(t, n, f, date(x), date(y), v, d, f"{b:.0f} {u}".strip() if b is not None else "", self.words(j))
+                for t, n, f, x, y, v, d, b, u, j in self.read(
+                    f"select tab, name, mhz, first, last, visits, days, best, unit, details from signals{w} order by last desc limit ?", (*a, most))]
+
+    def messages(self, tab="", text="", most=-1):
+        w, a = self.where(tab, text)
+        return [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), b, n, self.words(j))
+                for t, b, n, j in self.read(f"select t, tab, name, details from messages{w} order by t desc limit ?", (*a, most))]
+
+    @staticmethod
+    def words(j):
+        return ", ".join(f"{k}: {v}" for k, v in json.loads(j).items() if v)
+
+    def count(self):
+        return tuple((self.read(f"select count(*) from {t}") or [(0,)])[0][0] for t in ("signals", "messages"))
+
+    def size(self):
+        return sum(os.path.getsize(self.path + x) for x in ("", "-wal") if os.path.exists(self.path + x))
+
+
+SIGNALS = ("Tab", "Name", "MHz", "First heard", "Last heard", "Times", "Days", "Best signal", "Details")
+MESSAGES = ("Time", "Tab", "From", "Message")

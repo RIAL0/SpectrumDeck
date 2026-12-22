@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLay
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import dialogs, power
+from . import dialogs, history, power
 from .devices import RtlSdr
 from .dsp import FFT_N, flatten
 from .fmfind import find_fm
@@ -543,6 +543,8 @@ class MainWindow(QMainWindow):
         self.banner.clicked.connect(self.banner.hide)
         self.banner.hide()
         self.told = 0, ""
+        self.history, self.taken = history.History(on=settings.get("history", True)), time.time()
+        self.history.tidy()
         self.guard = power.Guard(lambda: (engine.source, engine.radio_on))
         self.guard.start()
         self.timer = QTimer(self)
@@ -1120,13 +1122,20 @@ class MainWindow(QMainWindow):
             live = fr["snr"] > 3
         key = c.freq if c else None
         if live:
-            h = self.heard.setdefault(key, {"n": 0, "best": 0.0, "t": 0, "on": 0.0, "sum": 0.0, "frames": 0})
+            h = self.heard.setdefault(key, {"name": c.name, "mode": c.mode, "list": self.pick.currentText(), "first": time.time(), "n": 0, "best": 0.0, "t": 0, "on": 0.0, "sum": 0.0, "frames": 0})
             if self.was_open != key:
                 h["n"] += 1
             t = time.time()
             h["on"] += min(1.0, t - h["t"]) if self.was_open == key else 0
             h["t"], h["best"], h["sum"], h["frames"] = t, max(h["best"], fr["snr"]), h["sum"] + fr["snr"], h["frames"] + 1
         self.was_open = key if live else False
+
+    def remember(self, all_of_it=False):
+        """Pass what every tab has heard on to the history."""
+        self.taken = time.time()
+        now = [(f, h["name"], h["first"], h["t"], h["best"], {"Mode": h["mode"], "List": h["list"], "Heard for": f"{h['on']:.0f} s this session"})
+               for f, h in self.heard.items() if f]
+        self.history.take(self.sig.sources(), now, all_of_it)
 
     def channel_words(self):
         """(mode and band, list and note) for the lines beside the frequency."""
@@ -1150,7 +1159,8 @@ class MainWindow(QMainWindow):
                      ("Heard", ("once" if h["n"] == 1 else f"{h['n']} times") + f", {on // 3600}:{on // 60 % 60:02d}:{on % 60:02d} in all"),
                      ("Signal", f"{h['sum'] / h['frames']:.0f} dB average, {h['best']:.0f} best")]
         else:
-            rows.append(("Last heard", "not since start"))
+            k = self.history.known("Main", f"{f / 1e6:.4f}")
+            rows.append(("Last heard", history.date(k[1]) if k else "never"))
         if c:
             rows += [(k, v) for k, v in (("Radio scan list", c.group), ("Access tone", c.access), ("Receive tone", c.tone),
                                          ("Radio transmits", f"{c.tx / 1e6:.4f} ({(c.tx - c.freq) / 1e6:+.3f})" if c.tx else "")) if v]
@@ -1243,6 +1253,8 @@ class MainWindow(QMainWindow):
         if not self.beat:
             self.watch_files()
         self.sig.tick()
+        if time.time() - self.taken > history.EVERY:
+            self.remember()
         status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wav.error or e.iq.error or e.audio.error
         self.notice_ticks -= 1
         self.msg.setText(status)
@@ -1385,6 +1397,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, ev):
         e = self.engine
         self.guard.halt.set()
+        self.remember(True)
+        self.history.close()
         self.sig.close_page()
         self.sig.gps.close()
         self.sig.map.stop()

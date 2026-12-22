@@ -4,14 +4,14 @@ import shutil
 import subprocess
 import time
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QBrush, QColor
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                              QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScroller, QTableWidget,
                              QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 from . import channels as ch
-from . import devices, record
+from . import devices, history, record
 
 YES = QMessageBox.StandardButton.Yes
 MINE = "My channels"
@@ -351,7 +351,7 @@ class RecordingsBox(Box):
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
         self.player = None
-        self.buttons(("Play", self.play), ("Export...", self.export), ("Delete", self.delete), None,
+        self.buttons(("History...", lambda: HistoryBox(win).exec()), ("Play", self.play), ("Export...", self.export), ("Delete", self.delete), None,
                      ("Open folder", lambda: open_folder(record.HOME)), ("Close", self.accept))
         self.refresh()
 
@@ -411,6 +411,83 @@ class RecordingsBox(Box):
     def done(self, r):
         self.halt()
         super().done(r)
+
+
+class HistoryBox(Box):
+    """Everything heard in every tab, also in earlier sessions."""
+    ALL, SHOWN = "All tabs", 1000
+
+    def __init__(self, win):
+        super().__init__(win, "History: everything heard", 1180, 600)
+        self.h = win.history
+        win.remember(True)
+        self.h.q.join()
+        top = QHBoxLayout()
+        self.what, self.tab, self.find = QComboBox(), QComboBox(), QLineEdit()
+        self.what.addItems(["Signals", "Messages"])
+        self.tab.addItems([self.ALL, "Main", *win.sig.sources()])
+        self.find.setPlaceholderText("Search names, addresses and details")
+        self.keep = QCheckBox("Keep a history")
+        self.keep.setChecked(self.h.on)
+        self.keep.toggled.connect(self.switch)
+        for w in (self.what, self.tab):
+            top.addWidget(w)
+            w.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self.find, 1)
+        top.addWidget(self.keep)
+        self.v.addLayout(top)
+        self.wait = QTimer(self)
+        self.wait.setSingleShot(True)
+        self.wait.timeout.connect(self.refresh)
+        self.find.textChanged.connect(lambda: self.wait.start(250))
+        self.tables = [table(c, None) for c in (history.SIGNALS, history.MESSAGES)]
+        for t in self.tables:
+            self.v.addWidget(t, 1)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.v.addWidget(self.note)
+        self.buttons(("Export this list", self.export), ("Export everything", self.export_all), None, ("Clear history...", self.clear), ("Close", self.accept))
+        self.refresh()
+
+    def picked(self):
+        return "" if self.tab.currentText() == self.ALL else self.tab.currentText(), self.find.text()
+
+    def refresh(self, *_):
+        i = self.what.currentIndex()
+        for k, t in enumerate(self.tables):
+            t.setVisible(k == i)
+        rows = (self.h.messages if i else self.h.signals)(*self.picked(), self.SHOWN)
+        fill(self.tables[i], rows)
+        n, m = self.h.count()
+        self.note.setText((f"The newest {self.SHOWN} are shown. Export saves them all. " if len(rows) == self.SHOWN else "") +
+                          f"{n:,} signals and {m:,} messages, {self.h.size() / 1e6:.1f} MB, on this computer only, in {self.h.path}. " + self.h.note)
+
+    def switch(self, on):
+        self.h.on = self.win.settings["history"] = on
+
+    def save(self, *what):
+        paths = []
+        try:
+            for name, header, rows in what:
+                paths.append(os.path.basename(record.save_table(name, header, rows)))
+        except OSError as e:
+            self.warn("Not exported", e.strerror)
+            return
+        self.note.setText(f"Saved {' and '.join(paths)} in {record.folder('Logs')}. They are also in the Recordings list.")
+
+    def export(self):
+        i, (tab, text) = self.what.currentIndex(), self.picked()
+        name = f"History {self.what.currentText().lower()} {tab}".strip()
+        self.save((name, (history.SIGNALS, history.MESSAGES)[i], (self.h.messages if i else self.h.signals)(tab, text)))
+
+    def export_all(self):
+        self.save(("History signals", history.SIGNALS, self.h.signals()), ("History messages", history.MESSAGES, self.h.messages()))
+
+    def clear(self):
+        if self.ask("Clear history?", "Delete everything in the history, from every tab? This can't be undone. Files you exported stay."):
+            self.h.clear()
+            self.win.heard.clear()
+            self.refresh()
 
 
 def pick_source(win):

@@ -180,7 +180,15 @@ In the sky view, the edge is the horizon and the middle is straight up, with nor
 
 An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and ships appear on the map after they send a position, which can take a few seconds.
 
-Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio is driven over GPIO (18 to 21 and 24 to 26), so no SPI overlay is needed; close meshtasticd first.
+Save table writes a CSV of the list you see, to a new file each time. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio is driven over GPIO (18 to 21 and 24 to 26), so no SPI overlay is needed; close meshtasticd first.
+
+## History
+
+SpectrumDeck remembers what it hears between sessions: networks, Bluetooth devices, aircraft, ships, ACARS, airband and Main channels, Sub-GHz devices, Band sweep signals, Finder signals, GPS satellites, APRS and LoRa. The details of a signal then show when it was first heard ever, and how often it came back. It counts as coming back after 10 minutes of silence. Band sweep's First heard column goes back to earlier sessions too.
+
+Press Files (`C`), then History, to look through it. "Signals" has one row for each thing heard, "Messages" has every packet, airband transmission and decoded message. You can search it, export the list you see or everything to CSV, switch it off, or clear it. Pager messages are kept as a number, a frequency and a length, never their text.
+
+The history is one file on your computer, `~/.local/share/spectrumdeck-history/history.db`, and it is never sent anywhere. It holds names and addresses of other people's devices, so look through an export before you share it. Your own position isn't written to it. The newest 100,000 signals and 200,000 messages are kept.
 
 ## Power and heat
 
