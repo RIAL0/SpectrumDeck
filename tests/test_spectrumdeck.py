@@ -1455,6 +1455,43 @@ class Devices(unittest.TestCase):
         for f in ("set_direct_sampling", "set_tuner_gain", "read_async"):
             self.assertFalse(getattr(d.lib, f"rtlsdr_{f}").called)
 
+    def test_sweep_log_follows_signals(self):
+        log = signals.SweepLog(430e6, 440e6)
+        for k in range(20):
+            row = np.full(2000, -90.0) + RNG.normal(0, 0.5, 2000)
+            row[598:603] = -50
+            if k % 4 == 0:
+                row[1400] = -70
+            log.feed(row, 1000.0 + k)
+        rows = log.rows(lambda f: "listed" if abs(f - 433e6) < 20e3 else "", 1020.0)
+        self.assertEqual([round(float(r[0])) for r in rows], [433, 437])
+        a, b = (dict(zip(log.columns, r)) for r in rows)
+        self.assertEqual((a["Width"], a["On air"], a["Pattern"], a["Last heard"], a["In your lists"]), ("25 kHz", "100 %", "steady", "now", "listed"))
+        self.assertEqual((b["Width"], b["Above noise"], b["Pattern"], b["Last heard"]), ("under 5 kHz", "", "comes and goes", "4 s ago"))
+        self.assertEqual(signals.usual(433.0e6), "70 cm amateur")
+
+    def test_one_fm_station_is_one_row(self):
+        log, x = signals.SweepLog(87.5e6, 108e6), np.arange(2048)
+        for _ in range(6):
+            log.feed(np.maximum(RNG.normal(-90, 0.5, 2048), -45 - ((x - 1000) / 2.0) ** 2 + RNG.normal(0, 4, 2048)))
+        self.assertEqual(len(log.seen), 1)
+
+    def test_even_spacing_is_called_interference(self):
+        log = signals.SweepLog(430e6, 440e6)
+        for _ in range(8):
+            row = RNG.normal(-90, 0.5, 2048)
+            for f in (430.076, 431.994, 433.914, 435.834, 437.754, 439.674, 438.325, 434.42):
+                row[int((f - 430) / 10 * 2048)] = -50
+            log.feed(row)
+        notes = {r[0][:5]: r[9] for r in log.rows()}
+        self.assertEqual(sum("every 1.92 MHz" in v for v in notes.values()), 6)
+        self.assertEqual((notes["438.3"], notes["434.4"]), ("70 cm amateur", "sensors, remotes, amateur"))
+
+    def test_usual_wifi_channels(self):
+        self.assertIn("channel 6,", signals.usual(2437e6))
+        self.assertTrue(signals.usual(5180e6).endswith("channel 36"))
+        self.assertTrue(signals.usual(5745e6).endswith("channel 149"))
+
     def test_engine_sweep_covers_the_band_once(self):
         from spectrumdeck.sdr import Engine
         e = Engine()

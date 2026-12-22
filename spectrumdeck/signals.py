@@ -1080,10 +1080,148 @@ class HackRfSweep(Source):
         self.row[i[ok]] = vals[ok]
 
 
-def peaks(row, start, stop, rise=8.0, limit=40):
+USUAL = (     # MHz from, to, what is normally there in Australia. The first match wins, so narrow ranges come first
+    (3.5, 3.8, "80 m amateur"), (3.9, 4.0, "75 m broadcast"), (4.75, 5.06, "60 m broadcast"), (5.9, 6.2, "49 m broadcast"),
+    (7.0, 7.2, "40 m amateur"), (7.2, 7.45, "41 m broadcast, amateur"), (9.4, 9.9, "31 m broadcast"),
+    (10.1, 10.15, "30 m amateur"), (11.6, 12.1, "25 m broadcast"), (13.57, 13.87, "22 m broadcast"), (14.0, 14.35, "20 m amateur"),
+    (15.1, 15.8, "19 m broadcast"), (17.48, 17.9, "16 m broadcast"), (18.068, 18.168, "17 m amateur"), (21.0, 21.45, "15 m amateur"),
+    (21.45, 21.85, "13 m broadcast"), (3.0, 30.0, "shortwave: aircraft, ships, data and others"),
+    (87.5, 108.0, "FM broadcast"), (108.0, 117.975, "aircraft navigation beacons"), (121.45, 121.55, "aircraft emergency"),
+    (117.975, 137.0, "aircraft voice"), (145.8, 146.0, "2 m amateur, satellites"), (144.0, 148.0, "2 m amateur"),
+    (156.7875, 156.8125, "marine channel 16, distress and calling"), (161.9625, 161.9875, "AIS, ship positions"),
+    (162.0125, 162.0375, "AIS, ship positions"), (156.0, 162.05, "marine radio"), (162.05, 174.0, "two-way radio"),
+    (433.05, 434.79, "sensors, remotes, amateur"), (430.0, 450.0, "70 cm amateur"), (476.4125, 477.425, "UHF CB"),
+    (450.0, 520.0, "two-way radio"), (915.0, 928.0, "LoRa, meters and other unlicensed devices"),
+    (863.0, 870.0, "868 MHz devices made for Europe"), (1089.0, 1091.0, "aircraft transponders, ADS-B"),
+    (960.0, 1164.0, "aircraft navigation and transponders"))
+
+
+def usual(f):
+    """What is normally found at f (Hz) in Australia, from band plans. A guide, not an identification."""
+    m = f / 1e6
+    if 2401 <= m <= 2483.5:
+        n = min(13, max(1, round((m - 2407) / 5)))
+        return f"Wi-Fi near channel {n}, Bluetooth, Zigbee"
+    if 5150 <= m <= 5350 or 5470 <= m <= 5850:
+        return f"Wi-Fi near channel {round((m - 5000) / 20) * 4 if m < 5735 else round((m - 5745) / 20) * 4 + 149}"
+    return next((t for a, b, t in USUAL if a <= m < b), "")
+
+
+class SweepLog:
+    """Follows each signal of a band sweep over time."""
+    columns = ("MHz", "Above noise", "Best", "Level", "Width", "On air", "Pattern", "First heard", "Last heard", "Probably", "In your lists")
+
+    def __init__(self, start=0, stop=1):
+        self.start, self.stop, self.n, self.seen, self.names = start, stop, 0, [], {}
+
+    def feed(self, row, now=None):
+        """Take one finished sweep. Returns how many signals are in it."""
+        now, hz = now or time.time(), (self.stop - self.start) / len(row)
+        fm = 87e6 <= self.start and self.stop <= 109e6
+        if fm:                                      # music moves a station's peaks about: look at 90 kHz at a time
+            k = max(1, int(90e3 / hz)) | 1
+            power = np.pad(10 ** (np.asarray(row, float) / 10), k // 2, mode="edge")
+            row = 10 * np.log10(np.convolve(power, np.ones(k) / k, "valid"))
+        floor, near = float(np.median(row)), max(2.5 * hz, 12e3)
+        gap = 1.5e6 if self.start > 2e9 else 200e3 if fm else 25e3
+        self.n += 1
+        hits = peaks(row, self.start, self.stop, gap=gap)
+        near = max(near, gap / 2)
+        even = np.maximum(row, np.maximum(np.r_[row[1:], row[-1]], np.r_[row[0], row[:-1]]))     # closes one-bin gaps
+
+        far = int(200e3 / hz) if fm else len(row)   # weak neighbours on the FM band run into each other
+
+        def around(r, i, cut):
+            a = b = i
+            while a > max(0, i - far) and r[a - 1] >= cut:
+                a -= 1
+            while b < min(len(r) - 1, i + far) and r[b + 1] >= cut:
+                b += 1
+            return a, b
+        for s in self.seen:
+            s["on"] = False
+        taken, count = [], 0
+        for f, lv, up in hits:                      # strongest first
+            i = min(len(row) - 1, int((f - self.start) / hz))
+            if any(p <= i <= q for p, q in taken):  # a ripple on the side of a stronger signal
+                continue
+            taken.append(around(even, i, max(lv - 35, floor + 6)))
+            count += 1
+            a, b = around(even, i, max(lv - 10, floor + 4))
+            a, b = (a + 1, b - 1) if b - a >= 2 else (a, b)         # `even` made it one bin wider on each side
+            f = self.start + ((a + b) / 2 + 0.5) * hz
+            s = min((x for x in self.seen if not x["on"]), key=lambda x: abs(x["f"] - f), default=None)
+            if s is None or abs(s["f"] - f) > near:
+                s = {"f": f, "first": now, "from": self.n, "count": 0, "best": -1e9, "low": 1e9, "width": 0}
+                self.seen.append(s)
+            s["count"] += 1
+            s["f"] += (f - s["f"]) / min(s["count"], 20)
+            s.update(on=True, up=up, level=lv, last=now, low=min(s["low"], up), best=max(s["best"], up), bin=hz,
+                     width=max(s["width"], (b - a + 1) * hz))
+        # peaks of noise go again after a few seconds; so do the weakest when there are too many
+        self.seen = [s for s in self.seen if s["on"] or now - s["last"] < 8 or
+                     s["count"] > 2 and (s["best"] >= 14 or s["count"] / (self.n - s["from"] + 1) > 0.3)]
+        self.seen.sort(key=lambda s: -s["best"])
+        del self.seen[80:]
+        self.comb(hz)
+        return count
+
+    def comb(self, hz):
+        """Marks five or more steady signals at one even spacing: electronics, very often the computer itself."""
+        for s in self.seen:
+            s["every"] = 0
+        if not 30e6 < self.start < 2e9 or 87e6 <= self.start and self.stop <= 109e6 or self.n < 5:
+            return                                  # stations on a grid would look the same
+        always = sorted((s for s in self.seen if s["count"] / (self.n - s["from"] + 1) > 0.9), key=lambda s: s["f"])
+        best = []
+        for i, a in enumerate(always):
+            for b in always[i + 1:]:
+                d = b["f"] - a["f"]
+                if d < 400e3:
+                    continue
+                line = [a, b]
+                while True:
+                    want = line[-1]["f"] + (line[-1]["f"] - a["f"]) / (len(line) - 1)
+                    x = min(always, key=lambda s: abs(s["f"] - want))
+                    if abs(x["f"] - want) > 1.5 * hz:
+                        break
+                    line.append(x)
+                if len(line) > len(best):
+                    best = line
+        if len(best) >= 5:
+            for s in best:
+                s["every"] = (best[-1]["f"] - best[0]["f"]) / (len(best) - 1)
+
+    def pattern(self, s):
+        """How it behaves, once there are enough sweeps to say."""
+        passes = self.n - s["from"] + 1
+        if passes < 5:
+            return ""
+        share = s["count"] / passes
+        if share > 0.95:
+            return "steady" if s["best"] - s["low"] < 6 else "always there, varies"
+        return "most of the time" if share > 0.5 else "comes and goes" if share > 0.1 else "rare"
+
+    def rows(self, known=lambda f: "", now=None):
+        now = now or time.time()
+
+        def ago(t):
+            d = int(now - t)
+            return "now" if d < 2 else f"{d} s ago" if d < 90 else f"{d // 60} min ago" if d < 5400 else f"{d // 3600} h ago"
+
+        def wide(s):
+            w = s["width"]
+            return f"under {s['bin'] / 1e3:.0f} kHz" if w <= s["bin"] * 1.01 else f"{w / 1e3:.0f} kHz" if w < 1e6 else f"{w / 1e6:.1f} MHz"
+        return [(f"{s['f'] / 1e6:.3f}", f"{s['up']:.0f} dB" if s["on"] else "", f"{s['best']:.0f} dB", f"{s['level']:.0f} dBFS" if s["on"] else "",
+                 wide(s), f"{100 * s['count'] / (self.n - s['from'] + 1):.0f} %", self.pattern(s), time.strftime("%H:%M:%S", time.localtime(s["first"])),
+                 "now" if s["on"] else ago(s["last"]),
+                 f"probably interference, every {s['every'] / 1e6:.2f} MHz" if s.get("every") else usual(s["f"]), known(s["f"])) for s in self.seen]
+
+
+def peaks(row, start, stop, rise=8.0, limit=40, gap=25e3):
     """Strongest separate signals in a sweep: [(Hz, dB, dB above the floor)]."""
     floor, hz = np.median(row), (stop - start) / len(row)
-    gap, out = max(2, int(25e3 / hz)), []
+    gap, out = max(2, int(gap / hz)), []
     for i in np.argsort(-row):
         if row[i] < floor + rise or len(out) >= limit:
             break

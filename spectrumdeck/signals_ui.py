@@ -170,7 +170,7 @@ class SignalsPage(QWidget):
         self.gps, self.sats, self.finder = Gps(), sats.Satellites(self.place), finder.Finder()
         self.voice.steady, self.wifi.heard = win.engine.steady, self.monitor.heard
         self.gps.port = win.settings.get("gps_port", self.gps.port)
-        self.hsweep, self.hits, self.paused_radio, self.alarm = None, [], False, False
+        self.hsweep, self.swept, self.paused_radio, self.alarm = None, signals.SweepLog(), False, False
         self.kept, self.row_key, self.listed = None, None, []       # radio settings to put back; the picked row; keys of the rows
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 8, 8, 8)
@@ -209,7 +209,7 @@ class SignalsPage(QWidget):
         self.holder = QStackedWidget()
         self.tables = {}
         for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder):
-            t = table(src.columns if src else ("Frequency, MHz", "Above noise", "Level", "In your lists"), None)
+            t = table(src.columns if src else signals.SweepLog.columns, None)
             t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             t.cellDoubleClicked.connect(self.row_picked)
             t.cellClicked.connect(self.row_clicked)
@@ -378,7 +378,7 @@ class SignalsPage(QWidget):
 
     def option(self):
         self.halt()
-        self.hits = []
+        self.swept = signals.SweepLog()
         self.begin()
 
     def sat_city(self):
@@ -525,7 +525,8 @@ class SignalsPage(QWidget):
     def sweep(self, a, b):
         e = self.win.engine
         self.schart.band(a, b)
-        self.hits = []
+        self.swept = signals.SweepLog(a, b)
+        fill(self.tables[None], [])
         if b > 1766e6:
             if not devices.usb_has(0x1d50, 0x6089):
                 self.message = "This band needs a HackRF plugged into USB. The Wi-Fi and Bluetooth tabs work without one."
@@ -595,8 +596,8 @@ class SignalsPage(QWidget):
         return [c for v in self.win.lists.values() for c in v if abs(c.freq - f) < max(12e3, ch.MODE_BW[c.mode] / 3)]
 
     def row_picked(self, r, _):
-        if self.tab == 5 and r < len(self.hits):
-            self.tune(self.hits[r][0])
+        if self.tab == 5 and r < len(self.swept.seen):
+            self.tune(self.swept.seen[r]["f"])
         elif self.finds and r < len(self.listed):
             f = self.finds.seen.get(self.listed[r], {}).get("f")
             if f:
@@ -776,9 +777,17 @@ class SignalsPage(QWidget):
         if self.tab != 5 or not self.sweeping or (fr["start"], fr["stop"]) != (self.schart.a, self.schart.b):
             return
         self.schart.feed(fr["sweep"])
-        self.hits = signals.peaks(fr["sweep"], fr["start"], fr["stop"])
-        fill(self.tables[None], [(f"{f / 1e6:.3f}", f"{up:.0f} dB", f"{lv:.0f} dBFS", ", ".join(dict.fromkeys(
-            c.name for c in self.known(f)))[:80]) for f, lv, up in self.hits])
+        self.swept.feed(fr["sweep"])
+        t = self.tables[None]
+        names = self.swept.names                    # looking through every list for every row takes a while, so once each
+
+        def listed(f):
+            k = round(f / 5e3)
+            if k not in names:
+                names[k] = ", ".join(dict.fromkeys(c.name for c in self.known(f)))[:80]
+            return names[k]
+        fill(t, self.swept.rows(listed))
+        shade(t, 1, [s["up"] / 40 if s["on"] else None for s in self.swept.seen])
 
     def rows(self):
         t = self.current_table()
@@ -862,7 +871,7 @@ class SignalsPage(QWidget):
         text = self.message or (s.note if s else self.hsweep.note if self.hsweep else "")
         if self.tab == 5 and not text:
             text = (f"Stepping the SDR from {self.schart.a / 1e6:g} to {self.schart.b / 1e6:g} MHz over and over: "
-                    f"{len(self.hits)} signals. Double-click one, or click the chart, to listen."
+                    f"{sum(s['on'] for s in self.swept.seen)} signals now, {len(self.swept.seen)} in the list. Double-click one, or click the chart, to listen."
                     if self.sweeping else "Stopped")
         if self.tab in (2, 3, 4, 5, 6, 7, 8, 11) and not self.hsweep and not self.message:
             if not e.radio_on:

@@ -632,7 +632,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(lw)
 
         mid = QVBoxLayout()
-        mid.setContentsMargins(8, 6, 8, 8)
+        mid.setContentsMargins(8, 6, 8, 0)
         mid.setSpacing(6)
         head = QHBoxLayout()
         self.freq_l = QLabel()
@@ -701,8 +701,11 @@ class MainWindow(QMainWindow):
         self.b_mute.setCheckable(True)
         self.b_mute.setToolTip("Silence the speaker (V). Recording carries on")
         ctl.addWidget(self.b_mute)
-        mid.addLayout(ctl)
-        outer.addLayout(mid, 1)
+        ctl.setContentsMargins(8, 0, 8, 8)
+        upper, rest = QHBoxLayout(), QVBoxLayout()  # the controls run under the spectrum and the meters, to the edge
+        upper.setSpacing(0)
+        rest.setSpacing(6)
+        upper.addLayout(mid, 1)
         self.inst = Instruments(self)
         side = QWidget()                            # the two buttons, then the meters
         side.setObjectName("side")
@@ -716,7 +719,10 @@ class MainWindow(QMainWindow):
         pair.addWidget(self.b_rec, 1)
         right.addLayout(pair)
         right.addWidget(self.inst, 1)
-        outer.addWidget(side)
+        upper.addWidget(side)
+        rest.addLayout(upper, 1)
+        rest.addLayout(ctl)
+        outer.addLayout(rest, 1)
         from .signals_ui import SignalsPage
         self.sig = SignalsPage(self)
         self.pages.addWidget(self.sig)
@@ -1141,8 +1147,8 @@ class MainWindow(QMainWindow):
             ago = int(time.time() - h["t"])
             on = int(h["on"])
             rows += [("Last heard", "now" if ago < 2 else f"{ago} s ago" if ago < 90 else f"{ago // 60} min ago"),
-                     ("Times heard", str(h["n"])), ("Time on air", f"{on // 3600}:{on // 60 % 60:02d}:{on % 60:02d}"),
-                     ("Average signal", f"{h['sum'] / h['frames']:.0f} dB"), ("Best signal", f"{h['best']:.0f} dB")]
+                     ("Heard", ("once" if h["n"] == 1 else f"{h['n']} times") + f", {on // 3600}:{on // 60 % 60:02d}:{on % 60:02d} in all"),
+                     ("Signal", f"{h['sum'] / h['frames']:.0f} dB average, {h['best']:.0f} best")]
         else:
             rows.append(("Last heard", "not since start"))
         if c:

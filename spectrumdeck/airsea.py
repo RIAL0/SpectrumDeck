@@ -254,7 +254,7 @@ class Adsb(Tracks):
     def texts(a):
         return dict(
             alt="On ground" if a.get("ground") else f"{a['alt'] * 0.3048:,.0f} m" if "alt" in a else "",
-            speed=f"{a['speed']:.0f} kt" if "speed" in a else "", track=f"{a['track']:.0f}°" if "track" in a else "",
+            speed=f"{a['speed'] * 1.852:.0f} km/h" if "speed" in a else "", track=f"{a['track']:.0f}°" if "track" in a else "",
             climb=f"{a['climb'] * 0.00508:+.1f} m/s" if a.get("climb") else "",
             pos=f"{a['lat']:.4f}, {a['lon']:.4f}" if "lat" in a else "")
 
@@ -277,7 +277,7 @@ class Adsb(Tracks):
         return [("Flight", a.get("name", "not sent yet")), ("Airline", who), *there, ("Ticket number", f"probably {usual}" if usual else ""),
                 ("Aircraft", registration(a["id"])), ("ICAO address", a["id"]), ("Registered in", self.country(a["id"])),
                 ("Type of aircraft", a.get("category", "")), ("Emergency", a.get("emergency", "")), ("Altitude", x["alt"]),
-                ("Ground speed", x["speed"] + (f" ({a['speed'] * 1.852:.0f} km/h)" if x["speed"] else "")), ("Heading", x["track"]),
+                ("Ground speed", x["speed"] + (f" ({a['speed']:.0f} knots)" if x["speed"] else "")), ("Heading", x["track"]),
                 ("Climb", x["climb"]), ("Position", x["pos"]), ("Squawk", a.get("squawk", "")), ("Signal", f"{a['level']:.0f} dBFS"),
                 ("Messages", a["n"]), ("First seen", clock(a["first"])), ("Last seen", clock(a["t"]))]
 
