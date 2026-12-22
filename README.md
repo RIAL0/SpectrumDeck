@@ -30,7 +30,7 @@ Supported but not tested: RTL-SDR Blog V3, NooElec NESDR and other RTL2832U dong
 
 | Adapter | Wi-Fi tab | Bluetooth tab | Monitor mode in SpectrumDeck |
 |---|---|---|---|
-| uConsole CM5, built in | works | works | no |
+| uConsole CM5, built in | works | works | no, its driver doesn't offer it |
 | AC1200 USB card (MediaTek MT7921AUN) | works | works | works |
 | TP-Link Archer T2UB Nano (AC600, USB, Realtek RTL8821CU) | works | works | works |
 
