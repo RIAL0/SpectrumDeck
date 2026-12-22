@@ -81,6 +81,7 @@ def neon(v):
 
 def shade(t, col, strengths):
     """Colour a column by strength, 0 to 1. Dark bold text stays readable on all of these colours."""
+    wider = False
     for r, v in enumerate(strengths):
         it = t.item(r, col)
         if it is None:
@@ -92,8 +93,11 @@ def shade(t, col, strengths):
         it.setData(Qt.ItemDataRole.BackgroundRole, c and QBrush(c))
         it.setData(Qt.ItemDataRole.ForegroundRole, c and QBrush(QColor("#000000")))
         f = it.font()
+        wider |= c is not None and not f.bold()
         f.setBold(c is not None)
         it.setFont(f)
+    if wider:                               # bold text takes more room
+        fit(t)
 
 
 def start(*cmd):

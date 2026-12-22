@@ -1640,6 +1640,15 @@ class Window(unittest.TestCase):
         w.pages.setCurrentIndex(0)
         w.sig.tab = 0
 
+    def test_coloured_cells_are_not_cut_off(self):
+        from PyQt6.QtGui import QFontMetrics
+        from spectrumdeck import dialogs
+        t = dialogs.table(["Name", "Signal", "End"])
+        dialogs.fill(t, [("a", "-88 dBm", "")])
+        dialogs.shade(t, 1, [0.2])
+        self.assertTrue(t.item(0, 1).font().bold())
+        self.assertGreater(t.columnWidth(1), QFontMetrics(t.item(0, 1).font()).horizontalAdvance("-88 dBm"))
+
     def test_hints_are_small_and_grey(self):
         from PyQt6.QtWidgets import QToolTip, QWidget
         from spectrumdeck.ui import DIM

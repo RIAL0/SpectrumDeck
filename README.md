@@ -2,9 +2,47 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-Start it from the desktop menu, or run `spectrumdeck` in a terminal.
-
 ![The main screen, with made-up signals](screenshot.png)
+
+## Install
+
+In a terminal on the uConsole, as your normal user:
+
+```bash
+git clone https://github.com/RIAL0/SpectrumDeck.git
+```
+```bash
+cd SpectrumDeck
+```
+```bash
+./install.sh
+```
+
+Then start SpectrumDeck from the desktop menu, or run `~/.local/bin/spectrumdeck`. Everything goes in your home folder, without sudo.
+
+It was made and tested on DragonOS (Debian 13), which already has every program it uses. On another Debian 13 or Raspberry Pi OS, not tested, install these first:
+
+```bash
+sudo apt install git python3-numpy python3-scipy python3-pyqt6 librtlsdr0 libpulse0 network-manager python3-dbus python3-lgpio python3-cryptography python3-sgp4 multimon-ng rtl-433 hackrf
+```
+
+| Package | Needed for |
+|---|---|
+| numpy, scipy, pyqt6, librtlsdr0, libpulse0 | the app itself |
+| network-manager, python3-dbus | Wi-Fi and Bluetooth tabs |
+| python3-lgpio (from Raspberry Pi's own packages), python3-cryptography | LoRa tab |
+| python3-sgp4 | Satellites tab |
+| multimon-ng, rtl-433 | APRS, Sub-GHz and Finder tabs |
+| hackrf | only with a HackRF One |
+| `acarsdec`, `dumpvdl2` | ACARS in the ADS-B tab. Debian doesn't have them, so build them from their own projects |
+
+If one is missing, the tab that needs it says so and the rest keeps working.
+
+| To | Run, in the SpectrumDeck folder |
+|---|---|
+| update | `git pull`, then `./install.sh`. Your lists and settings are kept |
+| test | `./run-tests.sh` |
+| remove | `./uninstall.sh`. Your lists, settings, maps and history are kept |
 
 ## Tested hardware
 
@@ -89,7 +127,7 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 
 ## Tabs
 
-The row at the top switches between the main screen and the tabs below. `B` opens the tab that decodes the current channel, or the last one you used, and comes back. Click a table row, or move through the table with Up and Down, to see everything known about it. On maps, a plane or a satellite marks each aircraft or satellite; an aircraft that hasn't sent its heading is a dot. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
+The row at the top switches between the main screen and the tabs below. Each tab shows its key: `F1` to `F12`, and `Esc` for the main screen. `Y` and `U` go to the tab on the left and on the right. `B` opens the tab that decodes the current channel, or the last one you used, and comes back. Click a table row, or move through the table with Up and Down, to see everything known about it. On maps, a plane or a satellite marks each aircraft or satellite; an aircraft that hasn't sent its heading is a dot. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
 
 | Tab | Uses | Shows |
 |---|---|---|
@@ -110,11 +148,11 @@ The row at the top switches between the main screen and the tabs below. `B` open
 
 ![Band sweep](screenshot-sweep.png)
 
-![Aircraft on an offline map, with made-up aircraft](screenshot-map.png)
+![Aircraft on an offline map](screenshot-map.png)
 
 ![Satellites overhead, seen from the middle of Sydney](screenshot-satellites.png)
 
-The aircraft in the first of these two pictures are made up.
+The signals and aircraft in these pictures are made up. The satellites are real.
 
 ### Finder
 
@@ -225,6 +263,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | G, A | gain menu, automatic gain |
 | J, * | show favourites or go back, make this channel a favourite |
 | L, S, E | lists, save this frequency, edit or delete this channel |
+| T, in a tab | your comment on the picked signal |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
@@ -232,21 +271,9 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | Y, U | the tab to the left, to the right |
 | F, ? | full screen, key list |
 
-## Install, test, remove
+## Settings
 
-```bash
-./install.sh
-```
-```bash
-./run-tests.sh
-```
-```bash
-./uninstall.sh
-```
-
-Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The tabs also use network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433, acarsdec and python3-sgp4, and says so if one is missing. Everything goes in the user's home folder, no sudo.
-
-Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed. `gps_port` sets another serial port for the GPS.
+They are in `~/.config/spectrumdeck/settings.json`. Edit the file while the app is closed. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. `gps_port` sets another serial port for the GPS.
 
 On a CM4 the GPS shares its port with the serial console. If the GPS tab stays empty, remove `console=serial0,115200` from `/boot/firmware/cmdline.txt` and restart.
 
@@ -260,7 +287,7 @@ Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switch
 
 - One program at a time can use the SDR. Close SDR++ or gqrx first.
 - The internal SDR hears the uConsole's own electronics. Steady lines at even spacing (1.92 MHz apart around 433 MHz, 200 kHz apart on HF) are probably that and not stations.
-- `ucpower` does not list `spectrumdeck` among its SDR programs, so a profile that switches the SDR rail off will interrupt it. SpectrumDeck then switches the rail back on. To stop that, add `"spectrumdeck"` to `SDR_APPS` in `/usr/local/sbin/ucpower`.
+- If a power-saving program switches the SDR's power off, SpectrumDeck switches it back on while its radio is on.
 
 ## Licence
 
