@@ -57,7 +57,7 @@ Click the spectrum or waterfall to tune there. Drag it left or right to move alo
 <p>In the other tabs: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
 <b>Esc</b> goes back to the main screen. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
-<b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
+<b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. Click a column's name to sort by it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.
 In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>"""
 
@@ -711,6 +711,7 @@ class MainWindow(QMainWindow):
             QTableWidget {{ background:{PANEL}; border:0; gridline-color:{LINE} }}
             QTableWidget::item:selected {{ background:{RAISED}; color:{AMBER} }}
             QHeaderView::section {{ background:{BG}; color:{DIM}; border:0; padding:5px 6px }}
+            QHeaderView::section:hover {{ color:{TEXT} }}
             QScrollBar:vertical {{ background:{PANEL}; width:10px }}
             QScrollBar::handle:vertical {{ background:{LINE}; min-height:30px; border-radius:5px }}
             QScrollBar:horizontal {{ background:{PANEL}; height:10px }}
@@ -1215,8 +1216,15 @@ class MainWindow(QMainWindow):
         self.tune_free(f, mode)
 
     def span_menu(self):
-        return self.choices([(f"{n / 1e3:g} kHz" if n else f"{self.engine.fs / 1e6:g} MHz", "" if n else "all the SDR sees", n == self.view.span,
-                           lambda n=n: setattr(self.view, "span", n)) for n in SPANS])
+        """Everything the SDR sees at each of its rates, then closer looks."""
+        e, v = self.engine, self.view
+        return self.choices([*((f"{r / 1e6:g} MHz", "", v.span is None and e.fs == r, lambda r=r: self.set_span(None, r)) for r in sorted(e.dev.rates, reverse=True)),
+                             *((f"{n / 1e3:g} kHz", "", v.span == n, lambda n=n: self.set_span(n)) for n in SPANS if n)])
+
+    def set_span(self, n, rate=None):
+        self.view.span = n
+        if rate and rate != self.engine.fs:
+            self.set_rate(rate)
 
     def open_spans(self):
         if not self.engine.scan:                    # a scan picks its own
@@ -1227,7 +1235,10 @@ class MainWindow(QMainWindow):
         if len(self.engine.dev.rates) < 2:
             self.say("This SDR always shows 2.4 MHz.")
             return
-        self.engine.set_rate(2400000 if self.engine.fs == 1200000 else 1200000)
+        self.set_rate(2400000 if self.engine.fs == 1200000 else 1200000)
+
+    def set_rate(self, fs):
+        self.engine.set_rate(fs)
         self.plan = ch.plan_windows(self.chans, self.engine.fs)
         self.engine.tune(self.engine.freq, self.engine.mode)
         self.plot.reset()

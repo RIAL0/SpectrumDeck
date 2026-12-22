@@ -8,15 +8,20 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, history, maps, record, routes, sats, signals
+from . import airsea, devices, finder, history, maps, record, routes, sats, signals, sorting
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .mapview import CITIES, MapView, OrbitChart, SkyChart, TripChart
-from .dialogs import CommentBox, fill, shade, table
+from .dialogs import CommentBox, fill, fit, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
 ISM = [("433.92 MHz sensors and remotes", 433.92e6), ("915 MHz sensors and meters", 916.0e6),
        ("868.3 MHz (Europe)", 868.3e6), ("315 MHz (imported remotes)", 315.0e6)]
+
+
+def moved(values, at):
+    """The values in the order the rows are shown."""
+    return [values[i] if i < len(values) else None for i in at]
 
 
 class WifiChart(QWidget):
@@ -208,11 +213,17 @@ class SignalsPage(QWidget):
         self.map.wide = lambda on: self.charts.setVisible(not (on and self.tab in MAPPED))
         self.holder = QStackedWidget()
         self.tables = {}
+        self.sorted = {}                            # source: (column, is it from high to low), when you clicked a header
+        self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
         for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder):
             t = table(src.columns if src else signals.SweepLog.columns, None)
             t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             t.cellDoubleClicked.connect(self.row_picked)
             t.cellClicked.connect(self.row_clicked)
+            h = t.horizontalHeader()
+            h.setSectionsClickable(True)
+            h.setCursor(Qt.CursorShape.PointingHandCursor)
+            h.sectionClicked.connect(self.sort_by)
             self.tables[src] = t
             self.holder.addWidget(t)
         low = QHBoxLayout()
@@ -538,6 +549,7 @@ class SignalsPage(QWidget):
         self.schart.band(a, b)
         self.swept = signals.SweepLog(a, b)
         fill(self.tables[None], [])
+        self.swept_rows = []
         if b > 1766e6:
             if not devices.usb_has(0x1d50, 0x6089):
                 self.message = "This band needs a HackRF plugged into USB. The Wi-Fi and Bluetooth tabs work without one."
@@ -607,8 +619,8 @@ class SignalsPage(QWidget):
         return [c for v in self.win.lists.values() for c in v if abs(c.freq - f) < max(12e3, ch.MODE_BW[c.mode] / 3)]
 
     def row_picked(self, r, _):
-        if self.tab == 5 and r < len(self.swept.seen):
-            self.tune(self.swept.seen[r]["f"])
+        if self.tab == 5 and r < len(self.swept_rows):
+            self.tune(self.swept_rows[r]["f"])
         elif self.finds and r < len(self.listed):
             f = self.finds.seen.get(self.listed[r], {}).get("f")
             if f:
@@ -630,9 +642,9 @@ class SignalsPage(QWidget):
             return
         t = self.current_table()
         if self.tab == 5:
-            if r >= len(self.swept.seen):
+            if r >= len(self.swept_rows):
                 return
-            key = history.sweep_key(self.swept.seen[r]["f"])
+            key = history.sweep_key(self.swept_rows[r]["f"])
         else:
             key = self.listed[r] if self.listed and r < len(self.listed) else tuple(t.item(r, c).text() for c in range(t.columnCount()))
         if key == self.row_key:
@@ -756,7 +768,7 @@ class SignalsPage(QWidget):
     def show_facts(self):
         s = self.table_source()
         if s is None:
-            row = next((r for v, r in zip(self.swept.seen, self.rows()) if history.sweep_key(v["f"]) == self.row_key), None)
+            row = next((r for v, r in zip(self.swept_rows, self.rows()) if history.sweep_key(v["f"]) == self.row_key), None)
             pairs = [*zip(self.swept.columns, row), *self.win.history.pairs("Band sweep", self.row_key)] if row else []
         else:
             pairs = s.details(self.row_key) if self.listed else list(zip(s.columns, self.row_key))
@@ -795,7 +807,7 @@ class SignalsPage(QWidget):
             return tab, k, f"{k} MHz"
         if not self.listed or k not in self.listed:
             return None
-        row = s.rows()[self.listed.index(k)] if self.listed == s.keys() else None
+        row = dict(zip(s.keys() or [], s.rows())).get(k)
         if s is self.sats:
             return tab, str(k), row[0] if row else str(k)
         key = history.key_of(tab, s, k)
@@ -829,7 +841,7 @@ class SignalsPage(QWidget):
         if tab == "GPS":
             return head, rows
         if s is None:
-            keys = [history.sweep_key(v["f"]) for v in self.swept.seen]
+            keys = [history.sweep_key(v["f"]) for v in self.swept_rows]
         elif s is self.sats:
             keys = [str(k) for k in self.listed]
         elif tab in ("ATC", "Sub-GHz", "LoRa", "APRS"):
@@ -865,6 +877,9 @@ class SignalsPage(QWidget):
             return
         self.schart.feed(fr["sweep"])
         self.swept.feed(fr["sweep"])
+        self.fill_sweep()
+
+    def fill_sweep(self):
         t = self.tables[None]
         names = self.swept.names                    # looking through every list for every row takes a while, so once each
 
@@ -880,13 +895,52 @@ class SignalsPage(QWidget):
             if k not in past:
                 past[k] = self.win.history.known("Band sweep", k)
             return past[k] and past[k][0]
-        fill(t, self.swept.rows(listed, before=before))
-        shade(t, 1, [s["up"] / 40 if s["on"] else None for s in self.swept.seen])
+        rows, seen = self.swept.rows(listed, before=before), list(self.swept.seen)
+        at = self.places(None, rows)
+        self.swept_rows = [seen[i] for i in at]
+        fill(t, [rows[i] for i in at])
+        shade(t, 1, [s["up"] / 40 if s["on"] else None for s in self.swept_rows])
         if self.row_key is not None:
-            at = next((i for i, s in enumerate(self.swept.seen) if history.sweep_key(s["f"]) == self.row_key), None)
+            at = next((i for i, s in enumerate(self.swept_rows) if history.sweep_key(s["f"]) == self.row_key), None)
             if at is not None:
                 t.setCurrentCell(at, 0)
                 self.show_facts()
+
+    # ---- sorting ----
+    def sort_by(self, col):
+        """A click on a header: low to high, then high to low, then back to the tab's own order."""
+        s = self.table_source()
+        was = self.sorted.pop(s, None)
+        if was is None or was[0] != col:
+            self.sorted[s] = (col, False)
+        elif not was[1]:
+            self.sorted[s] = (col, True)
+        t, now = self.tables[s], self.sorted.get(s)
+        for c, name in enumerate((s or self.swept).columns):
+            t.horizontalHeaderItem(c).setText(name + (" \u25be" if now[1] else " \u25b4") if now and now[0] == c else name)
+        fit(t)
+        if s is None:
+            self.fill_sweep()
+        else:
+            self.show_rows(s)
+        t.verticalScrollBar().setValue(0)
+
+    def places(self, s, rows):
+        """Which of a source's rows goes where, as you sorted the table."""
+        if s not in self.sorted:
+            return list(range(len(rows)))
+        col, down = self.sorted[s]
+        return sorting.order((s or self.swept).columns[col], [r[col] for r in rows], down)
+
+    def gather(self, s):
+        """(places, rows) of a source, and its keys in the order shown. Rows and keys are read apart, so they are read again if one came in between."""
+        for _ in range(4):
+            keys, rows = s.keys(), list(s.rows())
+            if keys is None or len(keys) == len(rows) and keys == s.keys():
+                break
+        at = self.places(s, rows)
+        self.listed = [keys[i] for i in at if i < len(keys)] if keys else []
+        return at, rows
 
     def rows(self):
         t = self.current_table()
@@ -898,12 +952,38 @@ class SignalsPage(QWidget):
             self.message = "There is nothing to save yet."
             return
         t = self.current_table()
-        head = [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())]
+        head = list((self.table_source() or self.swept).columns)
         name = "Wi-Fi monitor" if self.table_source() is self.monitor else "Aircraft messages" if self.table_source() is self.texts else self.TABS[self.tab]
         path = record.save_table(name, *self.with_comments(head, rows))
         self.message, self.message_until = f"Saved {len(rows)} rows to {path}", time.time() + 6
         if self.tab in TELLING:
             self.message, self.message_until = f"Saved to {path}. Keep it private: it can give away where you are.", time.time() + 10
+
+    def show_rows(self, s):
+        """Put a source's rows in its table, sorted, coloured, and with the picked one still picked."""
+        t = self.tables[s]
+        at, rows = self.gather(s)
+        bar = t.verticalScrollBar()
+        scroll, was = bar.value(), t.currentRow()
+        seen = was >= 0 and t.item(was, 0) is not None and t.viewport().rect().intersects(t.visualItemRect(t.item(was, 0)))
+        fill(t, [rows[i] for i in at])
+        if self.tab in DETAILED and self.listed and self.row_key not in self.listed:
+            self.pick(self.listed[min(max(was, 0), len(self.listed) - 1)])      # the first row, or the one that took its place
+        if self.row_key is not None:
+            self.show_facts()
+            if self.row_key in self.listed:
+                it = self.listed.index(self.row_key)
+                t.setCurrentCell(it, 0)
+                bar.setValue(scroll)            # it may move in the list, but the list only scrolls to keep it in sight
+                if seen and it != was and t.item(it, 0):
+                    t.scrollToItem(t.item(it, 0))
+        if s is self.wifi:
+            shade(t, 4, moved([v["signal"] / 100 for v in s.networks()], at))
+        elif s is self.monitor:
+            shade(t, 2, moved([None if v["sig"] is None else (v["sig"] + 100) / 65 for v in s.entries()], at))
+            self.wchart.mon = s.counts(), s.where()
+        elif s is self.bt:
+            shade(t, 3, moved([(v["rssi"] + 100) / 65 for v in s.devices()], at))
 
     def tick(self):
         from .ui import DIM
@@ -916,28 +996,7 @@ class SignalsPage(QWidget):
         s = self.src
         if s and s.changed != self.shown:
             self.shown = s.changed
-            t, self.listed = self.tables[s], s.keys() or []
-            bar = t.verticalScrollBar()
-            scroll, was = bar.value(), t.currentRow()
-            seen = was >= 0 and t.item(was, 0) is not None and t.viewport().rect().intersects(t.visualItemRect(t.item(was, 0)))
-            fill(t, s.rows())
-            if self.tab in DETAILED and self.listed and self.row_key not in self.listed:
-                self.pick(self.listed[min(max(was, 0), len(self.listed) - 1)])      # the first row, or the one that took its place
-            if self.row_key is not None:
-                self.show_facts()
-                if self.row_key in self.listed:
-                    at = self.listed.index(self.row_key)
-                    t.setCurrentCell(at, 0)
-                    bar.setValue(scroll)            # it may move in the list, but the list only scrolls to keep it in sight
-                    if seen and at != was and t.item(at, 0):
-                        t.scrollToItem(t.item(at, 0))
-            if s is self.wifi:
-                shade(t, 4, [v["signal"] / 100 for v in s.networks()])
-            elif s is self.monitor:
-                shade(t, 2, [None if v["sig"] is None else (v["sig"] + 100) / 65 for v in s.entries()])
-                self.wchart.mon = s.counts(), s.where()
-            elif s is self.bt:
-                shade(t, 3, [(v["rssi"] + 100) / 65 for v in s.devices()])
+            self.show_rows(s)
             if s in (self.adsb, self.ais):
                 self.map.points = s.points()
                 self.map.update()

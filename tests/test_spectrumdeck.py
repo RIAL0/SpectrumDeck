@@ -1327,6 +1327,43 @@ class RecordingComments(unittest.TestCase):
             self.assertEqual(record.comment_in(q.stop()), "")
 
 
+class Sorting(unittest.TestCase):
+    def check(self, head, *cells):
+        """cells: already in order, low to high, without empty ones."""
+        from spectrumdeck.sorting import order
+        mixed = [*reversed(cells), ""]
+        self.assertEqual([mixed[i] for i in order(head, mixed)], [*cells, ""])
+        self.assertEqual([mixed[i] for i in order(head, mixed, True)], [*reversed(cells), ""])
+
+    def test_amounts(self):
+        self.check("Signal", "-101 dBm", "-90 dBm", "-9 dBm")
+        self.check("Signal", "9 %", "80 %", "100 %")
+        self.check("Width", "under 10 kHz", "10 kHz", "200 kHz", "1.5 MHz")
+        self.check("Altitude", "On ground", "900 m", "10,668 m")
+        self.check("Now", "below horizon", "5° up", "45° up")
+        self.check("Direction", "9° N", "123° SE")
+        self.check("Radio to try", "137.100 LRPT", "435.000 FM")
+        self.check("Speed", "54 Mbit/s", "1200 Mbit/s")
+
+    def test_words(self):
+        self.check("Name", "apple", "Banana", "CB 2", "CB 10", "cherry")
+        self.check("ICAO", "750123", "7C0001", "800123")
+
+    def test_times(self):
+        now = time.mktime((2026, 1, 1, 0, 10, 0, 0, 0, -1))
+        with mock.patch("spectrumdeck.sorting.time.time", return_value=now):
+            self.check("Time", "23:58:00", "00:01:00", "00:09:59")      # across midnight
+            self.check("Next", "sets 00:20", "rises 05:00", "rises Fri 01:00")
+            self.check("First heard", "24 Dec 2024", "23 Dec 01:59", "31 Dec 22:00", "00:09:00")
+        self.check("Last heard", "2 h ago", "3 min ago", "5 s ago", "now")
+
+    def test_odd_text_never_fails(self):
+        from spectrumdeck.sorting import order
+        odd = ["\u00b2", "1e999", "99:99:99", "31 Feb 10:00", "00 Xxx 0000", "+", "5G", "\u0663", "a\nb", "12:3", "-", "=1", 7, "1,2,3"]
+        for head in ("Name", "Time", "Next", "ICAO"):
+            self.assertEqual(sorted(order(head, odd)), list(range(len(odd))))
+
+
 class HistoryTest(unittest.TestCase):
     """What was heard is still known in the next session."""
     def setUp(self):
@@ -1529,8 +1566,13 @@ class Window(unittest.TestCase):
         self.assertEqual((e.mode, e.freq), ("USB", 120.5e6))
         pick(w.span_menu(), "200 kHz")
         self.assertEqual((w.view.span, now(w.span_menu())), (200e3, ["200 kHz"]))
-        pick(w.span_menu(), f"{e.fs / 1e6:g} MHz")
-        self.assertIsNone(w.view.span)
+        was = e.fs
+        self.assertEqual([a.text() for a in w.span_menu().actions()], ["2.4 MHz", "1.2 MHz", "500 kHz", "200 kHz", "50 kHz"])
+        for text, fs in (("2.4 MHz", 2400000), ("1.2 MHz", 1200000), (f"{was / 1e6:g} MHz", was)):
+            pick(w.span_menu(), text)
+            self.assertEqual((w.view.span, e.fs, now(w.span_menu())), (None, fs, [text]))
+        with mock.patch.object(e.dev, "rates", (2400000,)):             # a HackRF has one
+            self.assertEqual(len(w.span_menu().actions()), 4)
         with mock.patch.object(e.dev, "gains", list(range(0, 500, 10))), mock.patch.object(e.dev, "hf", False):
             e.set_gain("auto")
             m = w.gain_menu()
@@ -1559,7 +1601,7 @@ class Window(unittest.TestCase):
             m = self.app.activePopupWidget()
             m.setActiveAction(m.actions()[row])
             QTest.keyClick(m, Qt.Key.Key_Return)
-        for b, row, get, want in ((w.b_mode, 0, lambda: e.mode, "NFM"), (w.b_zoom, 1, lambda: w.view.span, 500e3), (w.b_zoom, 0, lambda: w.view.span, None)):
+        for b, row, get, want in ((w.b_mode, 0, lambda: e.mode, "NFM"), (w.b_zoom, 2, lambda: w.view.span, 500e3), (w.b_zoom, 0, lambda: w.view.span, None)):
             b.setEnabled(True)
             QTimer.singleShot(100, lambda: enter(row))
             b.click()
@@ -1682,6 +1724,85 @@ class Window(unittest.TestCase):
         self.assertEqual((w.history.commented(), s.whose()[1]), ([], "VK3AAA"))
         s.close_page()
 
+    def test_sort_by_a_column(self):
+        w, s = self.w, self.w.sig
+        w.go_tab(3)
+        s.halt()
+        s.src = s.aprs
+        with s.aprs.lock:
+            s.aprs.log.clear()
+            s.aprs.ids.clear()
+        for call in ("VK3B-10", "VK3A", "VK3B-2"):
+            s.aprs.add(("10:00:00", call, "APRS", "", "Status", "", "hello " + call))
+        s.tick()
+        t = s.current_table()
+
+        def names():
+            return [r[1] for r in s.rows()]
+        self.assertEqual(names(), ["VK3B-2", "VK3A", "VK3B-10"])        # newest first
+        s.row_clicked(1, 0)
+        s.sort_by(1)
+        self.assertEqual((names(), t.horizontalHeaderItem(1).text()), (["VK3A", "VK3B-2", "VK3B-10"], "From \u25b4"))
+        self.assertEqual((s.whose()[1], t.currentRow()), ("VK3A", 0))   # the picked one is still picked
+        s.row_clicked(2, 0)
+        self.assertEqual(s.whose()[1], "VK3B-10")
+        self.assertIn(("From", "VK3B-10"), s.aprs.details(s.row_key))
+        s.aprs.add(("10:00:01", "VK3AB", "APRS", "", "Status", "", "x"))
+        s.tick()
+        self.assertEqual(names(), ["VK3A", "VK3AB", "VK3B-2", "VK3B-10"])       # a new one goes where it belongs
+        self.assertEqual((s.whose()[1], t.currentRow()), ("VK3B-10", 3))
+        s.sort_by(1)
+        self.assertEqual((names()[0], t.horizontalHeaderItem(1).text()), ("VK3B-10", "From \u25be"))
+        with mock.patch.object(record, "HOME", self.dir):
+            s.save()
+            d = record.folder("Logs")
+            with open(os.path.join(d, sorted(os.listdir(d))[-1]), newline="") as f:
+                rows = list(__import__("csv").reader(f))
+        self.assertEqual((rows[0][1], rows[1][1]), ("From", "VK3B-10"))
+        s.sort_by(1)
+        self.assertEqual((names()[0], t.horizontalHeaderItem(1).text()), ("VK3AB", "From"))
+        s.close_page()
+
+    def test_colours_follow_the_sorted_rows(self):
+        from spectrumdeck.dialogs import neon
+        w, s = self.w, self.w.sig
+        nets = [{"adapter": "a", "bssid": f"02:00:00:00:00:0{i}", "signal": x} for i, x in enumerate((90, 20, 60))]
+        rows = [(f"net {i}", "1", 2412, "20 MHz", f"{n['signal']} %", "", n["bssid"], "a", "10:00:00", "", "") for i, n in enumerate(nets)]
+        w.go_tab(0)
+        s.halt()
+        s.holder.setCurrentWidget(s.tables[s.wifi])
+        with mock.patch.object(s.wifi, "networks", lambda: nets), mock.patch.object(s.wifi, "rows", lambda: rows), \
+                mock.patch.object(s.wifi, "details", lambda k: [("Network", "x")]):
+            s.sort_by(4)
+            s.pick(s.listed[2])                                 # a picked row further down
+            s.show_rows(s.wifi)
+            t = s.tables[s.wifi]
+            for r, x in enumerate((20, 60, 90)):
+                self.assertEqual((t.item(r, 4).text(), t.item(r, 4).background().color()), (f"{x} %", neon(x / 100)))
+            s.sorted.clear()
+        s.close_page()
+
+    def test_sort_a_sweep(self):
+        w, s = self.w, self.w.sig
+        s.tab = 5
+        s.holder.setCurrentWidget(s.tables[None])
+        s.swept = signals.SweepLog(430e6, 440e6)
+        row = np.random.default_rng(1).normal(-90, 1, 2048).astype(np.float32)
+        row[300:304], row[800:804], row[1500:1504] = -60, -40, -70
+        for _ in range(5):
+            s.swept.feed(row)
+        s.fill_sweep()
+        s.sort_by(2)
+        s.sort_by(2)
+        best = [float(r[2].split()[0]) for r in s.rows()]
+        self.assertGreaterEqual(len(best), 3)
+        self.assertEqual(best, sorted(best, reverse=True))
+        s.row_clicked(0, 0)
+        self.assertEqual(s.whose()[1], history.sweep_key(s.swept_rows[0]["f"]))
+        self.assertAlmostEqual(float(s.rows()[0][0]), s.swept_rows[0]["f"] / 1e6, 3)
+        s.sorted.clear()
+        s.close_facts()
+
     def test_comment_on_a_swept_signal(self):
         w, s = self.w, self.w.sig
         w.sig.tab = 5
@@ -1691,8 +1812,7 @@ class Window(unittest.TestCase):
         row[800:804] = -50
         for _ in range(5):
             s.swept.feed(row)
-        from spectrumdeck.dialogs import fill
-        fill(s.tables[None], s.swept.rows())
+        s.fill_sweep()
         s.row_clicked(0, 0)
         tab, key, _ = s.whose()
         self.assertEqual(tab, "Band sweep")
