@@ -747,10 +747,14 @@ class MainWindow(QMainWindow):
         self.list.itemClicked.connect(self.clicked)
         files = QGridLayout()
         files.setSpacing(5)
-        for k, (text, slot) in enumerate((("Lists (L)", self.open_lists), ("Edit (E)", self.edit_channel),
-                                          ("Files (C)", self.open_recordings),
-                                          ("Keys (?)", self.help), ("SDR (O)", self.open_source))):
-            files.addWidget(self.button(text, slot), k // 3, (k % 3) * (2 if k < 3 else 3), 1, 2 if k < 3 else 3)
+        for k, (text, slot) in enumerate((("Lists (L)", self.open_lists), ("Files (C)", self.open_recordings),
+                                          ("Edit (E)", self.edit_channel),
+                                          ("Keys (?)", self.help), ("SDR (O)", self.open_source), ("", self.next_span))):
+            b = self.b_zoom = self.button(text, slot)           # the last one is Span
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide
+            b.setStyleSheet("QPushButton { padding:6px 2px }")
+            files.addWidget(b, k // 3, k % 3)
+        self.b_zoom.setToolTip("How much of the band the spectrum shows")
         for w in (self.pick, self.search):
             left.addWidget(w)
         left.addWidget(self.list, 1)
@@ -838,11 +842,10 @@ class MainWindow(QMainWindow):
         self.b_band.setToolTip("Go to a band (D). It opens where you left it")
         self.b_band.setFixedWidth(82)               # the names differ in length, and the other buttons should stay put
         self.b_band.setStyleSheet("QPushButton { padding:6px 2px }")
-        self.b_zoom = self.button("", self.next_span)
         self.b_gain = self.button("", self.next_gain)
         self.b_type = self.button("MHz", self.type_freq)
         self.b_type.setToolTip("Type a frequency (T)")
-        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_zoom, self.b_gain, self.b_type):
+        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_gain, self.b_type):
             ctl.addWidget(b)
         self.sql_l, self.sql = self.slider(ctl, 0, 30, self.set_sql)
         self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
@@ -1537,7 +1540,8 @@ class MainWindow(QMainWindow):
         self.b_zoom.setText(f"Span {wide / 1e6:g}M" if wide >= 1e6 else f"Span {wide / 1e3:.0f}k")
         self.b_gain.setText(f"Gain {'auto ' if e.gain_mode == 'auto' else ''}{e.gain / 10:.0f}" if not e.dev.hf else "HF input")
         scan = bool(e.scan)
-        for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_band, not scan), (self.b_zoom, not scan)):
+        self.b_zoom.setEnabled(not scan)            # a scan picks its own
+        for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_band, not scan)):
             if b.isHidden() == show:
                 b.setVisible(show)
         self.b_power.setChecked(e.radio_on)

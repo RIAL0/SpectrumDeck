@@ -1515,6 +1515,7 @@ class Window(unittest.TestCase):
         w.hide()
 
     def test_the_three_top_buttons_are_even(self):
+        from PyQt6.QtWidgets import QGridLayout
         w = self.w
         w.resize(1280, 658)
         w.show()
@@ -1523,6 +1524,12 @@ class Window(unittest.TestCase):
         self.assertLessEqual(max(b.width() for b in three) - min(b.width() for b in three), 1)
         for text in ("Radio on", "Turn on", "Record", "Rec 88:88"):
             self.assertLessEqual(w.b_rec.fontMetrics().horizontalAdvance(text) + 4, w.b_rec.width(), text)
+        w.labels(None)
+        grid = next(g for g in w.findChildren(QGridLayout) if g.indexOf(w.b_zoom) >= 0)
+        six = [grid.itemAtPosition(r, c).widget() for r in (0, 1) for c in (0, 1, 2)]
+        self.assertEqual([b.text().split()[0] for b in six], ["Lists", "Files", "Edit", "Keys", "SDR", "Span"])
+        self.assertLessEqual(max(b.width() for b in six) - min(b.width() for b in six), 1)
+        self.assertLessEqual(w.b_zoom.fontMetrics().horizontalAdvance("Span 19.2M") + 6, w.b_zoom.width())
         w.hide()
 
     def test_band_button(self):
