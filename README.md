@@ -12,7 +12,7 @@ Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
 | Part | Used for | Received in tests | Limits |
 |---|---|---|---|
-| Internal SDR (RTL2832U + R860) | every radio tab, 0.1 to 1766 MHz | FM broadcast, ACARS from aircraft, pager transmitters, steady airband signals | no gain control below 24 MHz, and no HF station identified yet |
+| Internal SDR (RTL2832U + R860) | every radio tab, 0.1 to 1766 MHz | FM broadcast, ADS-B aircraft, ACARS messages, pager transmitters, steady airband signals | no gain control below 24 MHz, and no HF station identified yet |
 | LoRa radio (SX1262) | LoRa mesh tab | a MeshCore message on 916.575 MHz | Meshtastic not received yet |
 | GPS receiver | GPS tab, and distances on the maps | a 3D fix outdoors | needs a view of the sky |
 
