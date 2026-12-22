@@ -17,6 +17,7 @@ MINE = "My channels"
 
 
 def table(headers, stretch=0):
+    """stretch: the column that takes the spare width. None: every column fits its text."""
     t = QTableWidget(0, len(headers))
     t.setHorizontalHeaderLabels(headers)
     t.verticalHeader().hide()
@@ -31,6 +32,9 @@ def table(headers, stretch=0):
     for i in range(len(headers)):
         h.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch if i == stretch
                                else QHeaderView.ResizeMode.ResizeToContents)
+    if stretch is None:
+        h.setMaximumSectionSize(330)
+        h.setStretchLastSection(True)
     return t
 
 

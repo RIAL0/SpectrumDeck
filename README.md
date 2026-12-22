@@ -1,6 +1,6 @@
 # SpectrumDeck
 
-Preset-channel receiver for the uConsole CM5 and the RTL-SDR on the HackerGadgets AIO v2. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+Preset-channel receiver for the uConsole CM5 and the RTL-SDR on the HackerGadgets AIO v2. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. A Signals page finds Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS) and ships (AIS). Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
 Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
@@ -46,20 +46,30 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 - `05 Additional channels.csv`: long wave navigation beacons, AM radio in Victoria and further away, and short wave. Beacons send a slow Morse identifier. Scans pass over the "band start" markers.
 - `10 Melbourne FM.csv`: 33 stations from Wikipedia's Melbourne list. Find FM (in Lists) writes what your antenna actually picks up to its own list.
 - `20 More HF channels.csv`: more Melbourne AM, RNZ Pacific, VKS737, HF aircraft, marine distress, time signals, amateur voice. Shortwave users change frequency with the time of day and season. The aircraft entries come from an old list, and those marked "not verified" have no current source.
-- `30 Signals.csv`: LoRa, APRS, sub-GHz, Wi-Fi and Bluetooth frequencies. On one of these, `B` opens the matching decoder. Scans pass over them.
+- `30 Signals.csv`: LoRa, APRS, sub-GHz, ADS-B, ACARS, AIS, Wi-Fi and Bluetooth frequencies. On one of these, `B` opens the matching decoder. Scans pass over them.
 
 ## Signals page
 
+The Signals button is at the top right, or press `B`. Click a table row to see everything known about it, and again to close it.
+
 | Tab | Uses | Shows |
 |---|---|---|
-| Wi-Fi | built-in Wi-Fi, the AC1200 card (2.4, 5 and 6 GHz), or both together | access points, channel, width, signal |
-| Bluetooth | built-in Bluetooth | devices, signal, maker |
+| Wi-Fi | built-in Wi-Fi, the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
+| Wi-Fi, Monitor mode | the AC1200 only | also the devices on each network, what networks they look for, frame counts, Wi-Fi generation, load, uptime |
+| Bluetooth | every Bluetooth adapter that is on | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria) packets. Only Meshtastic's public default channel is readable |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
-| Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
+| Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a table of its signals. Double-click one to listen |
+| ADS-B | SDR at 1090 MHz | aircraft: flight, altitude, speed, heading, squawk, and a map of positions |
+| ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s. The ACARS choices show aircraft text messages (needs `acarsdec`) |
+| AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
 
 ![Band sweep](screenshot-sweep.png)
+
+**Monitor mode** listens to every Wi-Fi frame on 35 channels in turn. It never transmits, and it keeps only addresses, names and counts, not the contents. While it is on, the AC1200 is off normal Wi-Fi; the built-in adapter keeps your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
+
+An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and ships appear on the map after they send a position, which can take a few seconds.
 
 Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio is driven over GPIO (18 to 21 and 24 to 26), so no SPI overlay is needed; close meshtasticd first.
 
@@ -77,7 +87,7 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
-| B | Signals page (there, Left / Right moves along the band) |
+| B | Signals page (there, Left / Right moves along the band, and N, X and R work in the ATC tab) |
 | F, ? | full screen, key list |
 
 ## Install, test, remove
@@ -92,13 +102,13 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 ./uninstall.sh
 ```
 
-Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng and rtl-433, and says so if one is missing. Everything goes in the user's home folder, no sudo.
+Uses only packages already in DragonOS: python3-numpy, python3-scipy, python3-pyqt6, librtlsdr0, libpulse0. The Signals page also uses network-manager, python3-dbus, python3-lgpio, python3-cryptography, multimon-ng, rtl-433 and acarsdec, and says so if one is missing. Everything goes in the user's home folder, no sudo.
 
 Settings: `~/.config/spectrumdeck/settings.json`. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. Edit it while the app is closed.
 
 ## Other RTL-SDR dongles
 
-Plug it in and press `O`. A dongle that SpectrumDeck doesn't recognise is listed twice: from 24 MHz, and "with HF direct sampling" from 100 kHz. Choose the second one if yours has HF on the Q input, as the HackerGadgets mini RTL-SDR should (its maker lists 100 kHz to 28.8 MHz direct sampling). SpectrumDeck never turns a bias tee on.
+Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switches to HF by itself below 24 MHz. A dongle that SpectrumDeck doesn't recognise is listed twice: from 24 MHz, and "with HF direct sampling" from 100 kHz. Choose the second one if yours has HF on the Q input. SpectrumDeck never turns a bias tee on.
 
 ## Limits
 

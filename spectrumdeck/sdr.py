@@ -12,9 +12,9 @@ from . import channels, devices
 from .channels import MODE_BW
 from .devices import SdrError
 from .record import AudioRecorder, SignalRecorder
-from .dsp import AUDIO_RATE, AutoGain, Demod, Spectrum, Squelch, db
+from .dsp import AUDIO_RATE, IF_RATE, AutoGain, Demod, Spectrum, Squelch, db
 
-BLOCK_AT = {1200000: 51200, 2400000: 102400}        # samples per block, 42.7 ms either way
+BLOCK_AT = {1200000: 51200, 2400000: 102400, 2000000: 81920}    # samples per block, about 42 ms
 
 
 class Audio(threading.Thread):
@@ -126,6 +126,7 @@ class Engine(threading.Thread):
         self.iq_tap = self.audio_tap = None     # decoders: called with (raw bytes, lo, fs) / (demodulated audio)
         self.wav, self.iq = AudioRecorder(AUDIO_RATE), SignalRecorder()
         self.label = ""                     # channel name, for recordings
+        self.data_only = False              # a decoder has the signal to itself: no channel filter, no audio
 
     def _new_device(self):
         """Create the chosen receiver. Its tuning range decides which channels are offered."""
@@ -353,6 +354,7 @@ class Engine(threading.Thread):
             fs = self.fs
             if self.lo < 0:
                 self.lo = int(self.freq + fs / 8)
+        self.dev_fs = fs
         dev.open(fs, self.lo, self.ppm)
         self.used_rail = self.used_rail or dev.internal
         channels.RANGE[:] = [dev.lo_hz, dev.hi_hz]
@@ -377,7 +379,7 @@ class Engine(threading.Thread):
         dev = self.dev
         while self.running and self.alive and dev is self.dev:
             time.sleep(0.5)
-            if time.time() - self.last_block > 3:
+            if time.time() - self.last_block > 3 or self.dev_fs != self.fs:     # stalled, or the rate changed while opening
                 dev.cancel()
                 return
 
@@ -386,7 +388,7 @@ class Engine(threading.Thread):
         self.count += 1
         if len(self.blocks) == self.blocks.maxlen:
             self.dropped += 1
-        self.blocks.append((self.count, self.lo, self.fs, raw))
+        self.blocks.append((self.count, self.lo, self.dev_fs, raw))
         self.have.set()
 
     def _dsp_loop(self):
@@ -403,7 +405,10 @@ class Engine(threading.Thread):
                 if fs != self.fs or lo != self.lo or n < self.valid_from:
                     self.audio.push(bytes(4096))
                     continue
-                if self.demod is None:
+                if fs % IF_RATE and not self.data_only:     # leaving ADS-B: its rate is about to change back
+                    self.audio.push(bytes(4096))
+                    continue
+                if self.demod is None and not self.data_only:
                     self.demod = Demod(fs, self.freq - self.lo, self.mode, min(self.bw, MODE_BW[self.mode]),
                                        self.deemph_us)
                 demod, freq, mode, bw, watch, scan = (self.demod, self.freq, self.mode, self.bw, self.watch,
@@ -427,6 +432,13 @@ class Engine(threading.Thread):
                 self.audio.push(bytes(4096))
                 continue
             floor = spec.floor(p)
+            if self.data_only or demod is None:
+                rms = float(db(np.mean(iq.real ** 2 + iq.imag ** 2)))
+                self.audio.push(bytes(4096))
+                self.frames.append({"freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
+                                    "level": rms, "snr": 0.0, "open": False, "clip": clip, "adc": rms, "near": {}, "audio": silent,
+                                    "dev": None, "ferr": None, "tone": None})
+                continue
 
             def measure(f, w, side):
                 s, bins = spec.channel(p, f - lo, w, side)
@@ -439,8 +451,8 @@ class Engine(threading.Thread):
             near = {k: measure(f, w, sd)[1] for k, (f, w, sd) in enumerate(watch) if abs(f - lo) < reach}
             audio, info = demod(iq)
             flat = info.pop("flat")
-            if self.audio_tap and flat is not None:
-                self.audio_tap(flat)
+            if self.audio_tap:
+                self.audio_tap(flat if flat is not None else audio)
             target = 1.0 if opened and (scan is None or scan["i"] is not None) else 0.0
             ramp = np.linspace(gate, target, len(audio))
             gate = target

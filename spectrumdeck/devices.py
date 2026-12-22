@@ -53,6 +53,8 @@ class RtlSdr:
         """(friendly name, is internal, HF by direct sampling, lowest Hz)"""
         if "AIO" in product:
             return "Internal (AIO v2)", True, True, 100e3
+        if maker == "HackerGadgets" and "mini" in product.lower():
+            return "HackerGadgets Mini RTL-SDR", False, True, 100e3     # HF on the Q input, like the AIO v2
         if maker == "RTLSDRBlog" and "V4" in product:
             return "RTL-SDR Blog V4", False, False, 500e3       # librtlsdr drives its upconverter
         if maker == "RTLSDRBlog":

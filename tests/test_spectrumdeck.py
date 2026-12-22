@@ -2,6 +2,7 @@ import ctypes as C
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
-from spectrumdeck import devices, dsp, record, signals
+from spectrumdeck import airsea, devices, dsp, monitor, names, record, signals
 
 RNG = np.random.default_rng(1)
 
@@ -279,6 +280,34 @@ class Decoders(unittest.TestCase):
         self.assertEqual(a.rows()[0][1:3] + a.rows()[0][4:], ("VK3ABC-9", "APRS", "Position", "-37.8083, 144.9633",
                                                               "!3748.50S/14457.80E>testing"))
 
+    @unittest.skipUnless(shutil.which("acarsdec"), "acarsdec missing")
+    def test_acars_through_acarsdec(self):
+        def odd(c):
+            return c | 0x80 if bin(c).count("1") % 2 == 0 else c
+        body = [odd(ord(c)) for c in "2.VH-ABC\x15H11\x02M01AQF0001HELLO MELBOURNE\x03"]
+        crc = 0
+        for c in body:
+            crc ^= c
+            for _ in range(8):
+                crc = crc >> 1 ^ (0x8408 if crc & 1 else 0)
+        data = [0xFF] * 16 + [odd(ord("+")), odd(ord("*")), odd(0x16), odd(0x16), odd(1)] + body + [crc & 255, crc >> 8, odd(127)]
+        bits = [b >> i & 1 for b in data for i in range(8)]
+        phase, wave_, last = 0.0, [], 1
+        for b in bits:                                  # 2400 baud: 2400 Hz when a bit repeats, 1200 Hz when it changes
+            step = 2 * np.pi * (2400 if b == last else 1200) / 48000
+            wave_.append(phase + step * np.arange(1, 21))
+            phase, last = wave_[-1][-1], b
+        x = np.concatenate([np.zeros(24000), 0.5 * np.sin(np.concatenate(wave_)), np.zeros(48000)]) + RNG.normal(0, 0.005, 72000 + 20 * len(bits))
+        a = signals.Acars()
+        a.start()
+        self.until(a, lambda: hasattr(a, "q"))
+        for k in range(0, len(x), 2048):
+            a.feed(x[k:k + 2048])
+        self.until(a, a.rows)
+        a.stop()
+        self.assertIn("HELLO MELBOURNE", a.rows()[0][5])
+        self.assertIn("VH-ABC", a.rows()[0][1])
+
     @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
     def test_sub_ghz_sensor_through_rtl_433(self):
         # Nexus temperature sensor: 36 bits, 500 us pulses, 1000/2000 us gaps, 4000 us between repeats
@@ -304,7 +333,7 @@ class Decoders(unittest.TestCase):
         self.until(s, s.rows)
         s.stop()
         self.assertIn("Nexus", s.rows()[0][1])
-        self.assertIn("21.5", s.rows()[0][4])
+        self.assertIn("21.5", s.rows()[0][5])
 
     def test_meshtastic_packet(self):
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -396,6 +425,171 @@ class Decoders(unittest.TestCase):
         row[300], row[301], row[700] = -50, -55, -70
         got = signals.peaks(row, 430e6, 440e6)
         self.assertEqual([round(f / 1e6, 2) for f, *_ in got], [433.0, 437.0])
+
+
+def to_raw(x, noise=0.01):
+    """Complex samples as the unsigned bytes an RTL-SDR sends."""
+    x = x + noise * (RNG.standard_normal(len(x)) + 1j * RNG.standard_normal(len(x)))
+    raw = np.empty(2 * len(x), np.uint8)
+    raw[0::2], raw[1::2] = (np.clip(p * 127 + 127.4, 0, 255) for p in (x.real, x.imag))
+    return raw
+
+
+def sixbit(s):
+    return "".join(f"{(ord(c) - 48) - (8 if ord(c) - 48 > 40 else 0):06b}" for c in s)
+
+
+class AirSea(unittest.TestCase):
+    """Published example messages, turned into radio signals and decoded again."""
+
+    def adsb(self, frames):
+        a = airsea.Adsb()
+        a.reset()
+        x = np.zeros(400)
+        for h in frames:
+            bits = f"{int(h, 16):0{len(h) * 4}b}"
+            m = np.zeros(16)
+            m[[0, 2, 7, 9]] = 1
+            x = np.concatenate([x, m, np.array([[1, 0] if b == "1" else [0, 1] for b in bits]).ravel(), np.zeros(300)])
+        raw = to_raw(0.4 * x * np.exp(1j), 0.02).tobytes()
+        for k in range(0, len(raw), 1000):              # short blocks: messages straddle the joins
+            a.block(raw[k:k + 1000], a.FS)
+        return a
+
+    def test_adsb(self):
+        a = self.adsb(["8D4840D6202CC371C32CE0576098", "8D40621D58C386435CC412692AD6", "8D40621D58C382D690C8AC2863A7",
+                       "8D485020994409940838175B284F"])
+        self.assertEqual(a.seen["4840D6"]["name"], "KLM1023")
+        p = a.seen["40621D"]
+        self.assertEqual(p["alt"], 38000)
+        self.assertAlmostEqual(p["lat"], 52.2572, places=3)
+        self.assertAlmostEqual(p["lon"], 3.9194, places=3)
+        v = a.seen["485020"]
+        self.assertEqual((round(v["speed"]), round(v["track"]), v["climb"]), (159, 183, -832))
+        self.assertEqual(len(a.rows()[0]), len(a.columns))
+        self.assertEqual((a.country("7C1234"), a.country("4840D6")), ("Australia", "Netherlands"))
+        self.assertTrue(a.details("40621D"))
+
+    def test_adsb_ignores_damage_and_noise(self):
+        a = self.adsb(["8D4840D6202CC371C32CE0576099"])
+        a.block(to_raw(np.zeros(400000), 0.2).tobytes(), a.FS)
+        self.assertEqual(a.seen, {})
+
+    def ais(self, payloads, fs=1200000):
+        a = airsea.Ais()
+        a.reset()
+        x = [np.zeros(20000, complex)]
+        for n, text in enumerate(payloads):
+            b = sixbit(text)
+            b = b[:len(b) // 8 * 8]
+            sent = "".join(b[i:i + 8][::-1] for i in range(0, len(b), 8))
+            crc = airsea.fcs(sent) ^ 0xFFFF
+            sent += "".join(str(crc >> i & 1) for i in range(16))
+            sent = "01" * 12 + "01111110" + sent.replace("11111", "111110") + "01111110"
+            level, wave_ = 1, []
+            for c in sent:
+                level = -level if c == "0" else level
+                wave_.append(level)
+            f = np.repeat(np.array(wave_, float), fs // 9600)
+            f = np.convolve(f, np.ones(60) / 60, "same") * 2400
+            t = np.arange(len(f)) / fs
+            x += [0.3 * np.exp(2j * np.pi * ((-25e3 if n % 2 else 25e3) * t + np.cumsum(f) / fs)), np.zeros(9000, complex)]
+        raw = to_raw(np.concatenate(x + [np.zeros(60000, complex)])).tobytes()
+        for k in range(0, len(raw) // 102400 * 102400, 102400):
+            a.block(raw[k:k + 102400], fs)
+        return a
+
+    def test_ais(self):
+        a = self.ais(["15M67FC000G?ufbE`FepT@3n00Sa",
+                      "55?MbV02;H;s<HtKR20EHE:0@T4@Dn2222222216L961O5Gf0NSQEp6ClRp888888888880"])
+        v = a.seen["366053209"]
+        self.assertAlmostEqual(v["lat"], 37.80212, places=4)
+        self.assertAlmostEqual(v["lon"], -122.34162, places=4)
+        d = a.seen["351759000"]
+        self.assertEqual((d["name"], d["dest"], d["type"]), ("EVER DIADEM", "NEW YORK", "Cargo"))
+        self.assertEqual((a.flag("351759000"), a.flag("503123456")), ("Panama", "Australia"))
+        self.assertEqual(len(a.rows()[0]), len(a.columns))
+
+
+class Unknown(unittest.TestCase):
+    """Remotes that no decoder knows still get a row."""
+
+    def heard(self, x, fs=1200000):
+        b, raw, out = signals.Bursts(), to_raw(np.concatenate([np.zeros(204800), x, np.zeros(204800)])), []
+        for k in range(0, len(raw) // 102400 * 102400, 102400):
+            out += b.feed(raw[k:k + 102400].tobytes(), 433.92e6, fs)
+        return out
+
+    @staticmethod
+    def carrier(env, offset, fs=1200000):
+        return 0.4 * env * np.exp(2j * np.pi * offset * np.arange(len(env)) / fs)
+
+    def test_fixed_code_remote(self):
+        bits, on = f"{0xA5C3F1:024b}", []
+        for _ in range(6):
+            for b in bits:
+                on += [(1, 1050), (0, 350)] if b == "1" else [(1, 350), (0, 1050)]
+            on += [(1, 350), (0, 10850)]
+        env = np.concatenate([np.full(int(us * 1.2), float(v)) for v, us in on])
+        got = self.heard(self.carrier(env, 80e3))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["what"], "Remote, fixed code")
+        self.assertAlmostEqual(got[0]["freq"], 434.0e6, delta=2000)
+        self.assertRegex(got[0]["text"], r"sent 6 times.* 3[4-6]0/10[4-6]0 us pulses")
+
+    def test_frequency_keyed(self):
+        f = np.repeat(RNG.choice([-30e3, 30e3], 300), 240)
+        got = self.heard(0.4 * np.exp(2j * np.pi * np.cumsum(f + 100e3) / 1200000))
+        self.assertEqual([g["mod"] for g in got], ["FSK"])
+
+    def test_silence_and_clicks(self):
+        click = np.zeros(40000)
+        click[100:160] = 1
+        self.assertEqual(self.heard(self.carrier(click, 50e3)), [])
+
+
+class MonitorMode(unittest.TestCase):
+    AP, DEV = bytes.fromhex("001122334455"), bytes.fromhex("665544332211")
+
+    @staticmethod
+    def tap(frame, mhz=2437, sig=-50):
+        return struct.pack("<BBHIHHb", 0, 0, 13, 1 << 3 | 1 << 5, mhz, 0, sig) + frame
+
+    def test_what_is_on_the_air(self):
+        a, all_ = monitor.Air(), b"\xff" * 6
+        el = lambda t, v: bytes([t, len(v)]) + v
+        rsn = b"\x01\x00\x00\x0f\xac\x04\x01\x00\x00\x0f\xac\x04\x01\x00\x00\x0f\xac\x08\xc0\x00"
+        body = struct.pack("<QHH", 90061 * 10 ** 6, 100, 0x11) + el(0, b"Net") + el(3, b"\x06") + el(48, rsn) + el(191, bytes(12))
+        a.packet(self.tap(b"\x80\0\0\0" + all_ + self.AP * 2 + b"\0\0" + body), 1, 2437)
+        a.packet(self.tap(b"\x40\0\0\0" + all_ + self.DEV + all_ + b"\0\0" + el(0, b"Cafe"), sig=-61), 2, 2437)
+        a.packet(self.tap(b"\x08\x01\0\0" + self.AP + self.DEV + self.AP + b"\0\0" + bytes(100)), 3, 2437)
+        ap, s = a.ap["00:11:22:33:44:55"], a.sta["66:55:44:33:22:11"]
+        self.assertEqual((ap["ssid"], ap["security"], ap["pmf"], ap["phy"], ap["freq"], ap["data"]),
+                         ("Net", "WPA3", "required", "Wi-Fi 5 (ac)", 2437, 1))
+        self.assertEqual((s["ap"], s["asks"], s["data"]), ("00:11:22:33:44:55", ["Cafe"], 1))
+        m = signals.Monitor()
+        m.take({"ap": a.ap, "sta": a.sta, "frames": a.frames, "mhz": 2437, "channels": 3})
+        self.assertEqual([len(r) for r in m.rows()], [len(m.columns)] * 2)
+        self.assertEqual(m.rows()[1][8], "Net")
+        self.assertTrue(all(m.details(k) for k in m.keys()))
+
+
+class Names(unittest.TestCase):
+    def test_bluetooth(self):
+        beacon = bytes.fromhex("0215") + bytes(range(16)) + b"\0\1\0\2\xc5"
+        what, who, more = names.bluetooth({0x4C: beacon}, [], "")
+        self.assertEqual((what, who, dict(more)["Beacon numbers"]), ("iBeacon", "Apple", "1 / 2"))
+        self.assertEqual(names.bluetooth({}, ["0000fd5a-0000-1000-8000-00805f9b34fb"], "")[0], "Samsung SmartTag")
+        self.assertEqual(names.bluetooth({}, [], "audio-headset")[0], "Audio headset")
+        self.assertEqual(names.maker("DA:11:22:33:44:55"), "Private address")
+
+    def test_bluetooth_table(self):
+        b = signals.Bluetooth()
+        b.update([{"Address": "C1:22:33:44:55:66", "AddressType": "random", "RSSI": -60, "ManufacturerData": {0x4C: [0x10, 1, 0]}},
+                  {"Address": "C1:22:33:44:55:66", "AddressType": "random", "RSSI": -50}, {"Address": "00:00:00:00:00:01"}])
+        self.assertEqual([(r[3], r[5]) for r in b.rows()], [("-50 dBm", "Fixed random")])
+        self.assertEqual(len(b.rows()[0]), len(b.columns))
+        self.assertTrue(b.details("C1:22:33:44:55:66"))
 
 
 class Devices(unittest.TestCase):

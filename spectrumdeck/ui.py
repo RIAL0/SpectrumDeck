@@ -9,7 +9,7 @@ import numpy as np
 from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMainWindow, QPushButton, QSlider, QStackedWidget,
+                             QListWidgetItem, QMainWindow, QPushButton, QSizePolicy, QSlider, QStackedWidget,
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
@@ -43,12 +43,13 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>R</b></td><td>record what you hear</td></tr>
 <tr><td><b>Q</b></td><td>record the raw signal (about 140 MB a minute)</td></tr>
 <tr><td><b>C</b></td><td>recordings</td></tr>
-<tr><td><b>B</b></td><td>signals page: Wi-Fi, Bluetooth, LoRa, APRS, sub-GHz, band sweep</td></tr>
+<tr><td><b>B</b></td><td>signals page: Wi-Fi, Bluetooth, LoRa, APRS, sub-GHz, band sweep, ADS-B, ATC, AIS</td></tr>
 <tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
 <tr><td><b>F</b></td><td>full screen</td></tr></table>
 <p>Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
 <p>On the Signals page: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
-<b>Esc</b> goes back.</p>"""
+<b>Esc</b> goes back. Click a table row for its details, and again to close them. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
+work as they do here.</p>"""
 
 
 def font(size, mono=False, bold=False):
@@ -511,6 +512,7 @@ class MainWindow(QMainWindow):
         self.heard, self.was_open, self.sig_files = {}, False, None
         self.notice, self.notice_ticks = "", 0
         self.setWindowTitle("SpectrumDeck")
+        self.setMinimumSize(900, 480)       # fixed, so a busy row of buttons can never push the window past the screen
         self.build()
         self.fm_done.connect(self.fm_finished)
         self.fm_step.connect(lambda n: self.say(f"Searching for FM stations: {n} %"))
@@ -544,7 +546,9 @@ class MainWindow(QMainWindow):
             QHeaderView::section {{ background:{BG}; color:{DIM}; border:0; padding:5px 6px }}
             QScrollBar:vertical {{ background:{PANEL}; width:10px }}
             QScrollBar::handle:vertical {{ background:{LINE}; min-height:30px; border-radius:5px }}
-            QScrollBar::add-line, QScrollBar::sub-line {{ height:0 }}""")
+            QScrollBar:horizontal {{ background:{PANEL}; height:10px }}
+            QScrollBar::handle:horizontal {{ background:{LINE}; min-width:30px; border-radius:5px }}
+            QScrollBar::add-line, QScrollBar::sub-line {{ height:0; width:0 }}""")
         root = QWidget()
         self.pages = QStackedWidget()
         self.setCentralWidget(self.pages)
@@ -574,9 +578,9 @@ class MainWindow(QMainWindow):
         files = QGridLayout()
         files.setSpacing(5)
         for k, (text, slot) in enumerate((("Lists (L)", self.open_lists), ("Edit (E)", self.edit_channel),
-                                          ("Signals (B)", self.open_signals), ("SDR (O)", self.open_source),
+                                          ("SDR (O)", self.open_source),
                                           ("Files (C)", self.open_recordings), ("Keys (?)", self.help))):
-            files.addWidget(self.button(text, slot), k // 3, k % 3)
+            files.addWidget(self.button(text, slot), k // 3, (k % 3) * (2 if k < 3 else 3), 1, 2 if k < 3 else 3)
         for w in (self.pick, self.search):
             left.addWidget(w)
         left.addWidget(self.list, 1)
@@ -596,6 +600,8 @@ class MainWindow(QMainWindow):
         side = QVBoxLayout()
         side.setSpacing(0)
         self.name_l, self.info_l = QLabel(), QLabel()
+        for x in (self.name_l, self.info_l):        # a long name is cut short; it must never widen the window
+            x.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.name_l.setStyleSheet("font-size:20px; font-weight:bold")
         self.info_l.setStyleSheet(f"color:{DIM}")
         side.addStretch()
@@ -608,12 +614,16 @@ class MainWindow(QMainWindow):
         self.b_rec = self.button("Record", self.toggle_record)
         for b in (self.b_power, self.b_rec):
             b.setCheckable(True)
-            b.setMinimumWidth(92)
+            b.setMinimumWidth(116)
         self.b_power.setChecked(True)
         self.b_rec.setStyleSheet(f"QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
         corner = QGridLayout()
         corner.setSpacing(4)
-        corner.addWidget(self.state_l, 0, 0, 1, 2)
+        self.b_sig = self.button("Signals (B)", self.open_signals)
+        self.b_sig.setStyleSheet("QPushButton { background:#1d6f86; border-color:#2f93ae; font-weight:bold } QPushButton:hover { background:#2684a0 }")
+        self.b_sig.setMinimumWidth(116)
+        corner.addWidget(self.state_l, 0, 0)
+        corner.addWidget(self.b_sig, 0, 1)
         corner.addWidget(self.b_power, 1, 0)
         corner.addWidget(self.b_rec, 1, 1)
         head.addWidget(self.freq_l)
@@ -1077,8 +1087,9 @@ class MainWindow(QMainWindow):
             plot.feed(last["psd"], last["floor"])
             fall.feed(last["psd"], last["lo"], last["fs"], last["floor"])
             self.inst.feed(last)
+            self.sig.voice_frame(last)
             self.note_heard(last)
-        if e.scan and e.scan["i"] is not None and e.scan["i"] != self.current:
+        if page is self and e.scan and e.scan["i"] is not None and e.scan["i"] != self.current:
             self.current = e.scan["i"]
             self.reveal()
         if last:
@@ -1103,6 +1114,10 @@ class MainWindow(QMainWindow):
         self.msg.setText(status)
         self.msg.setVisible(bool(status))
 
+    @staticmethod
+    def cut(label, text):
+        label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(40, label.width())))
+
     def labels(self, fr):
         e = self.engine
         c = self.chans[self.current] if self.current is not None and self.current < len(self.chans) else None
@@ -1111,8 +1126,8 @@ class MainWindow(QMainWindow):
             self.name_l.setText("Enter to tune")
         else:
             self.freq_l.setText(f"{e.freq / 1e6:.4f}")
-            self.name_l.setText(c.name if c else "Not in this list")
-        self.info_l.setText((c.comment[:46] if c and c.comment else ch.BANDS[ch.band_of(e.freq)][0]))
+            self.cut(self.name_l, c.name if c else "Not in this list")
+        self.cut(self.info_l, c.comment if c and c.comment else ch.BANDS[ch.band_of(e.freq)][0])
         self.b_mode.setText(e.mode)
         self.b_zoom.setText(f"Span {(self.view.span or e.fs) / 1e3:.0f}k")
         self.b_gain.setText(f"Gain {'auto ' if e.gain_mode == 'auto' else ''}{e.gain / 10:.0f}" if not e.dev.hf else "HF input")
@@ -1157,6 +1172,10 @@ class MainWindow(QMainWindow):
                 self.sig.pan(-6e5 if k == K.Key_Left else 6e5)
             elif k == K.Key_Q:
                 self.toggle_raw()
+            elif k in (K.Key_N, K.Key_X, K.Key_R) and self.sig.tab == 7:
+                {K.Key_N: self.scan_next, K.Key_X: self.scan_skip, K.Key_R: self.toggle_record}[k]()
+            elif k in (K.Key_F, K.Key_F11):
+                self.showMaximized() if self.isFullScreen() else self.showFullScreen()
             elif t in ("-", "_", "=", "+"):
                 self.vol.setValue(self.vol.value() + (5 if t in "=+" else -5))
             return

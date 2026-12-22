@@ -14,6 +14,8 @@ from collections import OrderedDict, deque
 
 import numpy as np
 
+from . import names
+
 HEARD = 500             # packets kept in a table
 
 
@@ -21,8 +23,20 @@ def now():
     return time.strftime("%H:%M:%S")
 
 
+def clock(t):
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
 class Source:
     columns = ()
+
+    def keys(self):
+        """One stable name per table row, so a picked row stays picked when the table is sorted again."""
+        return None
+
+    def details(self, key):
+        """[(label, value)] of everything known about one row."""
+        return []
 
     def __init__(self):
         self.note, self.running, self.thread, self.lock = "", False, None, threading.Lock()
@@ -95,7 +109,7 @@ def wifi_adapters(root="/sys/class/net"):
 
 
 class Wifi(Source):
-    columns = ("Network", "Channel", "MHz", "Width", "Signal", "Security", "Access point", "Adapter", "Last seen")
+    columns = ("Network", "Channel", "MHz", "Width", "Signal", "Security", "Access point", "Adapter", "Last seen", "Maker", "Speed")
 
     def __init__(self):
         super().__init__()
@@ -112,7 +126,8 @@ class Wifi(Source):
             raise RuntimeError("no Wi-Fi adapter found")
         while not self.halt.is_set():
             jobs = [(label, subprocess.Popen(
-                ["nmcli", "-t", "-f", "SSID,BSSID,CHAN,FREQ,BANDWIDTH,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", n,
+                ["nmcli", "-t", "-f", "SSID,BSSID,CHAN,FREQ,BANDWIDTH,SIGNAL,SECURITY,RATE,WPA-FLAGS,RSN-FLAGS,MODE,ACTIVE",
+                 "dev", "wifi", "list", "ifname", n,
                  "--rescan", "yes"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
                     for n, label in self.radios]
             bad = []
@@ -138,8 +153,12 @@ class Wifi(Source):
                 if len(f) < 7:
                     continue
                 n = [int(re.sub(r"\D", "", x) or 0) for x in f[2:6]]
-                self.seen[label, f[1]] = dict(adapter=label, ssid=f[0] or "(hidden)", bssid=f[1], chan=n[0], freq=n[1], width=n[2] or 20,
-                                       signal=n[3], security=f[6] or "open", t=t)
+                f += [""] * (12 - len(f))
+                old = self.seen.get((label, f[1]), {"first": t, "best": 0})
+                self.seen[label, f[1]] = dict(
+                    adapter=label, ssid=f[0] or "(hidden)", bssid=f[1], chan=n[0], freq=n[1], width=n[2] or 20, signal=n[3],
+                    security=f[6] or "open", rate=f[7], wpa=f[8].strip("() "), rsn=f[9].strip("() "), mode=f[10],
+                    active=f[11] == "yes", first=old["first"], best=max(n[3], old["best"]), t=t)
             self.seen = {k: v for k, v in self.seen.items() if t - v["t"] < 60}
             aps = {v["bssid"]: v["freq"] for v in self.seen.values()}
             a = sum(f < 3000 for f in aps.values())
@@ -154,16 +173,121 @@ class Wifi(Source):
 
     def rows(self):
         return [(v["ssid"], v["chan"], v["freq"], f"{v['width']} MHz", f"{v['signal']} %", v["security"], v["bssid"], v["adapter"],
-                 time.strftime("%H:%M:%S", time.localtime(v["t"]))) for v in self.networks()]
+                 clock(v["t"]), names.maker(v["bssid"]), v["rate"]) for v in self.networks()]
+
+    def keys(self):
+        return [(v["adapter"], v["bssid"]) for v in self.networks()]
+
+    def details(self, key):
+        v = self.seen.get(key)
+        if not v:
+            return []
+        same = sorted({f"{x['chan']} ({x['bssid'][-5:]})" for x in self.networks() if x["ssid"] == v["ssid"] and x["ssid"] != "(hidden)"})
+        return [("Network", v["ssid"]), ("Access point", v["bssid"]), ("Maker", names.maker(v["bssid"])),
+                ("Channel", f"{v['chan']} at {v['freq']} MHz, {v['width']} MHz wide"), ("Signal", f"{v['signal']} %, best {v['best']} %"),
+                ("Top speed", v["rate"]), ("Security", v["security"]), ("WPA settings", v["wpa"].replace("_", " ")),
+                ("WPA2/3 settings", v["rsn"].replace("_", " ")), ("Mode", v["mode"]), ("Connected", "yes" if v["active"] else "no"),
+                ("Same name on channels", ", ".join(same) if len(same) > 1 else ""), ("Heard by", v["adapter"]),
+                ("First seen", clock(v["first"])), ("Last seen", clock(v["t"]))]
+
+
+class Monitor(Source):
+    """Wi-Fi monitor mode: listens to every frame on each channel in turn, through a small helper that runs as root."""
+    columns = ("Kind", "Name", "Signal", "Channel", "MHz", "Security", "Address", "Maker", "On network", "Frames", "Devices", "Last seen")
+
+    def __init__(self):
+        super().__init__()
+        self.radio, self.data = None, {"ap": {}, "sta": {}, "frames": {}}
+
+    def run(self):
+        if not self.radio:
+            raise RuntimeError("monitor mode needs the AC1200. Switch its USB power on in the AIO v2 app")
+        up = subprocess.run(["nmcli", "-g", "GENERAL.STATE", "device", "show", self.radio], capture_output=True, text=True).stdout
+        if up.startswith("100"):
+            raise RuntimeError("the AC1200 is carrying your network connection. Disconnect it first, then try again")
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor.py")
+        root = ["sudo", "-n"] if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0 else ["pkexec"]
+        self.note = "Switching to monitor mode"
+        p = subprocess.Popen([*root, "/usr/bin/python3", helper, self.radio], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        threading.Thread(target=lambda: (self.halt.wait(), p.stdin.close()), daemon=True).start()
+        err = deque(maxlen=20)
+        threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
+        for line in p.stdout:
+            self.take(json.loads(line))
+        p.wait(20)
+        if not self.halt.is_set():
+            self.halt.set()
+            raise RuntimeError(f"monitor mode ended: {(err[-1].strip() if err else 'no reason given')[:120]}")
+
+    def take(self, d):
+        with self.lock:
+            self.data = d
+            f = d["frames"]
+            self.note = (f"Monitor mode, now on {d['mhz']} MHz of {d['channels']} channels: {len(d['ap'])} access points, {len(d['sta'])} "
+                         f"devices, {sum(f.values()):,} frames")
+            self.changed += 1
+
+    def entries(self):
+        with self.lock:
+            d = self.data
+        ap = [dict(v, addr=k, is_ap=True) for k, v in d["ap"].items()]
+        sta = [dict(v, addr=k, is_ap=False) for k, v in d["sta"].items() if k not in d["ap"]]
+        return sorted(ap, key=lambda v: -(v["sig"] or -200)) + sorted(sta, key=lambda v: -(v["sig"] or -200))
+
+    def networks(self):
+        """For the channel chart, with dBm turned into the 0-100 scale NetworkManager uses."""
+        return [dict(ssid=v.get("ssid") or "(hidden)", bssid=v["addr"], freq=v["freq"], width=v.get("width", 20),
+                     signal=max(3, min(100, 2 * ((v["sig"] or -95) + 100)))) for v in self.entries() if v["is_ap"] and time.time() - v["t"] < 60]
+
+    def keys(self):
+        return [v["addr"] for v in self.entries()]
+
+    def name_of(self, addr):
+        return self.data["ap"].get(addr, {}).get("ssid") or addr
+
+    def members(self, addr):
+        return [k for k, v in self.data["sta"].items() if v["ap"] == addr]
+
+    def rows(self):
+        out = []
+        for v in self.entries():
+            sig = f"{v['sig']} dBm" if v["sig"] is not None else ""
+            chan = str((v["freq"] - 2407) // 5 if v["freq"] < 2484 else 14 if v["freq"] == 2484 else (v["freq"] - 5000) // 5)
+            if v["is_ap"]:
+                out.append(("Access point", v.get("ssid") or "(hidden)", sig, chan, v["freq"], v["security"], v["addr"],
+                            names.maker(v["addr"]), "", v["beacons"] + v["data"], len(self.members(v["addr"])), clock(v["t"])))
+            else:
+                out.append(("Device", "", sig, chan, v["freq"], "", v["addr"], names.maker(v["addr"]),
+                            self.name_of(v["ap"]) if v["ap"] else "Looking for one" if v["asks"] else "", v["frames"], "", clock(v["t"])))
+        return out
+
+    def details(self, key):
+        v = next((v for v in self.entries() if v["addr"] == key), None)
+        if v is None:
+            return []
+        sig = f"{v['sig']} dBm" if v["sig"] is not None else "Only heard about, not heard"
+        seen = [("First seen", clock(v["first"])), ("Last seen", clock(v["t"]))]
+        if not v["is_ap"]:
+            return [("Device", key), ("Maker", names.maker(key)), ("On network", self.name_of(v["ap"]) if v["ap"] else ""),
+                    ("Access point", v["ap"]), ("Looking for", ", ".join(v["asks"])), ("Signal", sig), ("Heard on", f"{v['freq']} MHz"),
+                    ("Frames", f"{v['frames']:,}"), ("Data frames", f"{v['data']:,}"), ("Data size", f"{v['bytes'] / 1024:,.0f} KB"), *seen]
+        up = v["uptime"]
+        return [("Network", v.get("ssid") or "(hidden)"), ("Access point", key), ("Maker", names.maker(key)), ("Signal", sig),
+                ("Channel", f"{v['freq']} MHz, {v['width']} MHz wide"), ("Generation", v["phy"]), ("Security", v["security"]),
+                ("Cipher", v.get("cipher", "")), ("Protected management", v.get("pmf", "")), ("WPS button", "yes" if v.get("wps") else "no"),
+                ("Country", v.get("country", "")), ("Running for", f"{up // 86400} d {up % 86400 // 3600} h"),
+                ("Channel in use", f"{v['load']} %" if "load" in v else ""), ("Devices it reports", v.get("clients_said", "")),
+                ("Devices heard", ", ".join(self.members(key))), ("Beacons", f"{v['beacons']:,}"), ("Data frames", f"{v['data']:,}"), *seen]
 
 
 # ---------------------------------------------------------------- Bluetooth
-MAKERS = {0x004C: "Apple", 0x0006: "Microsoft", 0x0075: "Samsung", 0x00E0: "Google", 0x0157: "Huami",
-          0x0087: "Garmin", 0x012D: "Sony", 0x0059: "Nordic", 0x02E5: "Espressif"}
+def near(rssi):
+    return "very close" if rssi > -45 else "same room" if rssi > -65 else "nearby" if rssi > -80 else "far or behind walls"
 
 
 class Bluetooth(Source):
-    columns = ("Name", "Address", "Signal", "Maker", "Kind", "First seen", "Last seen")
+    columns = ("Name", "What it is", "Maker", "Signal", "Address", "Address type", "Kind", "Services", "First seen", "Last seen")
 
     def __init__(self):
         super().__init__()
@@ -173,36 +297,56 @@ class Bluetooth(Source):
         import dbus
         bus = dbus.SystemBus(private=True)
         om = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
-        path = next((p for p, i in om.GetManagedObjects().items() if "org.bluez.Adapter1" in i), None)
-        if path is None:
+        found = {str(p): i["org.bluez.Adapter1"] for p, i in om.GetManagedObjects().items() if "org.bluez.Adapter1" in i}
+        if not found:
             raise RuntimeError("no Bluetooth adapter found")
-        adapter = dbus.Interface(bus.get_object("org.bluez", path), "org.bluez.Adapter1")
-        adapter.SetDiscoveryFilter({"Transport": "auto", "DuplicateData": dbus.Boolean(True)})
-        adapter.StartDiscovery()
+        using, why = [], ""
+        for path in found:                  # the built-in radio and the AC1200's, whichever are switched on
+            a = dbus.Interface(bus.get_object("org.bluez", path), "org.bluez.Adapter1")
+            try:
+                a.SetDiscoveryFilter({"Transport": "auto", "DuplicateData": dbus.Boolean(True)})
+                a.StartDiscovery()
+                using.append(a)
+            except dbus.DBusException as e:
+                why = e.get_dbus_message()
+        if not using:
+            raise RuntimeError(f"Bluetooth can't scan ({why or 'switched off'})")
         try:
             while not self.halt.is_set():
-                self.update([i["org.bluez.Device1"] for i in om.GetManagedObjects().values()
-                             if "org.bluez.Device1" in i])
+                self.update([i["org.bluez.Device1"] for i in om.GetManagedObjects().values() if "org.bluez.Device1" in i])
                 self.halt.wait(1.5)
         finally:
-            try:
-                adapter.StopDiscovery()
-            except dbus.DBusException:
-                pass
+            for a in using:
+                try:
+                    a.StopDiscovery()
+                except dbus.DBusException:
+                    pass
             bus.close()
 
     def update(self, devices):
-        t = time.time()
-        with self.lock:
-            for d in devices:
-                if "RSSI" not in d:
-                    continue            # known from before, not heard in this scan
+        t, fresh = time.time(), {}
+        for d in devices:
+            if "RSSI" in d:                 # without it: known from before, not heard in this scan
                 addr = str(d["Address"])
-                old = self.seen.get(addr, {"first": t})
-                maker = ", ".join(MAKERS.get(int(k), f"id {int(k):04X}") for k in d.get("ManufacturerData", {}))
-                self.seen[addr] = dict(name=str(d.get("Name", "")) or "(no name)", addr=addr, rssi=int(d["RSSI"]),
-                                       maker=maker, kind=str(d.get("Icon", "")) or (
-                                           "Classic" if "Class" in d else "Low energy"), first=old["first"], t=t)
+                if addr not in fresh or int(d["RSSI"]) > int(fresh[addr]["RSSI"]):
+                    fresh[addr] = d         # heard by both adapters: keep the stronger
+        with self.lock:
+            for addr, d in fresh.items():
+                old = self.seen.get(addr, {"first": t, "best": -200, "n": 0})
+                raw = {int(k): bytes(bytearray(v)) for k, v in d.get("ManufacturerData", {}).items()}
+                extra = {str(k): bytes(bytearray(v)) for k, v in d.get("ServiceData", {}).items()}
+                uuids = list(dict.fromkeys([str(u) for u in d.get("UUIDs", [])] + list(extra)))
+                what, maker, more = names.bluetooth(raw, uuids, str(d.get("Icon", "")))
+                random = str(d.get("AddressType", "public")) == "random"
+                top = int(addr[:2], 16) >> 6
+                rssi = int(d["RSSI"])
+                self.seen[addr] = dict(
+                    name=str(d.get("Name", "")) or old.get("name", ""), addr=addr, rssi=rssi, best=max(rssi, old["best"]), what=what,
+                    maker=maker or ("" if random else names.maker(addr)), more=more, raw=raw, extra=extra,
+                    addr_type=("Fixed random" if top == 3 else "Changes for privacy") if random else "Fixed",
+                    kind="Classic" if "Class" in d else "Low energy", services=[names.service(u) for u in uuids],
+                    tx=int(d["TxPower"]) if "TxPower" in d else None, paired=bool(d.get("Paired")), linked=bool(d.get("Connected")),
+                    cls=int(d["Class"]) if "Class" in d else None, first=old["first"], n=old["n"] + 1, t=t)
             self.note = f"{sum(t - v['t'] < 10 for v in self.seen.values())} devices in range, " \
                         f"{len(self.seen)} seen since start"
             self.changed += 1
@@ -211,11 +355,25 @@ class Bluetooth(Source):
         with self.lock:
             return sorted(self.seen.values(), key=lambda v: -v["rssi"])
 
+    def keys(self):
+        return [v["addr"] for v in self.devices()]
+
     def rows(self):
-        f = "%H:%M:%S"
-        return [(v["name"], v["addr"], f"{v['rssi']} dBm", v["maker"], v["kind"],
-                 time.strftime(f, time.localtime(v["first"])), time.strftime(f, time.localtime(v["t"])))
-                for v in self.devices()]
+        return [(v["name"], v["what"], v["maker"], f"{v['rssi']} dBm", v["addr"], v["addr_type"], v["kind"], ", ".join(v["services"]),
+                 clock(v["first"]), clock(v["t"])) for v in self.devices()]
+
+    def details(self, key):
+        v = self.seen.get(key)
+        if not v:
+            return []
+        out = [("Name", v["name"] or "Not given"), ("What it is", v["what"]), ("Maker", v["maker"]), *v["more"],
+               ("Signal", f"{v['rssi']} dBm, {near(v['rssi'])}"), ("Best signal", f"{v['best']} dBm"),
+               ("Transmit power", f"{v['tx']} dBm" if v["tx"] is not None else ""), ("Address", v["addr"]), ("Address type", v["addr_type"]),
+               ("Kind", v["kind"]), ("Class", f"0x{v['cls']:06X}" if v["cls"] is not None else ""), ("Services", ", ".join(v["services"])),
+               ("Paired", "yes" if v["paired"] else "no"), ("Connected", "yes" if v["linked"] else "no")]
+        out += [(f"Data, {names.COMPANY.get(k, f'0x{k:04X}')}", b.hex(" ")) for k, b in v["raw"].items()]
+        out += [(f"Data, {names.service(k)}", b.hex(" ")) for k, b in v["extra"].items()]
+        return out + [("First seen", clock(v["first"])), ("Last seen", clock(v["t"]))]
 
 
 # ---------------------------------------------------------------- decoders fed by the SDR
@@ -326,27 +484,223 @@ class Aprs(Piped):
             self.note = f"{len(self.log)} packets, last from {m[1]}"
 
 
+def split_two(v):
+    """Two groups in a list of lengths: (short, long, threshold), or None when they are all alike."""
+    v = np.sort(np.asarray(v, float))
+    if len(v) < 4 or v[-1] < 1.6 * v[0]:
+        return None
+    k = int(np.argmax(v[1:] / np.maximum(v[:-1], 1))) + 1
+    return (float(np.median(v[:k])), float(np.median(v[k:])), float((v[k - 1] + v[k]) / 2)) if v[k] > 1.4 * v[k - 1] else None
+
+
+class Bursts:
+    """Notices short transmissions, whether or not anything can decode them, and measures how they are keyed."""
+    QUIET = 3500                # points of silence that end a transmission (remotes pause up to 30 ms between repeats)
+
+    def __init__(self):
+        self.on, self.env, self.iq, self.quiet, self.floor, self.idle = False, [], [], 0, None, None
+        self.fs, self.step = 1200000, 12        # one envelope point every 10 us
+
+    def feed(self, raw, lo, fs):
+        self.fs, self.step = fs, fs // 100000
+        x = ((np.frombuffer(raw, np.uint8).astype(np.float32) - 127.4) / 128).view(np.complex64)
+        x = x - x.mean()
+        n = len(x) // self.step * self.step
+        e = np.mean(np.abs(x[:n].reshape(-1, self.step)) ** 2, axis=1)
+        low = float(np.percentile(e, 20))
+        if self.floor is None:
+            self.floor = low
+        hot = e > max(self.floor * 8, 2e-5)
+        out = []
+        if hot.sum() >= 10:                     # at least 0.1 ms of signal
+            if not self.on:
+                self.on, self.env, self.iq = True, [], []
+            if len(self.iq) < 6:
+                self.iq.append(x)
+        elif not self.on:
+            self.floor += 0.1 * (low - self.floor)
+            p = self.power(x)
+            self.idle = p if self.idle is None or len(p) != len(self.idle) else 0.8 * self.idle + 0.2 * p
+        if self.on:
+            self.env.append(e)
+            k = np.flatnonzero(hot)
+            self.quiet = len(e) - 1 - k[-1] if len(k) else self.quiet + len(e)
+            size = sum(map(len, self.env))
+            if self.quiet > self.QUIET or size > 300000:
+                self.on = False
+                if size > 300000:               # three seconds without a break: a carrier, not a remote
+                    self.floor = low
+                got = self.describe(np.concatenate(self.env), lo, fs)
+                self.quiet = 0
+                if got:
+                    out.append(got)
+        return out
+
+    @staticmethod
+    def power(x, n=4096):
+        w = np.hanning(n).astype(np.float32)
+        if len(x) < n:
+            x = np.r_[x, np.zeros(n - len(x), x.dtype)]
+        return np.mean([np.abs(np.fft.fft(x[i:i + n] * w)) ** 2 for i in range(0, len(x) - n + 1, n)], axis=0)
+
+    def describe(self, e, lo, fs):
+        p = np.max([self.power(x) for x in self.iq], axis=0)
+        rise = p / self.idle if self.idle is not None else p
+        rise = np.convolve(np.r_[rise[-2:], rise, rise[:2]], np.ones(5) / 5, "valid")
+        k = int(np.argmax(rise * (p > p.max() / 300)))      # strong, and not there before: skips steady interference
+        freq = lo + np.fft.fftfreq(len(p), 1 / fs)[k]
+        top = float(np.percentile(e, 99.5))
+        cut = max(self.floor * 6, top / 6)
+        on = np.r_[False, e > cut, False].astype(np.int8)
+        edge = np.flatnonzero(np.diff(on))
+        rise_at, fall_at = edge[0::2], edge[1::2]
+        us = 1e6 * self.step / fs
+        pulses = (fall_at - rise_at) * us
+        if not len(pulses) or pulses.sum() < 400:
+            return None                                     # a click, not a transmission
+        gaps = (rise_at[1:] - fall_at[:-1]) * us
+        total = (fall_at[-1] - rise_at[0]) * us / 1000
+        out = {"freq": freq, "snr": 10 * np.log10(top / max(self.floor, 1e-9)), "what": "Unknown signal", "mod": "OOK"}
+        if len(pulses) < 9 or np.median(pulses) > 6000:
+            f = self.wobble()
+            out["mod"] = "FSK" if f > 8e3 else "Carrier"
+            out["text"] = f"{total:.0f} ms, {len(pulses)} part{'s' * (len(pulses) > 1)}" + (f", shifts about {f / 1e3:.0f} kHz" if f > 8e3 else "")
+            return out
+        out.update(self.keying(pulses, gaps, total))
+        return out
+
+    def wobble(self):
+        """Half the frequency spread of the strongest part, in Hz: large for frequency keying."""
+        x = max(self.iq, key=lambda v: float(np.mean(np.abs(v) ** 2)))
+        spec = self.power(x)
+        k = np.fft.fftfreq(len(spec), 1 / self.fs)
+        hot = k[spec > spec.max() / 30]
+        return float(hot.max() - hot.min()) / 2 if len(hot) > 3 else 0.0
+
+    @staticmethod
+    def keying(pulses, gaps, total):
+        """Split into repeats, then read each pulse as a bit where the lengths make that possible."""
+        usual = float(np.median(gaps))
+        ends = np.flatnonzero(gaps > max(5 * usual, 2500))
+        words, at = [], 0
+        for k in [*ends, len(pulses) - 1]:
+            words.append((pulses[at:k + 1], gaps[at:k]))
+            at = k + 1
+        words = [w for w in words if len(w[0]) >= 8] or [(pulses, gaps)]
+        inner = np.concatenate([g for _, g in words])
+        by_pulse, by_gap = split_two(np.concatenate([p for p, _ in words])), split_two(inner)
+        texts = []
+        for p, g in words:
+            if by_pulse:
+                texts.append("".join("1" if v > by_pulse[2] else "0" for v in p))
+            elif by_gap:
+                texts.append("".join("1" if v > by_gap[2] else "0" for v in g))
+        shape = "/".join(f"{v:.0f}" for v in (by_pulse or by_gap or (float(np.median(pulses)),))[:2])
+        head = f"{total:.0f} ms, {shape} us {'pulses' if by_pulse or not by_gap else 'gaps'}"
+        if not texts:
+            return {"what": "Unknown signal", "text": f"{head}, {len(pulses)} pulses"}
+        best = max(set(texts), key=lambda v: (texts.count(v), len(v)))
+        n = len(best)
+        code = f"{int(best, 2):0{(n + 3) // 4}X}"
+        what = "Remote, fixed code" if 11 <= n <= 33 and texts.count(best) > 1 else "Remote, rolling code" if 60 <= n <= 80 else "Unknown remote or sensor"
+        return {"what": what, "text": f"{n} bits {code}, sent {texts.count(best)} time{'s' * (texts.count(best) > 1)}. {head}"}
+
+
 class SubGhz(Piped):
-    columns = ("Time", "Device", "Id", "Channel", "Readings", "Modulation")
+    columns = ("Time", "Device", "MHz", "Id", "Channel", "Readings", "Modulation", "Signal")
     tool, package, listening = "rtl_433", "rtl-433", "Listening for sensors, remotes and meters"
 
     def __init__(self):
         super().__init__()
         self.freq, self.fs = 433920000, 1200000
+        self.bursts, self.held, self.known_at = Bursts(), [], 0.0
 
     def command(self):
         return ["rtl_433", "-r", "cu8:-", "-s", str(self.fs), "-f", str(int(self.freq)), "-F", "json", "-M", "level"]
 
     def feed(self, raw, lo, fs):
-        if fs == self.fs:
-            self.push(raw)
+        if fs != self.fs:
+            return
+        self.push(raw)
+        t = time.time()
+        for b in self.bursts.feed(raw, lo, fs):
+            self.held.append((t, now(), b))
+        while self.held and t - self.held[0][0] > 1.2:          # give rtl_433 time to name it first
+            at, when, b = self.held.pop(0)
+            if abs(self.known_at - at) > 1.5:
+                self.add((when, b["what"], f"{b['freq'] / 1e6:.3f}", "", "", b["text"], b["mod"], f"{b['snr']:.0f} dB"))
+                self.note = f"{len(self.log)} signals, last: {b['what'].lower()} on {b['freq'] / 1e6:.3f} MHz"
 
     def line(self, s):
         d = json.loads(s)
         drop = {"time", "model", "id", "channel", "mod", "freq", "freq1", "freq2", "rssi", "snr", "noise", "mic"}
         vals = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in d.items() if k not in drop)
-        self.add((now(), d.get("model", "?"), str(d.get("id", "")), str(d.get("channel", "")), vals, d.get("mod", "")))
+        f, snr = d.get("freq") or d.get("freq1"), d.get("snr")
+        self.known_at = time.time()
+        self.add((now(), d.get("model", "?"), f"{f:.3f}" if f else "", str(d.get("id", "")), str(d.get("channel", "")), vals, d.get("mod", ""),
+                  f"{snr:.0f} dB" if snr is not None else ""))
         self.note = f"{len(self.log)} messages, last from {d.get('model', '?')}"
+
+
+ACARS = [("ACARS text, 131.550 MHz", 131.55e6), ("ACARS text, 131.450 MHz", 131.45e6)]
+
+
+class Acars(Piped):
+    """Short text messages between airliners and their company, over the airband (AM)."""
+    columns = ("Time", "Aircraft", "Flight", "Direction", "Label", "Message", "Signal")
+    tool, package, listening = "acarsdec", "acarsdec", "Listening for aircraft text messages"
+
+    def command(self):
+        return ["acarsdec", "--output", "json:file", "-m", "4", "--sndfile", "/dev/stdin,subtype=2"]
+
+    def feed(self, audio):
+        self.push((np.clip(audio * 0.8, -1, 1) * 28000).astype("<i2").tobytes())
+
+    def line(self, s):
+        d = json.loads(s)
+        up = str(d.get("block_id", "")).isalpha()
+        text = " ".join(str(d.get("text", "")).split())
+        self.add((now(), d.get("tail", "").strip("."), d.get("flight", ""), "To aircraft" if up else "From aircraft", d.get("label", ""),
+                  text or "(no text)", f"{d['level']:.0f} dB" if "level" in d else ""))
+        self.note = f"{len(self.log)} messages, last from {d.get('tail', '?').strip('.')}"
+
+
+class Voice(Packets):
+    """Log of airband transmissions the scanner stops on. The signals page fills it in."""
+    columns = ("Time", "Channel", "MHz", "Lasted", "Best signal", "Note")
+    live, beat = None, 0.0
+
+    def run(self):
+        self.note, self.live, self.beat = "Scanning the airband", None, 0.0
+        self.halt.wait()
+
+    def heard(self, c, snr, opened):
+        """Called for every measured block, with the channel the scanner is holding, or None."""
+        t = time.time()
+        v = self.live
+        if v and (c is not v["c"] or t - v["last"] > 2.5):
+            if v["last"] - v["t"] > 0.3:
+                self.add((clock(v["t"]), v["c"].name, f"{v['c'].freq / 1e6:.3f}", f"{v['last'] - v['t']:.1f} s", f"{v['snr']:.0f} dB",
+                          v["c"].comment))
+                self.note = f"{len(self.log)} transmissions, last on {v['c'].name}"
+            self.live = v = None
+        if c is not None and opened:
+            if v is None:
+                self.live = v = {"c": c, "t": t, "snr": snr, "last": t}
+            v["last"], v["snr"] = t, max(v["snr"], snr)
+        if self.live and t - self.beat > 1:
+            self.beat, self.changed = t, self.changed + 1
+
+    def held(self):
+        """Seconds the present signal has lasted, and its channel."""
+        v = self.live
+        return (v["last"] - v["t"], v["c"]) if v else (0, None)
+
+    def rows(self):
+        v = self.live
+        now_ = [(clock(v["t"]), v["c"].name, f"{v['c'].freq / 1e6:.3f}", f"{v['last'] - v['t']:.0f} s so far", f"{v['snr']:.0f} dB",
+                 v["c"].comment)] if v else []
+        return now_ + super().rows()
 
 
 # ---------------------------------------------------------------- LoRa, on the AIO v2's SX1262
