@@ -813,9 +813,10 @@ class MainWindow(QMainWindow):
             b.setFixedHeight(29)
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide, whatever they say
         self.b_power.setChecked(True)
-        low = "QPushButton { padding:2px 1px; font-size:14px }"
+        low = "QPushButton { padding:2px 1px }"
         self.b_power.setStyleSheet(low)
         self.b_fav.setStyleSheet(low)
+        self.b_rec.CHECKED = "#210806"
         self.b_rec.setStyleSheet(f"{low} QPushButton:checked {{ background:{RED}; color:#210806; border-color:{RED} }}")
         words = QGridLayout()                       # what the channel is, right of the frequency
         words.setHorizontalSpacing(8)
@@ -904,7 +905,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.sig)
 
     def button(self, text, slot):
-        b = QPushButton(text)
+        b = dialogs.KeyButton(text)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.clicked.connect(lambda: slot())
         return b

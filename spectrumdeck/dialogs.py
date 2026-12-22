@@ -1,14 +1,15 @@
 """The smaller windows: channel lists, channel editor, recordings and SDR picker."""
 import os
+import re
 import shutil
 import subprocess
 import time
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QKeySequence, QShortcut, QTextCursor
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-                             QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScroller, QTableWidget,
-                             QTableWidgetItem, QTextBrowser, QVBoxLayout)
+                             QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScroller, QStyle,
+                             QStyleOptionButton, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 from . import channels as ch
 from . import devices, history, record
@@ -113,6 +114,53 @@ def open_table(path):
     return any(start(p, path) for p in ("localc", "gnumeric", "mousepad", "xdg-open"))
 
 
+class KeyButton(QPushButton):
+    """A button that shows its shortcut key, as in "Lists (L)", a little smaller than its name."""
+    KEY = re.compile(r"(.+) (\((?:[A-Z?]|F\d+|Esc|Space|Ctrl\+Enter)\))")
+    SMALLER, GAP = 3, 4                     # pixels
+    CHECKED = "#1a1206"                     # the words on a lit button
+
+    def parts(self, text=None):
+        """[(words, font)]: the name and the key, or everything in one."""
+        text, name = self.text() if text is None else text, self.font()
+        m = KeyButton.KEY.fullmatch(text) if self.icon().isNull() else None
+        if not m:
+            return [(text, name)]
+        key = QFont(name)
+        key.setPixelSize(self.fontInfo().pixelSize() - self.SMALLER)
+        return [(m[1], name), (m[2], key)]
+
+    def need(self, text=None):
+        """The width the words take."""
+        p = self.parts(text)
+        return sum(QFontMetrics(f).horizontalAdvance(t) for t, f in p) + self.GAP * (len(p) - 1)
+
+    def sizeHint(self):
+        s = super().sizeHint()
+        s.setWidth(s.width() - self.fontMetrics().horizontalAdvance(self.text()) + self.need())
+        return s
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def paintEvent(self, ev):
+        parts = self.parts()
+        if len(parts) == 1:
+            super().paintEvent(ev)
+            return
+        opt, p = QStyleOptionButton(), QStylePainter(self)
+        self.initStyleOption(opt)
+        opt.text = ""
+        p.drawControl(QStyle.ControlElement.CE_PushButton, opt)
+        p.setPen(QColor("#6d727c" if not self.isEnabled() else self.CHECKED if self.isChecked() else "#eceae4"))
+        m = self.fontMetrics()
+        x, y = (self.width() - self.need()) / 2, (self.height() + m.ascent() - m.descent()) / 2
+        for text, f in parts:               # both stand on the same line
+            p.setFont(f)
+            p.drawText(round(x), round(y), text)
+            x += QFontMetrics(f).horizontalAdvance(text) + self.GAP
+
+
 class Box(QDialog):
     def __init__(self, win, title, w=860, h=520):
         super().__init__(win)
@@ -129,7 +177,7 @@ class Box(QDialog):
             if it is None:
                 row.addStretch()
                 continue
-            b = QPushButton(it[0])
+            b = KeyButton(it[0])
             b.setAutoDefault(False)
             b.clicked.connect(lambda _, f=it[1]: f())
             row.addWidget(b)

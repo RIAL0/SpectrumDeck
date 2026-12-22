@@ -1618,7 +1618,7 @@ class Window(unittest.TestCase):
         self.app.processEvents()
         for b in w.tabs.values():
             b.ensurePolished()
-            self.assertLessEqual(b.fontMetrics().horizontalAdvance(b.text()) + 2, b.width(), b.text())
+            self.assertLessEqual(b.need() + 2, b.width(), b.text())
         self.assertEqual([b.text() for b in w.tabs.values()][:2] + [w.tabs[2].text()], ["Main (Esc)", "Wi-Fi (F1)", "LoRa (F12)"])
         w.hide()
         went = []
@@ -1659,6 +1659,16 @@ class Window(unittest.TestCase):
         self.assertEqual(w.freq_l.fontInfo().pixelSize(), 44)
         w.hide()
 
+    def test_keys_are_smaller_than_names(self):
+        from spectrumdeck.dialogs import KeyButton
+        b = KeyButton("Lists (L)")
+        for text, n in (("Lists (L)", 2), ("Main (Esc)", 2), ("Band sweep (F9)", 2), ("Save (Ctrl+Enter)", 2), ("Export this list", 1), ("Fridge (old)", 1), ("", 1)):
+            self.assertEqual(len(b.parts(text)), n, text)
+        (_, name), (_, key) = b.parts()
+        self.assertLess(key.pixelSize(), b.fontInfo().pixelSize())
+        for b in self.w.findChildren(KeyButton):
+            b.grab()                                                # draws every kind without failing
+
     def test_the_three_top_buttons_are_even(self):
         from PyQt6.QtWidgets import QGridLayout
         w = self.w
@@ -1668,7 +1678,7 @@ class Window(unittest.TestCase):
         three = (w.b_fav, w.b_power, w.b_rec)
         self.assertLessEqual(max(b.width() for b in three) - min(b.width() for b in three), 1)
         for text in ("Radio on (P)", "Turn on (P)", "Record (R)", "188:88 (R)"):
-            self.assertLessEqual(w.b_rec.fontMetrics().horizontalAdvance(text) + 4, w.b_rec.width(), text)
+            self.assertLessEqual(w.b_rec.need(text) + 2, w.b_rec.width(), text)
         w.labels(None)
         grid = next(g for g in w.findChildren(QGridLayout) if g.indexOf(w.b_zoom) >= 0)
         six = [grid.itemAtPosition(r, c).widget() for r in (0, 1) for c in (0, 1, 2)]
@@ -1677,8 +1687,8 @@ class Window(unittest.TestCase):
         row = (w.b_scan, w.b_mode, w.b_band, w.b_gain, w.b_type)
         self.assertEqual({b.width() for b in row}, {90})
         for text in ("Next (N)", "Skip (X)", "Scan (Space)", "HF input", "Gain 102 (G)", *(p[1] + " (D)" for p in ch.PICKS), *(m + " (M)" for m in ch.MODES)):
-            self.assertLessEqual(w.b_gain.fontMetrics().horizontalAdvance(text) + 6, 90, text)
-        self.assertLessEqual(w.b_zoom.fontMetrics().horizontalAdvance("Span 2.4M (Z)") + 4, w.b_zoom.width())
+            self.assertLessEqual(w.b_gain.need(text) + 4, 90, text)
+        self.assertLessEqual(w.b_zoom.need("Span 2.4M (Z)") + 4, w.b_zoom.width())
         w.hide()
 
     def test_band_button(self):
