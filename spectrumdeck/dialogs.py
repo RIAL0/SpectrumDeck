@@ -5,6 +5,7 @@ import subprocess
 import time
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                              QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScroller, QTableWidget,
                              QTableWidgetItem, QTextBrowser, QVBoxLayout)
@@ -65,6 +66,22 @@ def fill(t, rows):
     fit(t)
     t.verticalScrollBar().setValue(scroll)
     t.setUpdatesEnabled(True)
+
+
+def shade(t, col, strengths):
+    """Colour a column by strength, 0 to 1, with the colours of the charts and text that stays readable on them."""
+    from .ui import CMAP
+    for r, v in enumerate(strengths):
+        it = t.item(r, col)
+        if it is None:
+            continue
+        c = None if v is None else QColor.fromRgba(int(CMAP[int(60 + 170 * max(0.02, min(1, v)))]))
+        if it.data(Qt.ItemDataRole.UserRole) == (c and c.name()):
+            continue
+        it.setData(Qt.ItemDataRole.UserRole, c and c.name())
+        light = c and 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue() > 120
+        it.setData(Qt.ItemDataRole.BackgroundRole, c and QBrush(c))
+        it.setData(Qt.ItemDataRole.ForegroundRole, c and QBrush(QColor("#101216" if light else "#ffffff")))
 
 
 def start(*cmd):

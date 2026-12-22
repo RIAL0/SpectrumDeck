@@ -50,21 +50,21 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 
 ## Signals page
 
-The Signals button is at the top right, or press `B`. Click a table row to see everything known about it, and again to close it.
+The Signals button is at the top right, or press `B`. Click a table row, or move through the table with Up and Down, to see everything known about it. ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength.
 
 | Tab | Uses | Shows |
 |---|---|---|
 | Wi-Fi | built-in Wi-Fi, the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
-| Wi-Fi, Monitor mode | the AC1200 only | also the devices on each network, what networks they look for, frame counts, Wi-Fi generation, load, uptime |
+| Wi-Fi, Monitor mode | the AC1200 only | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime |
 | Bluetooth | built-in Bluetooth, the AC1200's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a table of its signals. Double-click one to listen |
-| ADS-B | SDR at 1090 MHz | aircraft: flight, altitude, speed, heading, squawk, and a map of positions |
-| ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s. The ACARS choices show aircraft text messages (needs `acarsdec`) |
+| ADS-B | SDR at 1090 MHz | aircraft: flight, airline, registration (Australian aircraft), altitude, speed, heading, squawk, and a map of positions |
+| ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. The ACARS choices show aircraft text messages (needs `acarsdec`) |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
-| GPS | the AIO v2's GPS receiver | position, altitude, speed, accuracy, grid square, a map, and every satellite it hears with its signal |
+| GPS | the AIO v2's GPS receiver | position, altitude, speed, accuracy, grid square, a map, every satellite it hears with its signal, height and speed over time, distance travelled, sunrise and sunset |
 | Satellites | your position, and orbits from the internet | what is overhead now, moving along its track, on a sky view and a map: height, direction, next pass, distance, whether it is sunlit, and its radio frequencies |
 
 ![Band sweep](screenshot-sweep.png)
@@ -93,13 +93,21 @@ Drag to move, scroll or + and - to zoom. Fit shows everything again, and Wide hi
 
 The GPS needs a view of the sky and can take a few minutes the first time. The GPS tab switches the receiver on if it is off, and closing SpectrumDeck switches it back off. The ADS-B and AIS tabs use it only if it is already on, to show you on the map and how far away things are. Indoors, use Set place to pick a city or type a position. The last position is saved in `settings.json` on your computer and is not sent anywhere.
 
+Hide place takes your position, distances and the map around you off the screen, for screenshots. Save track writes the trip as a GPX file and offers to leave out the first and last 500 m. Saved tables from these tabs can give away where you are, and SpectrumDeck says so when it saves one.
+
+Airline names come from [Wikidata](https://www.wikidata.org) (CC0) and work offline. An aircraft sends its flight name less often than its position, so it can take a while to appear.
+
 ### Satellites
 
 Orbits come from [CelesTrak](https://celestrak.org) and radio frequencies from [SatNOGS DB](https://db.satnogs.org) (CC BY-SA 4.0). They are saved, so the tab works offline too. Orbits are fetched again when they are over 12 hours old, and never more often than CelesTrak allows (every 2 hours). They slowly go out of date: pass times are good for a few days, and rough after a week or two.
 
-In the sky view, the edge is the horizon and the middle is straight up. Orange satellites are in sunlight, grey ones in the Earth's shadow. "Visible now" means sunlit, over 10° up, and dark where you are; many are still too faint to see. Click a satellite or a row for its passes and frequencies. Double-click a row to tune to it, corrected for Doppler shift at that moment. The correction does not follow it afterwards.
+The map opens on the listed city nearest to you, never on your own position. Press Maps on it to choose another city or the whole world. Thin lines with arrows show where each satellite goes in the next 5 minutes, and the picked one also shows where it came from.
 
-**Monitor mode** listens to every Wi-Fi frame on 35 channels in turn. It never transmits, and it keeps only addresses, names and counts, not the contents. While it is on, the AC1200 is off normal Wi-Fi; the built-in adapter keeps your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
+"Worth listening to" is the space stations, weather and amateur satellites together, the ones most worth trying with this radio, though not all of them are transmitting. The menu has other groups.
+
+In the sky view, the edge is the horizon and the middle is straight up, with north at the top and east on the right. Orange satellites are in sunlight, grey ones in the Earth's shadow. "Visible now" means sunlit, over 10° up, and dark where you are; many are still too faint to see. Click a satellite or a row for its passes and frequencies. Double-click a row to tune to it, corrected for Doppler shift at that moment. The correction does not follow it afterwards.
+
+**Monitor mode** listens to every Wi-Fi frame on 35 channels in turn, longer on the busy ones. An orange banner shows that it is on, with live counts. Pick a network or device to stay on its channel. A hidden network's name is filled in when one of its own devices joins while this is listening, and stays filled in on the normal list until SpectrumDeck closes. "Same box as" is a guess from the address. It never transmits, and it keeps only addresses, names and counts, not the contents. While it is on, the AC1200 is off normal Wi-Fi; the built-in adapter keeps your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
 
 An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and ships appear on the map after they send a position, which can take a few seconds.
 
@@ -119,7 +127,7 @@ Save table writes a CSV. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio 
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
-| B | Signals page (there, Left / Right moves along the band, and N, X and R work in the ATC tab) |
+| B | Signals page (there, Up / Down moves through the table, Left / Right moves along the band, and N, X and R work in the ATC tab) |
 | F, ? | full screen, key list |
 
 ## Install, test, remove

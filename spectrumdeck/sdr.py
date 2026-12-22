@@ -99,6 +99,9 @@ class Engine(threading.Thread):
 
     HOLD_BLOCKS = 47            # scanner stays 2 s after a signal drops
     FM_BLOCKS = 141             # and 6 s on a broadcast station, which never drops
+    STEADY_BLOCKS = 94          # an airband signal whose sound never varies for 4 s is a bare carrier, not a voice
+    STEADY = 0.1                # speech varies by 0.17 or more, carriers and hiss by 0.02 to 0.07 (spread of loudness over its mean)
+    STEADY_FOR = 300            # seconds before the scanner listens to such a signal again
 
     def __init__(self, fs=1200000, ppm=0, deemph_us=50, source="internal"):
         super().__init__(daemon=True, name="engine")
@@ -113,6 +116,8 @@ class Engine(threading.Thread):
         self.count = self.valid_from = 0
         self.dropped = 0
         self.lock = threading.RLock()
+        self.loud = {}                      # {Hz: ([(loudness, level)], when)} being judged
+        self.steady = {}                    # {Hz: (level when judged, when)} airband carriers without a voice
         self.watch = []                     # [(freq, bw, side)] channels to measure in every block
         self.scan = None                    # {"plan": [(lo, [i])], ...}
         self.demod = None
@@ -279,11 +284,31 @@ class Engine(threading.Thread):
         s["done"].clear()
         self._set_lo(s["plan"][s["w"]][0])
 
-    def _scan_step(self, levels):
-        """levels: {channel index: snr dB} for the current window."""
+    def silent(self, c, level):
+        """True while a channel only has the carrier already judged voiceless. A stronger signal there is something new."""
+        was = self.steady.get(c.freq)
+        return bool(was and time.time() - was[1] < self.STEADY_FOR and level < was[0] + 4)
+
+    def _scan_step(self, levels, loud=None):
+        """levels: {channel index: snr dB} for the current window. loud: how loud the held channel sounds in this block."""
         s = self.scan
         thr = max(self.squelch.threshold, 4.0)
         if s["i"] is not None:
+            c, level = s["ch"][s["i"]], levels.get(s["i"], -99)
+            if loud is not None and c.mode == "AM" and not self.constant(c) and len(s["ch"]) > 1:
+                s["fresh"] += 1
+                if level >= thr - 3 and s["fresh"] > 8:             # the first few blocks are the filters settling
+                    had, last = self.loud.get(c.freq, ([], 0.0))    # a weak carrier comes and goes, so visits in the last minute add up
+                    now = time.time()
+                    self.loud[c.freq] = ((had if now - last < 60 else []) + [(loud, level)])[-self.STEADY_BLOCKS:], now
+                v = np.array(self.loud.get(c.freq, ([], 0))[0])
+                if len(v) == self.STEADY_BLOCKS:
+                    if v[:, 0].std() < self.STEADY * v[:, 0].mean():
+                        self.steady[c.freq] = float(np.median(v[:, 1])), time.time()
+                        del self.loud[c.freq]
+                        s["done"].add(s["i"])
+                        s["i"], s["seen"] = None, 0
+                        return
             if not self.constant(s["ch"][s["i"]]) and levels.get(s["i"], -99) >= thr - 3:
                 s["hold"] = self.HOLD_BLOCKS
             else:
@@ -294,13 +319,14 @@ class Engine(threading.Thread):
             return
         s["seen"] += 1
         hot = [(v, i) for i, v in levels.items() if v >= (thr if s["ch"][i].mode != "WFM" else 3.0) and i not in s["skip"]
-               and i not in s["done"] and not s["ch"][i].skip]
+               and i not in s["done"] and not s["ch"][i].skip and not self.silent(s["ch"][i], v)]
         steady = [h for h in hot if h[1] in s["prev"]]      # two blocks running, so a click can't stop the scan
         s["prev"] = {i for _, i in hot}
         if steady:
             i = max(steady)[1]
             c = s["ch"][i]
             self.label = c.name
+            s["fresh"] = 0
             s["i"], s["hold"] = i, self.FM_BLOCKS if self.constant(c) else self.HOLD_BLOCKS
             self.tune(c.freq, c.mode, lo=self.lo)
         elif s["seen"] >= 2 and not hot:
@@ -461,6 +487,7 @@ class Engine(threading.Thread):
             flat = info.pop("flat")
             if self.audio_tap:
                 self.audio_tap(flat if flat is not None else audio)
+            loud = float(np.sqrt(np.mean(np.square(audio)))) if mode == "AM" and scan is not None and scan["i"] is not None and freq == scan["ch"][scan["i"]].freq else None
             target = 1.0 if opened and (scan is None or scan["i"] is not None) else 0.0
             ramp = np.linspace(gate, target, len(audio))
             gate = target
@@ -478,7 +505,7 @@ class Engine(threading.Thread):
                     group = scan["plan"][scan["w"]][1]
                     self._scan_step({i: measure(scan["ch"][i].freq, MODE_BW[scan["ch"][i].mode],
                                                 {"USB": 1, "LSB": -1}.get(scan["ch"][i].mode, 0))[1]
-                                     for i in group})
+                                     for i in group}, loud)
             self.frames.append({"freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
                                 "level": float(level), "snr": float(snr), "open": opened, "clip": clip, "adc": rms,
                                 "near": near, "audio": audio, **info})

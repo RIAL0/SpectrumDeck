@@ -1,12 +1,14 @@
 """The AIO v2's GPS receiver: reads its standard NMEA text from the serial port, or from gpsd when that is using it."""
 import glob
 import json
+import math
 import os
 import select
 import socket
 import subprocess
 import termios
 import time
+from collections import deque
 
 from . import maps
 from .sdr import rail_is_on, set_rail
@@ -50,6 +52,37 @@ def dms(v, pos, neg):
     return f"{int(s // 3600)}° {int(s % 3600 // 60)}' {s % 60:.1f}\" {pos if v >= 0 else neg}"
 
 
+def sun_times(lat, lon, t=None):
+    """(sunrise, sunset) as Unix times for the local day at t, good to a minute or two. None where the sun stays up or down all day."""
+    a = time.localtime(t)
+    noon = time.mktime((a.tm_year, a.tm_mon, a.tm_mday, 12, 0, 0, 0, 0, -1)) / 86400 + 2440587.5 - 2451545
+    j = round(noon + lon / 360) - lon / 360
+    m = math.radians(357.5291 + 0.98560028 * j)
+    far = math.radians(math.degrees(m) + 1.9148 * math.sin(m) + 0.02 * math.sin(2 * m) + 282.9372)
+    top = j + 0.0053 * math.sin(m) - 0.0069 * math.sin(2 * far)
+    tilt, la = math.asin(math.sin(far) * math.sin(math.radians(23.4397))), math.radians(lat)
+    half = (math.sin(math.radians(-0.833)) - math.sin(la) * math.sin(tilt)) / (math.cos(la) * math.cos(tilt))
+    if abs(half) > 1:
+        return None
+    half = math.degrees(math.acos(half)) / 360
+    return tuple((top + k + 2451545 - 2440587.5) * 86400 for k in (-half, half))
+
+
+def gpx(log):
+    """A track file that map programs open."""
+    out = ['<?xml version="1.0" encoding="UTF-8"?>', '<gpx version="1.1" creator="SpectrumDeck" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>']
+    for t, lat, lon, alt, _ in log:
+        out.append(f'<trkpt lat="{lat:.6f}" lon="{lon:.6f}">' + (f"<ele>{alt:.1f}</ele>" if alt is not None else "")
+                   + time.strftime("<time>%Y-%m-%dT%H:%M:%SZ</time></trkpt>", time.gmtime(t)))
+    return "\n".join(out + ["</trkseg></trk></gpx>", ""])
+
+
+def trimmed(log, km=0.5):
+    """The log without anything near where it starts and ends, which is usually home."""
+    ends = [log[0][1:3], log[-1][1:3]] if log else []
+    return [p for p in log if all(maps.distance(e, p[1:3])[0] > km for e in ends)]
+
+
 class Gps(Source):
     columns = ("System", "Satellite", "Signal", "Height above horizon", "Direction", "Used for position")
 
@@ -58,6 +91,44 @@ class Gps(Source):
         self.port, self.wake, self.woke = PORT, False, False    # wake: may switch the GPS power on
         self.sats, self.used, self.d, self.lines, self.fixed_at, self.since = {}, {}, {}, 0, 0.0, 0.0
         self.last = None                                        # last known (lat, lon, time)
+        self.hidden = False                                     # keep the position off the screen
+        self.reset_trip()
+
+    def reset_trip(self):
+        self.log = deque(maxlen=43200)                          # (time, lat, lon, height, km/h), one a second for 12 hours
+        self.km, self.top, self.mark = 0.0, 0.0, None
+
+    def travel(self, t, d):
+        """Add a position to the trip. Standing still, a GPS wanders by a few metres, and that must not count as distance."""
+        if self.log and t - self.log[-1][0] < 0.9:
+            return
+        here, v = (d["lat"], d["lon"]), d.get("speed")
+        self.log.append((t, *here, d.get("alt"), v))
+        if self.mark is None:
+            self.mark = here
+        elif v is None or v > 2:
+            km = maps.distance(self.mark, here)[0]
+            if km > 0.008:
+                self.km, self.mark = self.km + km, here
+        else:
+            self.mark = here
+        if v is not None and d.get("hdop", 9) < 4:
+            self.top = max(self.top, v)
+
+    def trip(self):
+        """[(label, value)] beside the charts."""
+        with self.lock:
+            log = [self.log[0][0], self.log[-1][0]] if self.log else None
+            km, top, last = self.km, self.top, self.last
+        out = [("Distance", f"{km:.2f} km" if km < 100 else f"{km:.0f} km"), ("Top speed", f"{top:.1f} km/h"),
+               ("Logged for", f"{(log[1] - log[0]) // 3600:.0f} h {(log[1] - log[0]) % 3600 // 60:.0f} min" if log else "-")]
+        if last:
+            now, s = time.time(), sun_times(*last[:2])
+            if s:
+                left = s[1] - now if s[0] < now < s[1] else 0
+                out += [("Sunrise", time.strftime("%H:%M", time.localtime(s[0]))), ("Sunset", time.strftime("%H:%M", time.localtime(s[1]))),
+                        ("Daylight left", f"{left // 3600:.0f} h {left % 3600 // 60:.0f} min" if left else "none")]
+        return out
 
     # ---- receiving ----
     def run(self):
@@ -152,6 +223,7 @@ class Gps(Source):
                 if not self.fixed_at or not self.fixed():
                     d.setdefault("first", t - self.since)
                 self.fixed_at, self.last = t, (d["lat"], d["lon"], t)
+                self.travel(t, d)
         elif kind == "RMC":
             d["speed"] = float(f[7]) * 1.852 if f[7] else None
             d["course"] = float(f[8]) if f[8] else None
@@ -217,14 +289,15 @@ class Gps(Source):
         with self.lock:
             d, on = dict(self.d), self.fixed()
         pos = on and "lat" in d
-        out = [("Position", f"{d['lat']:.6f}, {d['lon']:.6f}" if pos else "searching"),
-               ("", f"{dms(d['lat'], 'N', 'S')}   {dms(d['lon'], 'E', 'W')}" if pos else ""),
+        secret = pos and self.hidden
+        out = [("Position", "hidden" if secret else f"{d['lat']:.6f}, {d['lon']:.6f}" if pos else "searching"),
+               ("", f"{dms(d['lat'], 'N', 'S')}   {dms(d['lon'], 'E', 'W')}" if pos and not secret else ""),
                ("Fix", {2: "2D", 3: "3D"}.get(d.get("mode"), "yes") + (" with corrections" if d["quality"] == 2 else "") if on else "none yet"),
                ("Altitude", f"{d['alt']:.0f} m ({d['alt'] * 3.28084:,.0f} ft)" if pos and d.get("alt") is not None else "-"),
                ("Speed", f"{d['speed']:.1f} km/h" if on and d.get("speed") is not None else "-"),
                ("Heading", f"{d['course']:.0f}° {maps.compass(d['course'])}" if on and d.get("course") is not None and (d.get("speed") or 0) > 1.5 else "-"),
                ("Accuracy", f"HDOP {d['hdop']:.1f}, {'good' if d['hdop'] < 2 else 'fair' if d['hdop'] < 5 else 'poor'}" if on and "hdop" in d else "-"),
-               ("Grid square", locator(d["lat"], d["lon"]) if pos else "-"),
+               ("Grid square", "hidden" if secret else locator(d["lat"], d["lon"]) if pos else "-"),
                ("Time (UTC)", d.get("utc", "-")),
                ("First fix after", f"{d['first']:.0f} s" if "first" in d else "-"),
                ("Antenna", d.get("antenna", "-"))]

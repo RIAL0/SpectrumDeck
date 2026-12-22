@@ -1,7 +1,7 @@
 """Wi-Fi monitor mode helper. Runs as root, on its own: python3 monitor.py INTERFACE [CHANNEL,CHANNEL...]
 
 Puts the adapter in monitor mode, steps through the channels, and prints one JSON line a second with the access points
-and devices it hears. It never transmits. When its input closes, or on SIGTERM, the adapter goes back to normal.
+and devices it hears. It never transmits. A channel in MHz on its input makes it stay there, and 0 makes it step again. When its input closes, or on SIGTERM, the adapter goes back to normal.
 Only the standard library is used, because it runs with root's Python path.
 """
 import fcntl
@@ -57,6 +57,14 @@ class Nl80211:
         self.call(self.family, 6, [(3, struct.pack("I", index)), (5, struct.pack("I", kind))])
 
     def tune(self, index, mhz):
+        """Listen 80 MHz wide on 5 GHz where the adapter can, because that is how most data is sent there."""
+        low = next((a for a in (5180, 5260, 5500, 5580, 5660, 5745) if a <= mhz <= a + 60), None)
+        if low:
+            try:
+                self.call(self.family, 2, [(3, struct.pack("I", index)), (38, struct.pack("I", mhz)), (159, struct.pack("I", 3)), (160, struct.pack("I", low + 30))])
+                return
+            except OSError:
+                pass
         self.call(self.family, 2, [(3, struct.pack("I", index)), (38, struct.pack("I", mhz)), (39, struct.pack("I", 0))])
 
 
@@ -181,7 +189,10 @@ class Air:
             a = self.ap.setdefault(mac(a3), {"first": now, "beacons": 0, "data": 0, "freq": mhz})
             info = beacon(f[24:])
             if not info.get("ssid"):
-                info.pop("ssid", None)                  # keep a hidden name learned from a probe response
+                info.pop("ssid", None)                  # keep a hidden name learned another way
+                a["hides"] = True
+            elif a.get("hides"):
+                a["told"] = True                        # its answer to a device that knows the name
             a.update(info, t=now, sig=sig, freq=self.channel(info.get("chan"), mhz))
             a["beacons"] += 1
         elif kind == 0 and sub == 4:
@@ -191,7 +202,12 @@ class Air:
                 name = name.decode("utf-8", "replace")
                 if name not in s["asks"] and len(s["asks"]) < 20:
                     s["asks"].append(name)
+                self.learn(a3, name)                    # asked of one access point, by a device that knows it
         elif kind == 0:
+            if sub in (0, 2):                           # a device joining says the name, hidden or not
+                name = next((v for t, v in elements(f[28 if sub == 0 else 34:]) if t == 0), b"")
+                if any(name):
+                    self.learn(a3, name.decode("utf-8", "replace"))
             if a2 != a3:
                 self.station(a2, now, sig, mhz)["ap"] = mac(a3)
         else:
@@ -207,6 +223,11 @@ class Air:
             s["ap"] = mac(ap)
             s["data"] += 1
             s["bytes"] += len(f)
+
+    def learn(self, addr, name):
+        a = self.ap.get(mac(addr))
+        if a and not a.get("ssid"):
+            a["ssid"], a["told"] = name, True
 
     @staticmethod
     def channel(ch, mhz):
@@ -241,21 +262,34 @@ def main(name, channels):
         become(MONITOR)
         cap = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
         cap.bind((name, 0))
-        air, k, hop, told, ok = Air(), -1, 0, 0, list(channels)
+        air, k, hop, told, ok, stay, rounds = Air(), -1, 0, 0, list(channels), 0, 0
         while not stop and ok:
             now = time.time()
             if now >= hop and (len(ok) > 1 or k < 0):
-                k = (k + 1) % len(ok)
+                busy = {v["freq"] for v in air.ap.values()} | {v["freq"] for v in air.sta.values()}
+                if stay in ok:
+                    k = ok.index(stay)
+                else:
+                    for _ in ok:                        # empty channels get a turn every fourth round
+                        k = (k + 1) % len(ok)
+                        rounds += not k
+                        if ok[k] in busy or rounds % 4 == 1:
+                            break
                 try:
                     nl.tune(index, ok[k])
                 except OSError:
                     ok.pop(k)                           # not allowed or not supported here
                     k -= 1
                     continue
-                hop = now + 0.25
+                hop = now + (30 if stay in ok else 1.0 if ok[k] in busy else 0.25)
             ready = select.select([cap, sys.stdin], [], [], 0.05)[0]
-            if sys.stdin in ready and not os.read(0, 100):
-                break
+            if sys.stdin in ready:
+                said = os.read(0, 100).split()
+                if not said:
+                    break
+                stay, hop = int(said[-1]), 0
+                if stay and stay not in ok:
+                    ok.append(stay)
             if cap in ready:
                 try:
                     air.packet(cap.recv(8192), now, ok[k])

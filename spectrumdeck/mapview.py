@@ -36,6 +36,11 @@ def draw_tile(got, z, x, y):
     names = []
 
     def trace(rows, extent, closed):
+        """Paths of a few features each. The window can only draw between two calls into Qt, so none of them may take long."""
+        for i in range(0, len(rows), 12):
+            yield outline(rows[i:i + 12], extent, closed)
+
+    def outline(rows, extent, closed):
         k = TILE * (1 << up) / extent
         ox, oy = (x - (tx << up)) * TILE, (y - (ty << up)) * TILE
         path = QPainterPath()
@@ -56,7 +61,8 @@ def draw_tile(got, z, x, y):
     def area(layer, colour, ok=lambda a: True):
         if layer in found:
             extent, rows = found[layer]
-            p.fillPath(trace([g for a, t, g in rows if t == 3 and ok(a)], extent, True), QColor(colour))
+            for path in trace([g for a, t, g in rows if t == 3 and ok(a)], extent, True):
+                p.fillPath(path, QColor(colour))
 
     def lines(layer, colour, width, ok, dash=False):
         if layer in found:
@@ -64,7 +70,8 @@ def draw_tile(got, z, x, y):
             pen = QPen(QColor(colour), width)
             if dash:
                 pen.setStyle(Qt.PenStyle.DashLine)
-            p.strokePath(trace([g for a, t, g in rows if t == 2 and ok(a)], extent, False), pen)
+            for path in trace([g for a, t, g in rows if t == 2 and ok(a)], extent, False):
+                p.strokePath(path, pen)
     area("earth", LAND)
     area("landuse", GREEN, lambda a: a.get("kind") in GREENS)
     area("landuse", TOWN, lambda a: a.get("kind") in TOWNS)
@@ -97,8 +104,8 @@ def draw_tile(got, z, x, y):
 
 
 class MapView(QWidget):
-    """Drag to move, scroll or + and - to zoom. Follows what it shows until you move it."""
-    drawn = pyqtSignal()
+    """Drag to move, scroll or + and - to zoom. Follows what it shows until you move it. Click a dot to pick it."""
+    drawn, picked = pyqtSignal(), pyqtSignal(object)
 
     def __init__(self, win):
         super().__init__()
@@ -123,6 +130,8 @@ class MapView(QWidget):
             self.bar.append(b)
         self.bar[3].setCheckable(True)
         self.wide = lambda on: None             # set by the page
+        self.pick, self.behind, self.hidden = None, 0, False    # the picked dot; how much of the track is past; keep your place off the screen
+        self.look = None                        # (lat, lon, km across) to open on
         self.track, self.far = None, 400        # a line of (lat, lon) to draw; how near (km) things must be to keep you in view
 
     # ---- tiles, drawn on a thread of their own ----
@@ -195,6 +204,7 @@ class MapView(QWidget):
             self.cx, self.cy, self.scale = (x0 + x1) / 2, (y0 + y1) / 2, min(scale * 0.85, TILE * 2 ** 15)
 
     def follow(self):
+        self.look = None
         self.auto, self.scale = True, 1.0
         if not self.points and not self.me:
             self.home()
@@ -240,8 +250,30 @@ class MapView(QWidget):
             self.cx, self.cy = self.grab[1] - d.x() / self.scale, min(1, max(0, self.grab[2] - d.y() / self.scale))
             self.update()
 
-    def mouseReleaseEvent(self, _):
-        self.grab = None
+    def mouseReleaseEvent(self, ev):
+        still, self.grab = self.grab and (ev.position() - self.grab[0]).manhattanLength() < 6, None
+        if still:
+            near = min(((self.spot(q[1], q[2]) - ev.position()).manhattanLength(), k) for k, q in enumerate(self.points)) if self.points else (99, 0)
+            if near[0] < 28:
+                self.picked.emit(self.points[near[1]][5])
+
+    def line(self, p, places, pen, every=0):
+        """A line over the ground, broken where it leaves one edge of the world map, with arrowheads along it."""
+        path, spots = QPainterPath(), [self.spot(*q) for q in places]
+        for k, q in enumerate(spots):
+            if k and abs(places[k][1] - places[k - 1][1]) < 180:
+                path.lineTo(q)
+            else:
+                path.moveTo(q)
+        p.strokePath(path, pen)
+        for k in range(every, len(spots), every) if every else ():
+            d = spots[k] - spots[k - 1]
+            long = math.hypot(d.x(), d.y())
+            if abs(places[k][1] - places[k - 1][1]) < 180 and long > 0.3:
+                x, y, q = d.x() / long, d.y() / long, spots[k]
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(pen.color())
+                p.drawPolygon(QPolygonF([q + QPointF(5 * x, 5 * y), q + QPointF(-4 * x - 4 * y, -4 * y + 4 * x), q + QPointF(-4 * x + 4 * y, -4 * y - 4 * x)]))
 
     def resizeEvent(self, _):
         x = self.width() - 6
@@ -307,11 +339,20 @@ class MapView(QWidget):
             p.drawText(QPointF(x + 3, h - 4), f"{k * step:g}")
 
     def paintEvent(self, _):
-        from .ui import AMBER, DIM, PANEL, TEXT, font
+        from .ui import AMBER, DIM, GREEN, PANEL, TEXT, font
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor(PANEL))
         w, h = self.width(), self.height()
+        if self.hidden and not self.points:
+            p.setPen(QColor(DIM))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Your place is hidden")
+            return
+        if self.look:                           # done here, once the map has its real size
+            lat, lon, km = self.look
+            self.look, self.auto = None, False
+            self.cx, self.cy = maps.world(lat, lon)
+            self.scale = max(200.0, w * 40075 * math.cos(math.radians(lat)) / km)
         if self.auto:
             self.fit()
         p.setFont(font(12))
@@ -322,9 +363,9 @@ class MapView(QWidget):
             names = []
             if self.points or self.me:
                 self.grid(p)
-        shown = [(self.spot(a, o), name, track, age) for name, a, o, track, age in self.points]
+        shown = [(self.spot(a, o), name, track, age, key, ahead) for name, a, o, track, age, key, ahead in self.points]
         tags = []
-        for q, name, _, _ in shown:                             # these labels win over place names
+        for q, name, *_ in shown:                             # these labels win over place names
             wide = fm.horizontalAdvance(name)
             for box in (QRectF(q.x() + 8, q.y() - 19, wide, 16), QRectF(q.x() + 8, q.y() + 3, wide, 16), QRectF(q.x() - 8 - wide, q.y() - 19, wide, 16),
                         QRectF(q.x() - 8 - wide, q.y() + 3, wide, 16)):
@@ -346,27 +387,25 @@ class MapView(QWidget):
             p.setPen(QColor("#8fb7d6" if kind == "airport" else "#c3c7cf" if size >= 9 else "#8d939e"))
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, name)
         if self.track:
-            pen = QPen(QColor("#7bd88f"), 1.6)
-            path = QPainterPath()
-            for k, (a, o) in enumerate(self.track):
-                q = self.spot(a, o)
-                if k and abs(o - self.track[k - 1][1]) < 180:
-                    path.lineTo(q)
-                else:
-                    path.moveTo(q)
-            p.strokePath(path, pen)
+            if self.behind:
+                self.line(p, self.track[:self.behind + 1], QPen(QColor("#4c7a59"), 1.2, Qt.PenStyle.DashLine))
+            self.line(p, self.track[self.behind:], QPen(QColor(GREEN), 1.4), 16)
         if self.me:
             q = self.spot(*self.me[:2])
             c = QColor("#5ab4ff" if self.me[2] else "#7f8792")
             p.setPen(QPen(QColor("white"), 2))
             p.setBrush(c)
             p.drawEllipse(q, 6, 6)
-        for (q, name, track, age), box in zip(shown, tags):
-            c = QColor(AMBER)
+        for *_, key, ahead in shown:
+            if ahead and key != self.pick:
+                self.line(p, ahead, QPen(QColor("#6cc7dc"), 1), len(ahead) - 1)
+        for (q, name, track, age, key, _), box in zip(shown, tags):
+            c = QColor(GREEN if key == self.pick else AMBER)
             c.setAlpha(255 if age < 30 else 110)
             p.setPen(QPen(c, 2))
             p.setBrush(c)
-            p.drawEllipse(q, 3.5, 3.5)
+            size = 5.5 if key == self.pick else 3.5
+            p.drawEllipse(q, size, size)
             if track is not None:
                 r = math.radians(track)
                 p.drawLine(q, QPointF(q.x() + 16 * math.sin(r), q.y() - 16 * math.cos(r)))
@@ -415,6 +454,13 @@ class MapsBox(Box):
         form.addRow("Around", self.where)
         form.addRow("Area", self.area)
         self.v.addLayout(form)
+        row = QFormLayout()
+        self.opens = QComboBox()
+        self.opens.addItems(["Nearest city", "World", *(n for n, _, _ in CITIES)])
+        self.opens.setCurrentText(win.settings.get("sat_map", "Nearest city"))
+        self.opens.textActivated.connect(lambda n: win.settings.update(sat_map=n))
+        row.addRow("Satellite map opens on", self.opens)
+        self.v.addLayout(row)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
@@ -547,6 +593,11 @@ class SkyChart(QWidget):
         p.setPen(QColor(DIM))
         for t, dx, dy in (("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0)):
             p.drawText(QRectF(c.x() + dx * (r + 11) - 10, c.y() + dy * (r + 11) - 9, 20, 18), Qt.AlignmentFlag.AlignCenter, t)
+        p.setFont(font(10))
+        for t, k in (("overhead", 0), ("60°", 1 / 3), ("30°", 2 / 3), ("horizon", 1)):       # down to the south-east, clear of the letters
+            q = QPointF(c.x() + r * k * 0.707, c.y() + r * k * 0.707)
+            p.drawText(QRectF(q.x() + 4, q.y() + 1, 60, 14), Qt.AlignmentFlag.AlignLeft, t)
+        p.drawEllipse(c, 1.5, 1.5)
 
     def paintEvent(self, _):
         from .ui import AMBER, CMAP, DIM, GREEN, PANEL, TEXT, font
@@ -648,3 +699,70 @@ class OrbitChart(SkyChart):
         near = min(self.spots, key=lambda s: (s[0] - ev.position()).manhattanLength(), default=None)
         if near and (near[0] - ev.position()).manhattanLength() < 28:
             self.picked.emit(near[1])
+
+
+class TripChart(QWidget):
+    """The GPS tab's corner: how strong each satellite is, height and speed over time, and the trip so far."""
+
+    def __init__(self, gps):
+        super().__init__()
+        self.gps = gps
+
+    def paintEvent(self, _):
+        from .ui import CMAP, DIM, LINE as EDGE, PANEL, TEXT, font
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        p.fillRect(self.rect(), QColor(PANEL))
+        with self.gps.lock:
+            sats = [s for s in self.gps.satellites() if s["db"]][:24]
+            log = list(self.gps.log)[-3600:]
+        side = 190                                              # the column of figures
+        wide, cut = w - side - 20, h * 0.46
+        p.setFont(font(11))
+        p.setPen(QColor(DIM))
+        p.drawText(QPointF(10, 15), "Satellite signal, dB")
+        if sats:
+            step = min(26.0, wide / len(sats))
+            for k, s in enumerate(sats):
+                x, v = 10 + k * step, min(1, s["db"] / 50)
+                box = QRectF(x, 22 + (cut - 40) * (1 - v), step - 4, (cut - 40) * v)
+                c = QColor.fromRgba(int(CMAP[int(70 + 170 * min(1, s["db"] / 45))]))
+                c.setAlpha(255 if s["used"] else 90)            # faint: heard, but not used for the position
+                p.fillRect(box, c)
+                p.setPen(QColor(TEXT if s["used"] else DIM))
+                p.setFont(font(10))
+                p.drawText(QRectF(x - 4, cut - 17, step + 4, 14), Qt.AlignmentFlag.AlignCenter, str(s["n"]))
+        else:
+            p.drawText(QRectF(10, 20, wide, cut - 30), Qt.AlignmentFlag.AlignCenter, "None heard yet")
+        high = (h - cut) / 2
+        for n, (title, col, unit, least) in enumerate((("Height", 3, "m", 20), ("Speed", 4, "km/h", 5))):
+            top = cut + n * high
+            p.setPen(QColor(EDGE))
+            p.drawLine(QPointF(10, top + high - 5), QPointF(10 + wide, top + high - 5))
+            got = [(q[0], q[col]) for q in log if q[col] is not None]
+            p.setFont(font(11))
+            p.setPen(QColor(DIM))
+            p.drawText(QPointF(10, top + 12), f"{title}, {unit}" + (f", last {max(1, (got[-1][0] - got[0][0]) / 60):.0f} min" if len(got) > 1 else ""))
+            if len(got) < 2:
+                continue
+            got = got[::max(1, len(got) // 400)] + got[-1:]
+            lo, hi = min(v for _, v in got), max(v for _, v in got)
+            p.drawText(QRectF(10, top + 1, wide, 14), Qt.AlignmentFlag.AlignRight, f"{lo:.0f} to {hi:.0f}")
+            if col == 4:
+                lo = 0
+            mid, half = (lo + hi) / 2, max(hi - lo, least) / 2
+            if col == 4:
+                mid = half
+            t0, t1 = got[0][0], max(got[-1][0], got[0][0] + 60)
+            p.setPen(QPen(QColor("#6cc7dc"), 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolyline(QPolygonF([QPointF(10 + (t - t0) / (t1 - t0) * wide, top + high - 7 - (v - mid + half) / (2 * half) * (high - 25)) for t, v in got]))
+        y = 6
+        for label, v in self.gps.trip():
+            p.setFont(font(12))
+            p.setPen(QColor(DIM))
+            p.drawText(QRectF(w - side, y, 95, 20), Qt.AlignmentFlag.AlignVCenter, label)
+            p.setPen(QColor(TEXT))
+            p.drawText(QRectF(w - side + 97, y, side - 100, 20), Qt.AlignmentFlag.AlignVCenter, v)
+            y += min(26, (h - 10) / 6)

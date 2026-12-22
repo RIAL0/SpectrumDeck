@@ -7,6 +7,7 @@ import numpy as np
 from scipy import signal
 
 from .dsp import Fir
+from .names import airline, registration
 from .signals import Source, clock
 
 LUT = (np.arange(256) - 127.4).astype(np.float32) / 128
@@ -48,9 +49,13 @@ class Tracks(Source):
         return [v["id"] for v in self.items()]
 
     def points(self):
-        """[(label, lat, lon, heading, age)] for the map."""
+        """[(label, lat, lon, heading, age, key, line ahead)] for the map."""
         t = time.time()
-        return [(v.get("name") or v["id"], v["lat"], v["lon"], v.get("track"), t - v["t"]) for v in self.items() if "lat" in v]
+        return [(v.get("name") or self.label(v["id"]), v["lat"], v["lon"], v.get("track"), t - v["t"], v["id"], None) for v in self.items() if "lat" in v]
+
+    @staticmethod
+    def label(key):
+        return key
 
 
 # ---------------------------------------------------------------- ADS-B
@@ -66,6 +71,7 @@ def crc_table(n):
 
 
 CRC = {56: crc_table(56), 112: crc_table(112)}
+FLIP = {int(v): k for k, v in enumerate(CRC[112]) if k >= 5}      # the one wrong bit that leaves each remainder
 CALL = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ##### ###############0123456789######"
 COUNTRY = ((0x7C0000, 0x7FFFFF, "Australia"), (0xC80000, 0xC87FFF, "New Zealand"), (0xA00000, 0xAFFFFF, "United States"),
            (0x400000, 0x43FFFF, "United Kingdom"), (0x3C0000, 0x3FFFFF, "Germany"), (0x380000, 0x3BFFFF, "France"),
@@ -114,7 +120,7 @@ def squawk(b):
 
 
 class Adsb(Tracks):
-    columns = ("Flight", "ICAO", "Registered in", "Altitude", "Speed", "Heading", "Climb", "Position", "Squawk", "Signal",
+    columns = ("Flight", "Airline", "Aircraft", "ICAO", "Registered in", "Altitude", "Speed", "Heading", "Climb", "Position", "Squawk", "Signal",
                "Messages", "Last seen")
     listening = "Listening for aircraft on 1090 MHz"
     FS = 2000000
@@ -157,6 +163,10 @@ class Adsb(Tracks):
         syn = np.where(long, np.bitwise_xor.reduce(np.where(bits, CRC[112], 0), axis=1),
                        np.bitwise_xor.reduce(np.where(bits[:, :56], CRC[56], 0), axis=1))
         good = (np.isin(df, (17, 18)) & (syn == 0)) | ((df == 11) & (syn < 80)) | np.isin(df, (4, 5, 20, 21))
+        for k in np.flatnonzero(np.isin(df, (17, 18)) & (syn != 0)):
+            if int(syn[k]) in FLIP:                         # a weak message with one bad bit can be repaired
+                bits[k, FLIP[int(syn[k])]] ^= True
+                good[k] = True
         for k in np.flatnonzero(good):
             peak = float(high[at[k]] * 1.5)
             yield int(at[k]), (bits[k], int(df[k]), int(syn[k])), 20 * math.log10(max(peak, 1e-4))
@@ -170,7 +180,7 @@ class Adsb(Tracks):
             old = self.seen.get(key)
             if df not in (11, 17, 18) and (old is None or t - old["t"] > 60):
                 return False                                        # can't be told from noise
-            if df == 11 and old is None and syn:
+            if df in (11, 17, 18) and old is None and syn:          # damaged: only trusted for aircraft already known
                 return False
             a = self.seen.setdefault(key, {"id": key, "first": t, "n": 0, "cpr": {}})
             a.update(t=t, n=a["n"] + 1, level=level)
@@ -180,7 +190,11 @@ class Adsb(Tracks):
                     a["alt"] = alt
             elif df in (5, 21):
                 a["squawk"] = squawk(b[19:32])
-            elif df in (17, 18):
+            if df in (20, 21) and number(b[32:40]) == 0x20:         # radar asked for the flight name
+                name = "".join(CALL[number(b[40 + 6 * k:46 + 6 * k])] for k in range(8))
+                if "#" not in name and name.strip():
+                    a["name"] = name.strip()
+            if df in (17, 18):
                 self.extended(a, b[32:88], t)
             place = sum("lat" in v for v in self.seen.values())
             self.note = f"{len(self.seen)} aircraft, {place} with a position"
@@ -232,6 +246,10 @@ class Adsb(Tracks):
         return next((n for lo, hi, n in COUNTRY if lo <= v <= hi), "")
 
     @staticmethod
+    def label(key):
+        return registration(key) or key
+
+    @staticmethod
     def texts(a):
         return dict(
             alt="On ground" if a.get("ground") else f"{a['alt']:,} ft" if "alt" in a else "",
@@ -243,7 +261,7 @@ class Adsb(Tracks):
         out = []
         for a in self.items():
             x = self.texts(a)
-            out.append((a.get("name", ""), a["id"], self.country(a["id"]), x["alt"], x["speed"], x["track"], x["climb"], x["pos"],
+            out.append((a.get("name", "not sent yet"), airline(a.get("name"))[0], registration(a["id"]), a["id"], self.country(a["id"]), x["alt"], x["speed"], x["track"], x["climb"], x["pos"],
                         a.get("squawk", ""), f"{a['level']:.0f} dBFS", a["n"], clock(a["t"])))
         return out
 
@@ -252,7 +270,9 @@ class Adsb(Tracks):
         if not a:
             return []
         x = self.texts(a)
-        return [("Flight", a.get("name", "")), ("ICAO address", a["id"]), ("Registered in", self.country(a["id"])),
+        who, usual = airline(a.get("name"))
+        return [("Flight", a.get("name", "not sent yet")), ("Airline", who), ("Ticket number", f"probably {usual}" if usual else ""),
+                ("Aircraft", registration(a["id"])), ("ICAO address", a["id"]), ("Registered in", self.country(a["id"])),
                 ("Type of aircraft", a.get("category", "")), ("Emergency", a.get("emergency", "")), ("Altitude", x["alt"]),
                 ("Ground speed", x["speed"] + (f" ({a['speed'] * 1.852:.0f} km/h)" if x["speed"] else "")), ("Heading", x["track"]),
                 ("Climb", x["climb"]), ("Position", x["pos"]), ("Squawk", a.get("squawk", "")), ("Signal", f"{a['level']:.0f} dBFS"),

@@ -272,6 +272,9 @@ def serve():
             return
 
 
+BEHIND = 40             # points of the picked satellite's track that lie behind it
+
+
 class Satellites(Source):
     columns = ("Satellite", "Now", "Direction", "Next", "Highest", "Distance", "Altitude", "Speed", "Sunlight", "Radio to try")
 
@@ -369,11 +372,13 @@ class Satellites(Source):
             some = self.sums.at([v["k"] for v in shown], t + np.arange(-180, 301, 30), place)
             for v, e, a in zip(shown, some["el"], some["az"]):
                 v["trail"] = list(zip(e.tolist(), a.tolist()))
+            for v, a, b in zip(shown, *some["below"][:2]):          # the ground it covers in the next five minutes
+                v["ahead"] = list(zip(a[6:].tolist(), b[6:].tolist()))
         path = track = None
         v = next((v for v in out if v["id"] == self.pick), None)
         if v:
             loop = min(86400, self.loop[v["k"]])                    # one trip around, in seconds
-            a, b, _ = self.sums.at([v["k"]], t + np.linspace(-0.25 * loop, loop, 200))["below"]
+            a, b, _ = self.sums.at([v["k"]], t + np.linspace(-0.25 * loop, loop, 5 * BEHIND + 1))["below"]
             track = list(zip(a[0].tolist(), b[0].tolist()))
             if v["next"]:
                 a, b = v["next"][0] or t - 1200, v["next"][1] or t + 7200
@@ -469,7 +474,7 @@ class Satellites(Source):
     def points(self):
         """For the map: what is overhead, and the picked one."""
         up = sorted((v for v in self.listed() if v["el"] > 0 or v["id"] == self.pick), key=lambda v: v["id"] != self.pick)
-        return [(v["name"] if n < 40 else "", v["lat"], v["lon"], None, 0) for n, v in enumerate(up)]
+        return [(v["name"] if n < 40 else "", v["lat"], v["lon"], None, 0, v["id"], v.get("ahead")) for n, v in enumerate(up)]
 
 
 if __name__ == "__main__":

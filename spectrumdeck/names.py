@@ -1,5 +1,7 @@
 """Turns addresses and codes into names: network makers, Bluetooth companies, services and what a device probably is."""
+import csv
 import functools
+import os
 import re
 import uuid
 
@@ -104,3 +106,35 @@ def bluetooth(makers, services, icon):
         if not what and s in short:
             what = s
     return what or icon.replace("-", " ").capitalize(), ", ".join(dict.fromkeys(who)), more
+
+
+# ---------------------------------------------------------------- aircraft
+@functools.lru_cache(1)
+def _airlines():
+    """{ICAO designator: (IATA designator, name)}. The table comes from Wikidata, which is free to reuse."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "airlines.csv"), encoding="utf-8", newline="") as f:
+            return {r[0]: (r[1], r[2]) for r in csv.reader(f) if len(r) == 3}
+    except OSError:
+        return {}
+
+
+@functools.lru_cache(2048)
+def airline(call):
+    """(airline, usual flight number) from the callsign an aircraft sends, such as QFA9 for Qantas QF9. Blank when unknown."""
+    m = re.fullmatch(r"([A-Z]{3})(\d[0-9A-Z]{0,4})", call or "")
+    if m:
+        short, name = _airlines().get(m[1], ("", ""))
+        return name, f"{short}{int(m[2])}" if short and m[2].isdigit() else ""
+    if re.fullmatch(r"FD\d+[A-Z]?", call or ""):
+        return "Royal Flying Doctor Service", ""
+    return "Police" if re.fullmatch(r"POL\d+", call or "") else "", ""
+
+
+def registration(key):
+    """An Australian aircraft's registration, which its ICAO address spells out. Blank for other countries."""
+    n = int(key, 16) - 0x7C0000
+    if not 0 <= n < 36 ** 3:
+        return ""
+    s = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    return f"VH-{s[n // 1296]}{s[n // 36 % 36]}{s[n % 36]}"

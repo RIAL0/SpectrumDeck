@@ -122,12 +122,21 @@ def bluetooth_adapters(root="/sys/class/bluetooth"):
     return [(n, label) for _, label, n in out]
 
 
+def unhide(addr, known):
+    """What to call a network that hides its name: the name if a device was heard joining it, or the box it seems to be in.
+    One box numbers its networks almost alike, so two addresses that share the middle four bytes probably belong together."""
+    if known.get(addr):
+        return known[addr]
+    kin = next((n for a, n in sorted(known.items()) if a[3:14] == addr[3:14]), None)
+    return f"(hidden, same box as {kin})" if kin else "(hidden)"
+
+
 class Wifi(Source):
     columns = ("Network", "Channel", "MHz", "Width", "Signal", "Security", "Access point", "Adapter", "Last seen", "Maker", "Speed")
 
     def __init__(self):
         super().__init__()
-        self.seen, self.radios = {}, []
+        self.seen, self.radios, self.heard = {}, [], {}         # heard: hidden names that monitor mode picked up
 
     def use(self, radios):
         with self.lock:
@@ -183,7 +192,9 @@ class Wifi(Source):
 
     def networks(self):
         with self.lock:
-            return sorted(self.seen.values(), key=lambda v: -v["signal"])
+            known = {**self.heard, **{v["bssid"]: v["ssid"] for v in self.seen.values() if v["ssid"] != "(hidden)"}}
+            return sorted((dict(v, ssid=unhide(v["bssid"], known)) if v["ssid"] == "(hidden)" else v for v in self.seen.values()),
+                          key=lambda v: -v["signal"])
 
     def rows(self):
         return [(v["ssid"], v["chan"], v["freq"], f"{v['width']} MHz", f"{v['signal']} %", v["security"], v["bssid"], v["adapter"],
@@ -193,10 +204,10 @@ class Wifi(Source):
         return [(v["adapter"], v["bssid"]) for v in self.networks()]
 
     def details(self, key):
-        v = self.seen.get(key)
+        v = next((v for v in self.networks() if (v["adapter"], v["bssid"]) == key), None)
         if not v:
             return []
-        same = sorted({f"{x['chan']} ({x['bssid'][-5:]})" for x in self.networks() if x["ssid"] == v["ssid"] and x["ssid"] != "(hidden)"})
+        same = sorted({f"{x['chan']} ({x['bssid'][-5:]})" for x in self.networks() if x["ssid"] == v["ssid"] and not x["ssid"].startswith("(hidden")})
         return [("Network", v["ssid"]), ("Access point", v["bssid"]), ("Maker", names.maker(v["bssid"])),
                 ("Channel", f"{v['chan']} at {v['freq']} MHz, {v['width']} MHz wide"), ("Signal", f"{v['signal']} %, best {v['best']} %"),
                 ("Top speed", v["rate"]), ("Security", v["security"]), ("WPA settings", v["wpa"].replace("_", " ")),
@@ -211,7 +222,8 @@ class Monitor(Source):
 
     def __init__(self):
         super().__init__()
-        self.radio, self.data = None, {"ap": {}, "sta": {}, "frames": {}}
+        self.radio, self.data, self.helper = None, {"ap": {}, "sta": {}, "frames": {}}, None
+        self.heard, self.names, self.rate, self.last, self.held = {}, {}, 0.0, (0.0, 0), 0   # heard: names of networks that hide them
 
     def run(self):
         if not self.radio:
@@ -222,9 +234,12 @@ class Monitor(Source):
         helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor.py")
         root = ["sudo", "-n"] if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0 else ["pkexec"]
         self.note = "Switching to monitor mode"
+        self.data, self.last, self.rate, self.held = {"ap": {}, "sta": {}, "frames": {}}, (0.0, 0), 0.0, 0
         p = subprocess.Popen([*root, "/usr/bin/python3", helper, self.radio], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
-        threading.Thread(target=lambda: (self.halt.wait(), p.stdin.close()), daemon=True).start()
+        self.helper = p
+        halt = self.halt
+        threading.Thread(target=lambda: (halt.wait(), p.stdin.close()), daemon=True).start()
         err = deque(maxlen=20)
         threading.Thread(target=lambda: err.extend(p.stderr), daemon=True).start()
         for line in p.stdout:
@@ -237,28 +252,53 @@ class Monitor(Source):
     def take(self, d):
         with self.lock:
             self.data = d
-            f = d["frames"]
-            self.note = (f"Monitor mode, now on {d['mhz']} MHz of {d['channels']} channels: {len(d['ap'])} access points, {len(d['sta'])} "
-                         f"devices, {sum(f.values()):,} frames")
+            t, n = time.time(), sum(d["frames"].values())
+            if self.last[0]:
+                self.rate += ((n - self.last[1]) / max(0.2, t - self.last[0]) - self.rate) * 0.3
+            self.last = t, n
+            self.heard.update({k: v["ssid"] for k, v in d["ap"].items() if v.get("told") and v.get("ssid")})
+            self.names = {**self.heard, **{k: v["ssid"] for k, v in d["ap"].items() if v.get("ssid")}}
+            hid = [k for k, v in d["ap"].items() if not self.names.get(k)]
+            self.note = (f"Monitor mode is on. {self.where()}. {len(hid)} networks hide their name. A name appears when a device joins while "
+                         "this is listening. Click a network to stay on its channel")
             self.changed += 1
+
+    def where(self):
+        d = self.data
+        return f"Staying on {self.held} MHz" if self.held else f"Now on {d.get('mhz', '-')} MHz, stepping through {d.get('channels', 0)} channels"
+
+    def stay(self, mhz):
+        """Listen on one channel only, or 0 to step through them all again."""
+        self.held = mhz
+        try:
+            self.helper.stdin.write(f"{mhz}\n")
+            self.helper.stdin.flush()
+        except (AttributeError, OSError, ValueError):
+            pass                                    # not running
+
+    def counts(self):
+        """(devices, networks, frames, frames a second) for the banner."""
+        with self.lock:
+            d = self.data
+            return sum(k not in d["ap"] for k in d["sta"]), len(d["ap"]), sum(d["frames"].values()), self.rate
 
     def entries(self):
         with self.lock:
             d = self.data
         ap = [dict(v, addr=k, is_ap=True) for k, v in d["ap"].items()]
         sta = [dict(v, addr=k, is_ap=False) for k, v in d["sta"].items() if k not in d["ap"]]
-        return sorted(ap, key=lambda v: -(v["sig"] or -200)) + sorted(sta, key=lambda v: -(v["sig"] or -200))
+        return sorted(sta, key=lambda v: -(v["sig"] or -200)) + sorted(ap, key=lambda v: -(v["sig"] or -200))     # devices first: a normal scan can't show them
 
     def networks(self):
         """For the channel chart, with dBm turned into the 0-100 scale NetworkManager uses."""
-        return [dict(ssid=v.get("ssid") or "(hidden)", bssid=v["addr"], freq=v["freq"], width=v.get("width", 20),
+        return [dict(ssid=v.get("ssid") or unhide(v["addr"], self.names), bssid=v["addr"], freq=v["freq"], width=v.get("width", 20),
                      signal=max(3, min(100, 2 * ((v["sig"] or -95) + 100)))) for v in self.entries() if v["is_ap"] and time.time() - v["t"] < 60]
 
     def keys(self):
         return [v["addr"] for v in self.entries()]
 
     def name_of(self, addr):
-        return self.data["ap"].get(addr, {}).get("ssid") or addr
+        return self.names.get(addr) or addr
 
     def members(self, addr):
         return [k for k, v in self.data["sta"].items() if v["ap"] == addr]
@@ -269,7 +309,7 @@ class Monitor(Source):
             sig = f"{v['sig']} dBm" if v["sig"] is not None else ""
             chan = str((v["freq"] - 2407) // 5 if v["freq"] < 2484 else 14 if v["freq"] == 2484 else (v["freq"] - 5000) // 5)
             if v["is_ap"]:
-                out.append(("Access point", v.get("ssid") or "(hidden)", sig, chan, v["freq"], v["security"], v["addr"],
+                out.append(("Access point", v.get("ssid") or unhide(v["addr"], self.names), sig, chan, v["freq"], v["security"], v["addr"],
                             names.maker(v["addr"]), "", v["beacons"] + v["data"], len(self.members(v["addr"])), clock(v["t"])))
             else:
                 out.append(("Device", "", sig, chan, v["freq"], "", v["addr"], names.maker(v["addr"]),
@@ -287,7 +327,7 @@ class Monitor(Source):
                     ("Access point", v["ap"]), ("Looking for", ", ".join(v["asks"])), ("Signal", sig), ("Heard on", f"{v['freq']} MHz"),
                     ("Frames", f"{v['frames']:,}"), ("Data frames", f"{v['data']:,}"), ("Data size", f"{v['bytes'] / 1024:,.0f} KB"), *seen]
         up = v["uptime"]
-        return [("Network", v.get("ssid") or "(hidden)"), ("Access point", key), ("Maker", names.maker(key)), ("Signal", sig),
+        return [("Network", v.get("ssid") or unhide(key, self.names)), ("Name", "hidden, but a device said it while joining" if v.get("told") else ""), ("Access point", key), ("Maker", names.maker(key)), ("Signal", sig),
                 ("Channel", f"{v['freq']} MHz, {v['width']} MHz wide"), ("Generation", v["phy"]), ("Security", v["security"]),
                 ("Cipher", v.get("cipher", "")), ("Protected management", v.get("pmf", "")), ("WPS button", "yes" if v.get("wps") else "no"),
                 ("Country", v.get("country", "")), ("Running for", f"{up // 86400} d {up % 86400 // 3600} h"),
@@ -403,12 +443,24 @@ class Bluetooth(Source):
 class Packets(Source):
     def __init__(self):
         super().__init__()
-        self.log = deque(maxlen=HEARD)
+        self.log, self.ids, self.count = deque(maxlen=HEARD), deque(maxlen=HEARD), 0
 
-    def add(self, row):
+    def number(self):
+        self.count += 1
+        return self.count
+
+    def add(self, row, key=None):
         with self.lock:
             self.log.appendleft(row)
+            self.ids.appendleft(key or self.number())
             self.changed += 1
+
+    def keys(self):
+        with self.lock:
+            return list(self.ids)
+
+    def details(self, key):
+        return list(zip(self.columns, dict(zip(self.keys(), self.rows())).get(key, ())))
 
     def rows(self):
         with self.lock:
@@ -692,6 +744,7 @@ class Voice(Packets):
     """Log of airband transmissions the scanner stops on. The signals page fills it in."""
     columns = ("Time", "Channel", "MHz", "Lasted", "Best signal", "Note")
     live, beat = None, 0.0
+    steady = {}             # the scanner's list of carriers without a voice
 
     def run(self):
         self.note, self.live, self.beat = "Scanning the airband", None, 0.0
@@ -704,12 +757,15 @@ class Voice(Packets):
         if v and (c is not v["c"] or t - v["last"] > 2.5):
             if v["last"] - v["t"] > 0.3:
                 self.add((clock(v["t"]), v["c"].name, f"{v['c'].freq / 1e6:.3f}", f"{v['last'] - v['t']:.1f} s", f"{v['snr']:.0f} dB",
-                          v["c"].comment))
-                self.note = f"{len(self.log)} transmissions, last on {v['c'].name}"
+                          "Steady signal, no voice" if self.steady.get(v["c"].freq, (0, 0))[1] >= v["t"] else v["c"].comment), v["id"])
+                self.note = f"{len(self.log)} signals, last on {v['c'].name}"
+                old = sorted(f for f, (_, when) in self.steady.items() if t - when < 300)
+                if old:
+                    self.note += ". Passing over steady signals without a voice: " + ", ".join(f"{f / 1e6:.3f}" for f in old)
             self.live = v = None
         if c is not None and opened:
             if v is None:
-                self.live = v = {"c": c, "t": t, "snr": snr, "last": t}
+                self.live = v = {"c": c, "t": t, "snr": snr, "last": t, "id": self.number()}
             v["last"], v["snr"] = t, max(v["snr"], snr)
         if self.live and t - self.beat > 1:
             self.beat, self.changed = t, self.changed + 1
@@ -724,6 +780,10 @@ class Voice(Packets):
         now_ = [(clock(v["t"]), v["c"].name, f"{v['c'].freq / 1e6:.3f}", f"{v['last'] - v['t']:.0f} s so far", f"{v['snr']:.0f} dB",
                  v["c"].comment)] if v else []
         return now_ + super().rows()
+
+    def keys(self):
+        v = self.live
+        return ([v["id"]] if v else []) + super().keys()
 
 
 # ---------------------------------------------------------------- LoRa, on the AIO v2's SX1262

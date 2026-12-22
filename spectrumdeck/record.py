@@ -156,6 +156,13 @@ def save_table(name, header, rows):
     return p
 
 
+def save_text(name, ext, text):
+    p = unique(os.path.join(folder("Logs"), f"{stamp()} {safe(name)}.{ext}"))
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+    return p
+
+
 def listing():
     """[(kind, name, path, size, mtime)], newest first. A SigMF pair is one entry."""
     out = []

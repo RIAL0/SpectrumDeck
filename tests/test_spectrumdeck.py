@@ -191,6 +191,43 @@ class ScanNext(Scanner):
         self.assertEqual((e.scan["i"], e.scan["skip"]), (0, set()))     # back on the next pass
 
 
+    def steady(self, loud, level=lambda k: 15.0, n=400):
+        """Which channel the scan holds, block by block, while channel 0 has a signal whose loudness is loud(k)."""
+        e, held = self.engine([ch.Channel("a", 120e6, "AM"), ch.Channel("b", 120.3e6, "AM")]), []
+        for k in range(n):
+            e._scan_step({0: level(k), 1: 0.0}, loud(k))
+            held.append(e.scan["i"])
+        return e, held
+
+    def test_a_bare_carrier_is_passed_over(self):
+        e, held = self.steady(lambda k: 0.25 + 0.01 * np.sin(k))
+        self.assertIn(0, held)
+        self.assertLess(held.count(0), 110)                     # about 4 s, once
+        self.assertIsNone(held[-1])
+        self.assertIn(120e6, e.steady)
+        self.assertEqual(e.scan["skip"], set())                 # not skipped for good
+        for _ in range(4):
+            e._scan_step({0: 21.0, 1: 0.0}, 0.2)
+        self.assertEqual(e.scan["i"], 0)                        # somebody stronger talks on the same channel
+
+    def test_a_bare_carrier_is_heard_again_later(self):
+        e, _ = self.steady(lambda k: 0.25)
+        e.steady = {f: (v, t - 301) for f, (v, t) in e.steady.items()}
+        for _ in range(4):
+            e._scan_step({0: 15.0, 1: 0.0}, 0.2)
+        self.assertEqual(e.scan["i"], 0)
+
+    def test_a_weak_carrier_that_comes_and_goes(self):
+        e, held = self.steady(lambda k: 0.25, lambda k: 9.0 if k % 90 < 40 else 0.0, 700)
+        self.assertIn(120e6, e.steady)
+        self.assertIsNone(held[-1])
+
+    def test_speech_is_never_passed_over(self):
+        e, held = self.steady(lambda k: 0.2 * (1 + 0.25 * np.sin(k / 7)))
+        self.assertEqual((held[-1], e.steady), (0, {}))
+        e, held = self.steady(lambda k: 0.3 if k % 60 < 40 else 0.05)       # words with pauses
+        self.assertEqual((held[-1], e.steady), (0, {}))
+
     def test_am_broadcast_does_not_park_the_scan(self):
         e = self.engine([ch.Channel("a", 774e3, "AM"), ch.Channel("b", 855e3, "AM")])
         heard = set()
@@ -443,6 +480,17 @@ def sixbit(s):
     return "".join(f"{(ord(c) - 48) - (8 if ord(c) - 48 > 40 else 0):06b}" for c in s)
 
 
+class Flights(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(names.airline("QFA009"), ("Qantas Airways", "QF9"))
+        self.assertEqual(names.airline("JST51K"), ("Jetstar Airways", ""))      # letters: not the number on the ticket
+        self.assertEqual(names.airline("FD421")[0], "Royal Flying Doctor Service")
+        for odd in ("", None, "OQA", "ZZZ", "N123AB", "1234"):
+            self.assertEqual(names.airline(odd), ("", ""))
+        self.assertEqual((names.registration("7C4920"), names.registration("7C0000"), names.registration("4840D6"), names.registration("7FFFFF")),
+                         ("VH-OQA", "VH-AAA", "", ""))
+
+
 class AirSea(unittest.TestCase):
     """Published example messages, turned into radio signals and decoded again."""
 
@@ -460,6 +508,19 @@ class AirSea(unittest.TestCase):
             a.block(raw[k:k + 1000], a.FS)
         return a
 
+    def test_one_bad_bit_is_repaired_for_a_known_aircraft(self):
+        good, hurt = "8D4840D6202CC371C32CE0576098", f"{int('8D4840D6202CC371C32CE0576098', 16) ^ 1 << 40:028X}"
+        self.assertEqual(self.adsb([hurt]).seen, {})
+        a = self.adsb([good, hurt])
+        self.assertEqual((a.seen["4840D6"]["n"], a.seen["4840D6"]["name"]), (2, "KLM1023"))
+
+    def test_flight_name_from_a_radar_reply(self):
+        a = self.adsb(["8D4840D6202CC371C32CE0576098"])
+        a.seen["4840D6"].pop("name")
+        bits = f"{int('A0001838201584F23468207CDFA5', 16):0112b}"          # a published example: EXS2MF
+        a.message((np.array([b == "1" for b in bits]), 20, 0x4840D6), -20)
+        self.assertEqual(a.seen["4840D6"]["name"], "EXS2MF")
+
     def test_adsb(self):
         a = self.adsb(["8D4840D6202CC371C32CE0576098", "8D40621D58C386435CC412692AD6", "8D40621D58C382D690C8AC2863A7",
                        "8D485020994409940838175B284F"])
@@ -472,6 +533,9 @@ class AirSea(unittest.TestCase):
         self.assertEqual((round(v["speed"]), round(v["track"]), v["climb"]), (159, 183, -832))
         self.assertEqual(len(a.rows()[0]), len(a.columns))
         self.assertEqual((a.country("7C1234"), a.country("4840D6")), ("Australia", "Netherlands"))
+        row = dict(zip(a.columns, a.rows()[a.keys().index("4840D6")]))
+        self.assertIn("KLM", row["Airline"])
+        self.assertEqual(dict(a.details("4840D6"))["Ticket number"], "probably KL1023")
         self.assertTrue(a.details("40621D"))
 
     def test_adsb_ignores_damage_and_noise(self):
@@ -574,8 +638,30 @@ class MonitorMode(unittest.TestCase):
         m = signals.Monitor()
         m.take({"ap": a.ap, "sta": a.sta, "frames": a.frames, "mhz": 2437, "channels": 3})
         self.assertEqual([len(r) for r in m.rows()], [len(m.columns)] * 2)
-        self.assertEqual(m.rows()[1][8], "Net")
+        self.assertEqual(m.rows()[0][8], "Net")                 # devices come first
         self.assertTrue(all(m.details(k) for k in m.keys()))
+
+
+    def test_hidden_name_heard_when_a_device_joins(self):
+        el = lambda t, v: bytes([t, len(v)]) + v
+        quiet = b"\x80\0\0\0" + b"\xff" * 6 + self.AP * 2 + b"\0\0" + struct.pack("<QHH", 1, 100, 0x11) + el(0, b"") + el(3, b"\x06")
+        join = b"\0\0\0\0" + self.AP + self.DEV + self.AP + b"\0\0" + bytes(4) + el(0, b"Attic")
+        again = b"\x20\0\0\0" + self.AP + self.DEV + self.AP + b"\0\0" + bytes(10) + el(0, b"Attic")
+        for f in (join, again):
+            a = monitor.Air()
+            a.packet(self.tap(quiet), 1, 2437)
+            self.assertFalse(a.ap["00:11:22:33:44:55"].get("ssid"))
+            a.packet(self.tap(f), 2, 2437)
+            a.packet(self.tap(quiet), 3, 2437)                  # the next beacon must not wipe it
+            self.assertEqual(a.ap["00:11:22:33:44:55"]["ssid"], "Attic")
+        m, w = signals.Monitor(), signals.Wifi()
+        m.take({"ap": a.ap, "sta": a.sta, "frames": a.frames, "mhz": 2437, "channels": 3})
+        self.assertEqual(m.heard, {"00:11:22:33:44:55": "Attic"})
+        w.heard = m.heard
+        w.parse(":00\\:11\\:22\\:33\\:44\\:55:6:2437 MHz:20 MHz:70:WPA2\n:02\\:11\\:22\\:33\\:44\\:56:6:2437 MHz:20 MHz:60:WPA2\n"
+                ":0A\\:00\\:00\\:00\\:00\\:01:6:2437 MHz:20 MHz:50:WPA2")
+        self.assertEqual([r[0] for r in w.rows()], ["Attic", "(hidden, same box as Attic)", "(hidden)"])
+        self.assertTrue(all(w.details(k) for k in w.keys()))
 
 
 class Names(unittest.TestCase):
@@ -695,6 +781,45 @@ class GpsText(unittest.TestCase):
         self.assertEqual(g.rows()[1][2], "not heard")
         self.assertTrue(g.details(("GPS", 5)))
 
+    def test_trip(self):
+        g = gps.Gps()
+        t = 1000.0
+        for k in range(121):                                        # standing still, wandering by a few metres
+            g.travel(t + k, {"lat": -33.86 + 2e-5 * (k % 2), "lon": 151.2, "alt": 20.0, "speed": 0.4, "hdop": 1.0})
+        self.assertEqual(g.km, 0)
+        for k in range(1, 361):                                     # then 2 km north at 20 km/h
+            g.travel(t + 120 + k, {"lat": -33.86 + k / 360 * 2 / 111.2, "lon": 151.2, "alt": 20.0, "speed": 20.0, "hdop": 1.0})
+        self.assertAlmostEqual(g.km, 2, delta=0.05)
+        self.assertEqual((g.top, len(g.log)), (20.0, 481))
+        cut = gps.trimmed(list(g.log))
+        self.assertTrue(cut and all(maps.distance(q[1:3], e[1:3])[0] > 0.5 for q in cut for e in (g.log[0], g.log[-1])))
+        text = gps.gpx(cut)
+        self.assertEqual(text.count("<trkpt"), len(cut))
+        import xml.etree.ElementTree as ET
+        ET.fromstring(text.encode())
+        self.assertEqual(gps.trimmed(list(g.log)[:100]), [])
+        g.reset_trip()
+        self.assertEqual((g.km, len(g.log)), (0, 0))
+
+    def test_sun(self):
+        """Against published times, compared as UTC so the computer's time zone doesn't matter."""
+        noon = 1782007200                                           # 21 June 2026, 02:00 UTC: midday in Sydney
+        for (lat, lon), t, rise, set_ in (((-33.8688, 151.2093), noon, "21:00", "06:54"),):
+            got = [time.strftime("%H:%M", time.gmtime(v)) for v in gps.sun_times(lat, lon, t)]
+            for a, b in zip(got, (rise, set_)):
+                self.assertLessEqual(abs(int(a[:2]) * 60 + int(a[3:]) - int(b[:2]) * 60 - int(b[3:])), 3, got)
+        self.assertIsNone(gps.sun_times(80, 0, noon))
+
+    def test_hidden_position(self):
+        g = gps.Gps()
+        g.hidden = True
+        for s in ("GNGGA,071555.000,3748.8160,S,14457.7860,E,1,07,1.2,31.0,M,-3.0,M,,",):
+            g.sentence(gps.checked(self.line(s)))
+        shown = " ".join(v for _, v in g.facts())
+        self.assertIn("hidden", shown)
+        for secret in ("37", "144", "QF22"):
+            self.assertNotIn(secret, shown)
+
     def test_nothing_yet_and_damage(self):
         g = gps.Gps()
         self.assertIsNone(gps.checked("$GNGGA,1*00"))
@@ -768,6 +893,10 @@ class Orbits(unittest.TestCase):
         self.assertEqual(x.tuning(99999)[1], "FM")
         self.assertAlmostEqual(x.tuning(99999)[0], 137.1e6, delta=20)
         self.assertTrue(x.details(99999) and x.points() and x.track)
+        at, (_, lat, lon, *_, key, ahead) = x.track[sats.BEHIND], x.points()[0]
+        np.testing.assert_allclose(at, (lat, lon), atol=0.01)       # the bright part of the track starts at the satellite
+        np.testing.assert_allclose(ahead[0], (lat, lon), atol=0.01)
+        self.assertEqual(key, 99999)
         far = sats.Helper()                             # the same sums in the process of its own
         try:
             self.assertEqual(far.load([self.HEAD + row])[0], [99999])
@@ -777,6 +906,29 @@ class Orbits(unittest.TestCase):
         finally:
             far.close()
         self.assertRaisesRegex(RuntimeError, "stopped", far.at, None, [t])
+
+
+
+class Pixels(unittest.TestCase):
+    def test_many_rows_at_once_match_one_by_one(self):
+        from spectrumdeck.ui import to_pixels
+        rows = np.random.default_rng(1).integers(1, 255, (7, 4096)).astype(np.uint8)
+        for a, b, w in ((0, 4096, 630), (-900, 2000, 630), (3000, 5000, 300), (100, 300, 640), (9000, 9900, 50)):
+            np.testing.assert_array_equal(to_pixels(rows, a, b, w), [to_pixels(r, a, b, w) for r in rows])
+
+class Logs(unittest.TestCase):
+    def test_a_row_keeps_its_name_when_others_arrive(self):
+        v, c = signals.Voice(), ch.Channel("Tower", 120.5e6, "AM")
+        v.heard(c, 12, True)
+        first, = v.keys()
+        self.assertEqual(dict(v.details(first))["Channel"], "Tower")
+        v.live["t"] -= 5                                        # it lasted five seconds, then stopped
+        v.heard(None, 0, False)
+        self.assertEqual(v.keys(), [first])
+        v.heard(ch.Channel("Ground", 121.7e6, "AM"), 10, True)
+        self.assertEqual((len(v.keys()), v.keys()[1], len(v.rows())), (2, first, 2))
+        self.assertEqual(dict(v.details(first))["Channel"], "Tower")
+        self.assertEqual(v.details(999), [])
 
 
 class Restarting(unittest.TestCase):

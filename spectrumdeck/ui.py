@@ -51,7 +51,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <p>On the Signals page: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
 <b>Esc</b> goes back. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
-Click a table row for its details, and again to close them. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
+<b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.</p>"""
 
 
@@ -94,18 +94,19 @@ def heat_brush(y, floor, alpha=255):
 
 
 def to_pixels(row, a, b, width):
-    """Max-pool bins a..b of a spectrum row onto `width` pixels. Bins outside the row read as 0."""
+    """Max-pool bins a..b of a spectrum row (or of many rows at once) onto `width` pixels. Bins outside the row read as 0."""
     idx = np.floor(np.linspace(a, b, width + 1)).astype(int)
-    out = np.zeros(width, row.dtype)
-    ok = (idx[:-1] >= 0) & (idx[:-1] < len(row))
+    n = row.shape[-1]
+    out = np.zeros((*row.shape[:-1], width), row.dtype)
+    ok = (idx[:-1] >= 0) & (idx[:-1] < n)
     if not ok.any():
         return out
     if b - a <= width:
-        out[ok] = row[idx[:-1][ok]]
+        out[..., ok] = row[..., idx[:-1][ok]]
     else:
         s = idx[:-1][ok]
-        end = min(idx[np.nonzero(ok)[0][-1] + 1], len(row))
-        out[ok] = np.maximum.reduceat(row[:end], s)
+        end = min(idx[np.nonzero(ok)[0][-1] + 1], n)
+        out[..., ok] = np.maximum.reduceat(row[..., :end], s, axis=-1)
     return out
 
 
@@ -315,8 +316,10 @@ class Waterfall(Tunable):
     def line(self, item, w):
         lo, fs, row = item
         if fs != self.view.fs:
-            return np.zeros(w, np.uint8)
+            return np.zeros((*row.shape[:-1], w), np.uint8)
         a, b = self.view.bins(lo)
+        if b <= 0 or a >= row.shape[-1]:
+            return np.zeros((*row.shape[:-1], w), np.uint8)
         return self.shade(to_pixels(row, a, b, w))
 
     def feed(self, psd, lo, fs, floor):
@@ -326,10 +329,12 @@ class Waterfall(Tunable):
         key = (w, h, self.view.range())
         if self.img is None or key != self.key:
             self.key, self.img = key, np.zeros((h, w), np.uint8)
-            for k, item in enumerate(self.rows):
-                if k >= h:
-                    break
-                self.img[k] = self.line(item, w)
+            # All the rows from one frequency are drawn in one go. One at a time, each would wait its turn behind the thread that draws the map.
+            alike = {}
+            for k, (at, rate, _) in zip(range(h), self.rows):
+                alike.setdefault((at, rate), []).append(k)
+            for (at, rate), ks in alike.items():
+                self.img[ks] = self.line((at, rate, np.stack([self.rows[k][2] for k in ks])), w)
         else:
             self.img[1:] = self.img[:-1].copy()
             self.img[0] = self.line(self.rows[0], w)
@@ -1190,6 +1195,8 @@ class MainWindow(QMainWindow):
                 self.sig.close_page()
             elif k in (K.Key_Left, K.Key_Right):
                 self.sig.pan(-6e5 if k == K.Key_Left else 6e5)
+            elif k in (K.Key_Up, K.Key_Down):
+                self.sig.step(-1 if k == K.Key_Up else 1)
             elif k == K.Key_Q:
                 self.toggle_raw()
             elif k in (K.Key_N, K.Key_X, K.Key_R) and self.sig.tab == 7:
