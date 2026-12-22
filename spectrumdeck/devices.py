@@ -60,6 +60,8 @@ class RtlSdr:
             return "RTL-SDR Blog V4", False, False, 500e3       # librtlsdr drives its upconverter
         if maker == "RTLSDRBlog":
             return f"RTL-SDR {product}", False, True, 500e3     # V3: HF on the Q input
+        if maker in ("Realtek", "Generic") and product.startswith("RTL283"):
+            return "USB RTL-SDR", False, False, 24e6           # the chip's own name: many dongles say no more
         return " ".join(x for x in (maker, product) if x) or "RTL-SDR", False, False, 24e6
 
     def present(self):

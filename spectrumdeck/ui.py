@@ -619,8 +619,8 @@ class MainWindow(QMainWindow):
         files = QGridLayout()
         files.setSpacing(5)
         for k, (text, slot) in enumerate((("Lists (L)", self.open_lists), ("Edit (E)", self.edit_channel),
-                                          ("SDR (O)", self.open_source),
-                                          ("Files (C)", self.open_recordings), ("Keys (?)", self.help))):
+                                          ("Files (C)", self.open_recordings),
+                                          ("Keys (?)", self.help), ("SDR (O)", self.open_source))):
             files.addWidget(self.button(text, slot), k // 3, (k % 3) * (2 if k < 3 else 3), 1, 2 if k < 3 else 3)
         for w in (self.pick, self.search):
             left.addWidget(w)
