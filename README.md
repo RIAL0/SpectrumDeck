@@ -12,7 +12,7 @@ Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
 | Part | Used for | Received in tests | Limits |
 |---|---|---|---|
-| Internal SDR (RTL2832U + R860) | every radio tab, 0.1 to 1766 MHz | FM broadcast, steady airband signals | no gain control below 24 MHz, and no HF station identified yet |
+| Internal SDR (RTL2832U + R860) | every radio tab, 0.1 to 1766 MHz | FM broadcast, ACARS from aircraft, pager transmitters, steady airband signals | no gain control below 24 MHz, and no HF station identified yet |
 | LoRa radio (SX1262) | LoRa mesh tab | a MeshCore message on 916.575 MHz | Meshtastic not received yet |
 | GPS receiver | GPS tab, and distances on the maps | a 3D fix outdoors | needs a view of the sky |
 
@@ -118,15 +118,15 @@ The aircraft in the first of these two pictures are made up.
 
 These signals are spread from 29 to 450 MHz and one SDR sees about 1 MHz, so the Finder takes turns. A full round takes about 3 minutes, and it stays longer where it hears something. The line at the bottom says where it is listening now. Pick one kind of signal in the menu, or press Stay here, to miss less. `N` moves on. Double-click a row to listen to it.
 
-| Signal | Where it listens | What you get |
-|---|---|---|
-| Tyre sensors | 433.92 and 315 MHz | pressure, temperature, battery and ID, for every tyre sensor `rtl_433` knows |
-| ACARS | 131.45, 131.55, 131.725, 131.85 MHz, all at once | aircraft, flight, message |
-| VDL2 | 136.9, 136.925, 136.95, 136.975 MHz, all at once | the same, from newer aircraft |
-| Weather balloons | 400.15 to 406 MHz | Vaisala RS41: serial, height, climb, position, temperature, humidity |
-| Distress beacons | 406.0 to 406.1 MHz | EPIRB, ELT and PLB: ID, country, position, and whether it is a self-test |
-| Homing tones | 121.5 and 243 MHz | the sweeping tone of a beacon, which carries no name |
-| Pagers | 148.03 to 150.03, 450.325, 450.375, 29.7 to 30 MHz | that it is a pager transmitter, and its speed. Messages are not decoded: they are other people's |
+| Signal | Where it listens | What you get | Tested with |
+|---|---|---|---|
+| Tyre sensors | 433.92 and 315 MHz | pressure, temperature, battery and ID, for every tyre sensor `rtl_433` knows | signals made for the test, one Toyota type |
+| ACARS | 131.45, 131.55, 131.725, 131.85 MHz, all at once | aircraft, flight, message | real aircraft, on 131.55 MHz |
+| VDL2 | 136.9, 136.925, 136.95, 136.975 MHz, all at once | the same, from newer aircraft | nothing decoded yet |
+| Weather balloons | 400.15 to 406 MHz | Vaisala RS41: serial, height, climb, position, temperature, humidity | a published recording of a real balloon; position and temperature only with signals made for the test |
+| Distress beacons | 406.0 to 406.1 MHz | EPIRB, ELT and PLB: ID, country, position, and whether it is a self-test | signals made for the test |
+| Homing tones | 121.5 and 243 MHz | the sweeping tone of a beacon, which carries no name | signals made for the test |
+| Pagers | 148.03 to 150.03, 450.325, 450.375, 29.7 to 30 MHz | that it is a pager transmitter, and its speed. Messages are not decoded: they are other people's | real transmitters around 148 MHz, 512 bits a second |
 
 There is no official public list of these frequencies for Australia. The balloon frequencies come from hobby trackers, most of the pager ones from hobby lists, and 131.725, 131.85 and 136.9 to 136.95 MHz from an Asia-Pacific list that doesn't say which countries use them.
 
