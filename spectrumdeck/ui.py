@@ -1106,7 +1106,7 @@ class MainWindow(QMainWindow):
                  ("1/4 wave antenna", f"{wave / 4 * 95:.0f} cm" if wave < 8 else f"{wave / 4 * 0.95:.1f} m")]
         if c:
             rows.append(("Tuning step", f"{c.step / 1e3:g} kHz"))
-        rows.append(("SDR", e.dev.name if e.source != "internal" else "Internal (AIO v2)"))
+        rows.append(("SDR", e.dev.name if e.source != "internal" else "HackerGadgets AIO v2"))
         return (c.name if c else "Not in this list"), rows
 
     def start_fm(self):

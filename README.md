@@ -8,27 +8,40 @@ Start it from the desktop menu, or run `spectrumdeck` in a terminal.
 
 ## Tested hardware
 
+**HackerGadgets AIO v2 board**
+
+| Part | Used for | Received in tests | Limits |
+|---|---|---|---|
+| Internal SDR (RTL2832U + R860) | every radio tab, 0.1 to 1766 MHz | FM broadcast, steady airband signals | no gain control below 24 MHz, and no HF station identified yet |
+| LoRa radio (SX1262) | LoRa mesh tab | a MeshCore message on 916.575 MHz | Meshtastic not received yet |
+| GPS receiver | GPS tab, and distances on the maps | a 3D fix outdoors | needs a view of the sky |
+
+**Other SDRs, on USB**
+
 | SDR | Range in SpectrumDeck | Received in tests | Limits |
 |---|---|---|---|
-| HackerGadgets AIO v2, internal (RTL2832U + R860) | 0.1 to 1766 MHz | FM broadcast, steady airband signals | no gain control below 24 MHz, and no HF station identified yet |
 | RTL-SDR Blog V4 (RTL2832U + R828D) | 0.5 to 1766 MHz | medium wave stations, ADS-B aircraft | only noise on short wave so far |
 | HackerGadgets Mini RTL-SDR (RTL2832U + R860) | 0.1 to 1766 MHz | FM broadcast, ADS-B aircraft | no gain control below 24 MHz, and no HF station identified yet |
 | HackRF One r10+ with PortaPack H4M | 1 MHz to 6 GHz | FM broadcast, a steady airband signal | short tests only, nothing above 132 MHz tried |
 
 Supported but not tested: RTL-SDR Blog V3, NooElec NESDR and other RTL2832U dongles, and other HackRF One versions.
 
-| Wi-Fi and Bluetooth adapter | Wi-Fi tab | Bluetooth tab | Monitor mode in SpectrumDeck |
+**Wi-Fi and Bluetooth**
+
+| Adapter | Wi-Fi tab | Bluetooth tab | Monitor mode in SpectrumDeck |
 |---|---|---|---|
 | uConsole CM5, built in | works | works | no |
 | AC1200 USB card (MediaTek MT7921AUN) | works | works | works |
 | TP-Link Archer T2UB Nano (AC600, USB) | works | works | no |
+
+**Computer**
 
 | Computer | State |
 |---|---|
 | uConsole with a CM5 | tested, on DragonOS (Debian 13) |
 | uConsole with a CM4 | should work, not tested. The code picks the right GPIO chip and GPS port for it. It is slower, so the Finder and 2.4 MHz width may drop samples |
 
-The LoRa mesh and GPS tabs use the radios on the AIO v2. The rest needs only an SDR, or the Wi-Fi and Bluetooth adapters.
+Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SDR above, and Wi-Fi and Bluetooth need only an adapter. The Satellites tab needs no radio at all to show what is overhead: without a GPS, type your position in or pick a city.
 
 ## What it does
 

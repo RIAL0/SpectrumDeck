@@ -53,7 +53,7 @@ class RtlSdr:
     def describe(maker, product):
         """(friendly name, is internal, HF by direct sampling, lowest Hz)"""
         if "AIO" in product:
-            return "Internal (AIO v2)", True, True, 100e3
+            return "HackerGadgets AIO v2", True, True, 100e3
         if maker == "HackerGadgets" and "mini" in product.lower():
             return "HackerGadgets Mini RTL-SDR", False, True, 100e3     # HF on the Q input, like the AIO v2
         if maker == "RTLSDRBlog" and "V4" in product:
@@ -261,7 +261,7 @@ def usb_has(vid, pid):
 
 def choices():
     """[(key, label)] for the source picker. The internal SDR is always offered: its power can be switched on."""
-    out = [("internal", "Internal (AIO v2), 0.1 to 1766 MHz")]
+    out = [("internal", "HackerGadgets AIO v2 (internal), 0.1 to 1766 MHz")]
     try:
         for _, maker, product, serial in RtlSdr.found():
             name, internal, _, low = RtlSdr.describe(maker, product)
