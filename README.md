@@ -206,7 +206,7 @@ The Band button, beside the mode, shows the band you are in. Press it (`D`) to p
 
 ## Favourites
 
-Click the small star before a channel's mode to make it a favourite, and click it again to take it out. The star beside the big frequency (`*`) does the same for what you are tuned to. If you tuned to it by hand and it is in no list, it asks for a name and keeps the mode you are using. The Fav button (`J`) shows your favourites, and pressing it again goes back to the list you were in. They are an ordinary list, `02 Favourites.csv`, so you can scan them, edit them and export them like any other.
+Click the small star before a channel's mode to make it a favourite, and click it again to take it out. The star under the Receiving sign (`*`) does the same for what you are tuned to. If you tuned to it by hand and it is in no list, it asks for a name and keeps the mode you are using. The Fav button (`J`) shows your favourites, and pressing it again goes back to the list you were in. They are an ordinary list, `02 Favourites.csv`, so you can scan them, edit them and export them like any other.
 
 ## Keys
 
