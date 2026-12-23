@@ -2404,8 +2404,31 @@ class Window(unittest.TestCase):
             s.option()
             self.assertEqual((s.stations.shown_for, w.settings["stations_of"]), (("Australia", ""), "Australia"))
             self.assertFalse(s.onair.grab().toImage().isNull())
+            self.assertTrue(s.vol.isVisible() and s.b_mute.isVisible())     # one volume, here and on Main
+            self.assertGreater(s.vol_box.y(), s.facts.y())
+            self.assertEqual(len({b.width() for b in (s.b_kind, s.b_listen, s.b_find, s.b_more, s.b_rec, s.b_save)}), 1)
+            s.vol.setValue(35)
+            self.assertEqual((w.vol.value(), w.engine.volume, s.vol_l.text()), (35, 0.35, "Volume 35"))
+            QTest.keyClick(w, K.Key_Equal)
+            self.assertEqual((w.vol.value(), s.vol.value(), s.vol_l.text()), (40, 40, "Volume 40"))
+            for hidden in (True, False):
+                next(a for a in s.more_menu().actions() if a.text().startswith("Hide")).trigger()
+                self.assertEqual((s.map.hidden, s.b_hide.isChecked()), (hidden, hidden))
+            s.b_mute.click()
+            self.assertTrue(w.engine.quiet and w.b_mute.isChecked())
+            s.vol.setValue(45)
+            self.assertFalse(w.engine.quiet or s.b_mute.isChecked())
             QTest.keyClick(w, K.Key_S)
             self.assertIs(s.src, s.world)
+            for tab, count in ((3, 3), (7, 5), (12, 6)):                    # the tabs with sound: buttons of one size, and the volume
+                w.go_tab(tab)
+                self.app.processEvents()
+                row = [b for b in (s.b_kind, s.b_listen, s.b_find, s.b_more, s.b_next, s.b_skip, s.b_rec, s.b_raw, s.b_save, s.b_run) if b.isVisible()]
+                self.assertEqual((len(row), len({b.width() for b in row}), s.vol_box.isVisible(), w.width()), (count, 1, True, 1280))
+            w.go_tab(8)
+            self.app.processEvents()
+            self.assertFalse(s.vol_box.isVisible())
+            self.assertNotEqual(s.b_save.width(), s.b_run.width())
             w.go_tab(None)
         w.hide()
 

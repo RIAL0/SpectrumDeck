@@ -206,7 +206,9 @@ This tab needs an internet connection, but no SDR and no antenna. `S` changes be
 
 **Stations** are ordinary radio stations that also send on the internet. Pick a country in the menu. The list comes from [radio-browser.info](https://www.radio-browser.info), a free directory kept by volunteers, which counts each time a station is played. FFmpeg plays them.
 
-**More** opens other places to listen in your browser: LiveATC, the Moorabbin Airport channels from Tristar Aviation, Broadcastify, WebSDR and DXZone's catalogue. LiveATC and Broadcastify don't allow other apps to play their sound.
+**More** opens other places to listen in your browser: LiveATC, the Moorabbin Airport channels from Tristar Aviation, Broadcastify, WebSDR and DXZone's catalogue. LiveATC and Broadcastify don't allow other apps to play their sound. **More** also has Hide your place on the map.
+
+Volume and mute are in a box under the details, here and in the ATC and APRS tabs. It is one volume for the whole app, the same as on Main.
 
 ### Offline maps
 
@@ -226,7 +228,7 @@ Drag to move, scroll or + and - to zoom. Fit shows everything again, and Wide hi
 
 The GPS needs a view of the sky and can take a few minutes the first time. The GPS tab switches the receiver on if it is off, and closing SpectrumDeck switches it back off. The ADS-B and AIS tabs use it only if it is already on, to show you on the map and how far away things are. Indoors, use Set place to pick a city or type a position. The last position is saved in `settings.json` on your computer and is not sent anywhere.
 
-Hide place takes your position, distances and the map around you off the screen, for screenshots. Save track writes the trip as a GPX file and offers to leave out the first and last 500 m. Saved tables from these tabs can give away where you are, and SpectrumDeck says so when it saves one.
+Hide place (under More in the Int.Rdo tab) takes your position, distances and the map around you off the screen, for screenshots. Save track writes the trip as a GPX file and offers to leave out the first and last 500 m. Saved tables from these tabs can give away where you are, and SpectrumDeck says so when it saves one.
 
 Airline names come from [Wikidata](https://www.wikidata.org) (CC0) and work offline. An aircraft sends its flight name less often than its position, so it can take a while to appear.
 
@@ -293,7 +295,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | Tab, / | next list, search |
 | digits, then Enter, or T | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |
-| [ ] and - =, V | squelch (also a menu, on its button; 0 is always open; FM broadcast ignores it), volume, mute (recording carries on) |
+| [ ] and - =, V | squelch (also a menu, on its button; 0 is always open; FM broadcast ignores it), volume, mute (recording carries on). The volume and mute keys work in every tab too |
 | M, D, Z | menus: mode, band, span |
 | , | bandwidth menu |
 | W | 1.2 / 2.4 MHz |

@@ -255,6 +255,22 @@ class SignalsPage(QWidget):
         self.b_comment.setStyleSheet("QPushButton { font-size:14px }")        # as the details under it
         side.addWidget(self.b_comment)
         side.addWidget(self.facts, 1)
+        self.vol_box = QWidget()                # the same volume as on Main, in the tabs that play sound
+        self.vol_box.setObjectName("volume")
+        self.vol_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.vol_box.setStyleSheet("#volume { background:#1c1f26; border:1px solid #343944; border-radius:4px }")
+        row = QHBoxLayout(self.vol_box)
+        row.setContentsMargins(6, 4, 4, 4)
+        self.vol_l, self.vol = win.slider(row, 0, 100, win.vol.setValue)
+        self.vol_l.setStyleSheet("background:transparent")
+        self.vol.setStyleSheet("background:transparent")
+        self.vol_l.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.vol.setValue(win.vol.value())
+        self.vol_l.setText(win.vol_l.text())
+        self.vol_box.setToolTip("Volume (- and =)")
+        self.b_mute = win.mute_button()
+        row.addWidget(self.b_mute)
+        side.addWidget(self.vol_box)
         self.panel.hide()
         low.addWidget(self.panel)
         self.trip.setFixedWidth(610)
@@ -278,14 +294,14 @@ class SignalsPage(QWidget):
         self.b_more.setToolTip("Other places to listen, in your browser")
         self.b_find, self.b_kind = win.button("Find (/)", self.find_name), win.button("Stations (S)", self.toggle_stations)
         self.b_listen = win.button("Listen (Enter)", self.listen)
+        for b in (self.b_kind, self.b_listen):  # the two main buttons of Int.Rdo stand out
+            b.setStyleSheet("QPushButton { background:#4d5463; border-color:#626a7b } QPushButton:hover { border-color:#8b929e } QPushButton:pressed { background:#5d6577 }")
         self.b_texts = win.button("ACARS", self.toggle_texts)
         self.b_hide = win.button("Hide place", self.hide_place)
         self.b_hide.setCheckable(True)
         self.b_hide.setToolTip("Keep your position off the screen, for photos and sharing")
         self.b_hide.setChecked(bool(win.settings.get("hide_place")))
         self.gps.hidden = self.map.hidden = self.b_hide.isChecked()
-        self.b_mute = win.button("Mute (V)", win.toggle_mute)
-        self.b_mute.setCheckable(True)
         self.b_mon = win.button("Monitor mode", self.toggle_monitor)
         self.b_mon.setCheckable(True)
         self.b_next, self.b_skip = win.button("Next (N)", self.next_one), win.button("Skip (X)", win.scan_skip)
@@ -293,7 +309,7 @@ class SignalsPage(QWidget):
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        for b in (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mute, self.b_mon, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
+        for b in (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
             foot.addWidget(b)
         v.addLayout(foot)
 
@@ -340,8 +356,8 @@ class SignalsPage(QWidget):
         self.map.widen()
         self.map.mark = {6: "plane", 10: "satellite"}.get(i, "")
         self.charts.setVisible(i != 1)          # Bluetooth is all in its table
-        self.column.setStretch(0, 3 if i == 0 else 0 if i == 1 else 5)
-        self.column.setStretch(1, 7 if i == 0 else 5)
+        self.column.setStretch(0, 3 if i == 0 else 0 if i == 1 else 17 if i == 12 else 5)     # Int.Rdo has more to list
+        self.column.setStretch(1, 7 if i == 0 else 23 if i == 12 else 5)
         self.b_texts.setVisible(i == 6)
         self.b_texts.setText("Show ADS-B" if texts else "Show ACARS")
         self.b_routes.setVisible(i == 6 and not texts)
@@ -353,7 +369,7 @@ class SignalsPage(QWidget):
             b.setVisible(i == 12)
         self.b_kind.setText("Receivers (S)" if self.stationing else "Stations (S)")
         self.b_run.setVisible(i != 12)
-        self.b_hide.setVisible(i in MAPPED and not texts)
+        self.b_hide.setVisible(i in MAPPED and i != 12 and not texts)     # Int.Rdo has it in its More menu
         for b in (self.trip, self.b_track, self.b_reset):
             b.setVisible(i == 9)
         self.map.pick, self.map.behind = None, sats.BEHIND
@@ -455,7 +471,8 @@ class SignalsPage(QWidget):
         self.wchart.mon = (self.monitor.counts(), "Starting") if self.src is self.monitor else None
         self.wchart.update()
         self.b_mon.setText("Monitor mode: on" if self.src is self.monitor else "Monitor mode")
-        self.b_mute.setVisible(speaking or i in (3, 12))      # the tabs that play sound
+        self.vol_box.setVisible(speaking or i in (3, 12))      # the tabs that play sound
+        self.even_buttons(i in (3, 7, 12))
         self.opts.setEnabled(self.src is not self.monitor)
         if self.src is self.monitor:
             pass
@@ -591,7 +608,11 @@ class SignalsPage(QWidget):
         m = self.win.choices()
         if not self.stationing:
             m.addAction("Update the list of receivers").triggered.connect(lambda: self.world.update())
-            m.addSeparator()
+        a = m.addAction("Hide your place on the map")
+        a.setCheckable(True)
+        a.setChecked(self.b_hide.isChecked())
+        a.triggered.connect(lambda _: self.b_hide.click())
+        m.addSeparator()
         m.addAction("Open in your browser").setEnabled(False)
         for name, url in SITES:
             m.addAction(name).triggered.connect(lambda _, u=url: self.browse(u))
@@ -865,16 +886,29 @@ class SignalsPage(QWidget):
         if not self.sats.running:
             self.begin()
 
+    def even_buttons(self, on):
+        """The buttons in the bottom row all one size, whatever they say, or each as wide as its words."""
+        row = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run)
+        for b in row:
+            b.ensurePolished()
+            b.setMinimumWidth(0)
+            b.setMaximumWidth(16777215)
+        if on:
+            row = [b for b in row if not b.isHidden()]
+            wide = max(b.sizeHint().width() - b.need() + max(b.need(), b.need("Disconnect (Enter)") if b is self.b_listen else 0) for b in row)
+            for b in row:
+                b.setFixedWidth(wide)
+
     def close_facts(self):
         self.row_key = self.map.pick = self.map.track = None
         self.map.update()
         self.sats.choose(None)
         if self.src is self.monitor and self.monitor.held:
             self.monitor.stay(0)
-        self.panel.setVisible(self.tab in DETAILED)
+        self.panel.setVisible(self.tab in DETAILED or self.tab in (3, 12))     # those two have the volume in it
         self.b_comment.hide()
-        if self.tab in DETAILED:
-            self.facts.setHtml("<p style='color:#9aa0ab'>Details appear here as soon as something is heard.</p>")
+        if not self.panel.isHidden():
+            self.facts.setHtml(f"<p style='color:#9aa0ab'>{'Pick a row to see its details.' if self.tab in (3, 12) else 'Details appear here as soon as something is heard.'}</p>")
         for t in self.tables.values():
             t.setCurrentCell(-1, -1)
 

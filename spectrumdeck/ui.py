@@ -1034,13 +1034,7 @@ class MainWindow(QMainWindow):
             ctl.addWidget(b)
         self.b_gain.setToolTip("Gain in dB. Auto: the app sets it")
         self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
-        self.b_mute = self.button("", self.toggle_mute)          # only a loudspeaker, to leave room for the sliders
-        self.b_mute.setFixedWidth(38)
-        self.b_mute.setStyleSheet("QPushButton { padding:6px 2px }")
-        self.b_mute.setIcon(speaker_icon())
-        self.b_mute.setIconSize(QSize(18, 18))          # no taller than its neighbours
-        self.b_mute.setCheckable(True)
-        self.b_mute.setToolTip("Silence the speaker (V). Recording carries on")
+        self.b_mute = self.mute_button()
         ctl.addWidget(self.b_mute)
         ctl.setContentsMargins(8, 0, 8, 8)
         upper, rest = QHBoxLayout(), QVBoxLayout()  # the controls run under the spectrum and the meters, to the edge
@@ -1073,6 +1067,17 @@ class MainWindow(QMainWindow):
         b = dialogs.KeyButton(text)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.clicked.connect(lambda: slot())
+        return b
+
+    def mute_button(self):
+        """Only a loudspeaker, to leave room for the slider."""
+        b = self.button("", self.toggle_mute)
+        b.setFixedWidth(38)
+        b.setStyleSheet("QPushButton { padding:6px 2px }")
+        b.setIcon(speaker_icon())
+        b.setIconSize(QSize(18, 18))            # no taller than its neighbours
+        b.setCheckable(True)
+        b.setToolTip("Silence the speaker (V). Recording carries on")
         return b
 
     def slider(self, row, lo, hi, slot):
@@ -1498,6 +1503,9 @@ class MainWindow(QMainWindow):
     def set_vol(self, v):
         self.engine.volume = v / 100
         self.vol_l.setText(f"Volume {v}")
+        if hasattr(self, "sig"):
+            self.sig.vol.setValue(v)
+            self.sig.vol_l.setText(f"Volume {v}")
         self.set_mute(False)
 
     def toggle_mute(self):
@@ -1509,7 +1517,6 @@ class MainWindow(QMainWindow):
             self.b_mute.setChecked(on)
         if hasattr(self, "sig"):
             self.sig.b_mute.setChecked(on)
-            self.sig.b_mute.setText("Muted (V)" if on else "Mute (V)")
 
     def toggle_scan(self):
         if self.engine.scan:
