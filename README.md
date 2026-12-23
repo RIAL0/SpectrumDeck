@@ -1,8 +1,8 @@
 # SpectrumDeck
 
-Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 28 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, every tab with a picture, fixing problems and all the keys.
+**New here? Read the [user guide (PDF, 28 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -96,6 +96,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 | Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box with how often, how long and how well the channel was heard, the antenna length for it, and what the SDR is doing. Mode, band and step are beside the frequency |
 | Scanner | Measures all the channels in one span at once, stops on a signal, moves on 2 s after it drops (6 s on broadcast stations). Next moves on now, Skip leaves the channel out until the scan restarts |
 | Recording | What you hear (WAV, one file per channel, silence left out), or the raw signal (SigMF, about 140 MB a minute). Stops with 2 GB of disk left |
+| Internet radio | The Int.Rdo tab (`;`) needs no SDR: shared KiwiSDR and OpenWebRX receivers that you tune yourself, and ordinary stations by country or name |
 | Radio on/off | `P` switches the SDR and its power rail off and on. SpectrumDeck also turns the rail on at start if needed, and leaves it as it found it |
 
 Levels are in dBFS and are not calibrated to dBm.
