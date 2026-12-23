@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -22,11 +23,12 @@ from scipy import signal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
-from spectrumdeck import airsea, devices, dsp, gps, history, maps, monitor, names, power, rds, record, sats, signals
+from spectrumdeck import airsea, devices, dsp, gps, history, maps, monitor, names, power, rds, record, sats, signals, stations, world
 
 RNG = np.random.default_rng(1)
 
 history.FOLDER = tempfile.mkdtemp()             # never the real history
+world.FOLDER = tempfile.mkdtemp()
 
 
 def blocks(fs, seconds, make, noise=0.003):
@@ -1645,6 +1647,359 @@ class HistoryTest(unittest.TestCase):
                          ["'=1+1", "'@SUM(1)", "'+cmd|x", "-62 dBm", "-37.8", "Cafe", "5"])
 
 
+class PretendKiwi:
+    """A KiwiSDR on this computer: speaks just enough of its language, and plays a 1 kHz tone."""
+
+    def __init__(self, says=(), status="users=1\nusers_max=8\nantenna=A long wire\next_api=4\n", drop=0):
+        self.says, self.status, self.drop, self.heard, self.paths, self.open = says, status, drop, [], [], 0
+        self.s = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.s.getsockname()[1]}/"
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.s.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.guard, args=(c,), daemon=True).start()
+
+    def guard(self, c):
+        try:
+            self.talk(c)
+        except OSError:
+            pass
+        finally:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            c.close()
+
+    @staticmethod
+    def frame(data, kind=2):
+        n = len(data)
+        return bytes([0x80 | kind]) + (bytes([n]) if n < 126 else b"\x7e" + struct.pack("!H", n)) + data
+
+    def listen(self, c):
+        """Read the app's commands."""
+        try:
+            f = c.makefile("rb")
+            while True:
+                a, b = f.read(2)
+                n = b & 127
+                n = struct.unpack("!H", f.read(2))[0] if n == 126 else n
+                assert b & 128, "what an app sends must be masked"
+                mask = f.read(4)
+                self.heard.append(bytes(x ^ mask[i % 4] for i, x in enumerate(f.read(n))).decode("latin-1"))
+        except (OSError, ValueError):
+            pass
+
+    def talk(self, c):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += c.recv(4096)
+        path = head.split(b" ")[1].decode()
+        self.paths.append(path)
+        if path == "/status":
+            c.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + self.status.encode())
+            return
+        if self.says is None:
+            return                                  # how a receiver without room for apps hangs up
+        c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        threading.Thread(target=self.listen, args=(c,), daemon=True).start()
+        say = lambda text: c.sendall(self.frame(b"MSG " + text.encode()))
+        for text in self.says:
+            say(text)
+        if self.says:
+            return time.sleep(0.3)
+        self.open += 1
+        try:
+            say("version_maj=1 version_min=902")
+            if path.endswith("W/F"):
+                say("wf_cal=-13 wf_setup")
+                for n in range(10 ** 6):
+                    row = np.full(1024, 140, np.uint8)
+                    row[512] = 220
+                    c.sendall(self.frame(b"W/F " + struct.pack("<III", 1024 * 64 * 30, 8, n) + row.tobytes()))
+                    time.sleep(0.05)
+            say("bandwidth=30000000 freq_offset=0")
+            say("audio_rate=12000 sample_rate=12000.0")
+            for n in range(10 ** 6):
+                if self.drop and n > self.drop:
+                    return
+                x = (8000 * np.sin(2 * np.pi * 1000 * (np.arange(1024) + 1024 * n) / 12000)).astype(">i2")
+                c.sendall(self.frame(b"SND" + struct.pack("<BI", 0, n) + struct.pack(">H", 470) + x.tobytes()))
+                time.sleep(1024 / 12000 * 0.9)
+        finally:
+            self.open -= 1
+
+    def close(self):
+        self.s.close()
+
+
+class PretendOpenWeb(PretendKiwi):
+    """An OpenWebRX receiver: 2.4 MHz around 146 MHz, and a second choice at 101 MHz."""
+    CONFIG = {"center_freq": 146000000, "samp_rate": 2400000, "start_freq": 145500000, "start_mod": "nfm", "audio_compression": "none", "fft_compression": "none",
+              "sdr_id": "a", "profile_id": "2m"}
+
+    def __init__(self, says=(), **config):
+        self.config = {**self.CONFIG, **config}
+        super().__init__(says)
+
+    def talk(self, c):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += c.recv(4096)
+        self.paths.append(head.split(b" ")[1].decode())
+        c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        threading.Thread(target=self.listen, args=(c,), daemon=True).start()
+        say = lambda kind, v: c.sendall(self.frame(json.dumps({"type": kind, "value": v, "reason": v}).encode(), 1))
+        if self.says:
+            for kind, v in self.says:
+                say(kind, v)
+            return time.sleep(0.3)
+        self.open += 1
+        try:
+            c.sendall(self.frame(b"CLIENT DE SERVER server=openwebrx version=1.2", 1))
+            say("config", self.config)
+            say("profiles", [{"id": "a|2m", "name": "2 m"}, {"id": "a|fm", "name": "FM radio"}])
+            say("modes", [{"modulation": m} for m in ("nfm", "wfm", "am", "usb", "dmr")])
+            moved = False
+            for n in range(10 ** 6):
+                if not moved and any("a|fm" in h for h in self.heard):
+                    moved = True
+                    say("config", {"center_freq": 101000000, "start_freq": 100300000, "start_mod": "wfm", "profile_id": "fm"})
+                row = np.full(1024, -90, "<f4")
+                row[300] = -40
+                c.sendall(self.frame(b"\x01" + row.tobytes()))
+                say("smeter", 1e-6)
+                if any('"start"' in h for h in self.heard):
+                    x = (8000 * np.sin(2 * np.pi * 1000 * (np.arange(1024) + 1024 * n) / 12000)).astype("<i2")
+                    c.sendall(self.frame(b"\x02" + x.tobytes()))
+                time.sleep(1024 / 12000 * 0.9)
+        finally:
+            self.open -= 1
+
+
+class Abroad(unittest.TestCase):
+    """The Int.Rdo tab's receivers and stations. Nothing here uses the internet."""
+    PAGE = """<script>var receivers = [{"label": "Hobart, Tasmania", "location": {"coordinates": [147.3, -42.9], "type": "Point"}, "receivers": [
+        {"label": "0-30 MHz <br> \\"Loop\\" \ud83d\udce1 &amp; more", "version": "1.902", "url": "http://one.example:8073/", "type": "KiwiSDR"},
+        {"label": "UHF", "url": "http://two.example/", "type": "OpenWebRX"}, {"label": "bad", "url": "javascript:alert(1)", "type": "KiwiSDR"}]},
+        {"label": "Nowhere", "receivers": [{"url": "http://x.example", "type": "KiwiSDR"}]}]; more();</script>"""
+
+    def wait(self, ok, seconds=8):
+        until = time.time() + seconds
+        while not ok() and time.time() < until:
+            time.sleep(0.02)
+        self.assertTrue(ok())
+
+    def world(self, kiwi, kind="KiwiSDR"):
+        w = world.World()
+        w.book.loaded, w.book.all = True, [{"url": kiwi.url, "kind": kind, "name": "Pretend", "place": "Here", "lat": 1.0, "lon": 2.0, "version": "1.902"}]
+        w.RETRY = 0.1
+        self.addCleanup(kiwi.close)
+        self.addCleanup(w.stop)
+        w.start()
+        return w
+
+    def test_the_list(self):
+        got = world.read_list(self.PAGE)
+        self.assertEqual([(r["url"], r["kind"]) for r in got], [("http://one.example:8073/", "KiwiSDR"), ("http://two.example/", "OpenWebRX")])
+        self.assertEqual(got[:1], [{"url": "http://one.example:8073/", "kind": "KiwiSDR", "name": '0-30 MHz "Loop" & more', "place": "Hobart, Tasmania", "lat": -42.9, "lon": 147.3,
+                                "version": "1.902"}])
+        for page in ("<html>", "var receivers = [];"):
+            self.assertRaises(ValueError, world.read_list, page)
+        b = world.Book()
+        self.assertEqual(b.update(lambda: self.PAGE), 2)
+        b.note("http://one.example:8073/", "Full")
+        again = world.Book()
+        again.load()
+        self.assertEqual((again.all, again.tried["http://one.example:8073/"][0]), (got, "Full"))
+        self.assertRaises(ValueError, b.update, lambda: "gone")
+        self.assertEqual(b.all, got)                            # a bad download leaves the old list alone
+
+    def test_regions(self):
+        for name, lat, lon in (("Oceania", -37, 144), ("Oceania", -41, 173), ("Oceania", 21, -157), ("Asia", 35.7, 139.7), ("Asia", 1.3, 103.8), ("Europe", 38.7, -9.1),
+                               ("Europe", 55.7, 37.6), ("Africa", -33.9, 18.4), ("North America", 40, -75), ("South America", -23, -46), ("Asia", 28.6, 77.2)):
+            self.assertEqual(world.region(lat, lon), name, (lat, lon))
+
+    def test_addresses(self):
+        self.assertEqual(world.address("http://a.example:8073/"), ("http", "a.example", 8073))
+        self.assertEqual(world.address("https://a.example"), ("https", "a.example", 443))
+        for bad in ("javascript:alert(1)", "ftp://a", "http://a b/", "http://a:99999", "", "http://a\r\nX: y/"):
+            self.assertIsNone(world.address(bad), bad)
+
+    def test_adpcm(self):
+        """Encode a tone the way a receiver does, and get it back."""
+        x, enc, codes = (9000 * np.sin(2 * np.pi * 700 * np.arange(4000) / 12000)).astype(int), world.Adpcm(), []
+        for v in x:
+            best = None
+            for c in range(16):
+                t = world.Adpcm()
+                t.at, t.last = enc.at, enc.last
+                y = t(bytes([c]))[0]
+                if best is None or abs(int(y) - v) < best[0]:
+                    s = world.STEPS[enc.at]
+                    best = abs(int(y) - v), c, int(y), min(88, max(0, enc.at + world.MOVES[c & 7]))
+            codes.append(best[1])
+            enc.last, enc.at = best[2], best[3]
+        data = bytes(a | b << 4 for a, b in zip(codes[::2], codes[1::2]))
+        d = world.Adpcm()
+        y = np.r_[d(data[:777]), d(data[777:])]                 # blocks follow on from each other
+        self.assertLess(np.sqrt(np.mean((y[200:] - x[200:]) ** 2)), 400)
+
+    def test_stretch(self):
+        for rate in (12000, 11998.7, 20250):
+            s, x = world.Stretch(rate), np.sin(2 * np.pi * 1000 * np.arange(int(rate) * 2) / rate)
+            y = np.concatenate([s(b) for b in np.array_split(x, 47)])
+            self.assertAlmostEqual(len(y) / 96000, 1, delta=0.001)
+            self.assertAlmostEqual(peak_tone(y[5000:-1000]), 1000, delta=2)
+            self.assertAlmostEqual(np.abs(y[5000:-1000]).max(), 1, delta=0.03)
+            self.assertLess(np.abs(np.diff(y[5000:-1000])).max(), 0.14)      # no clicks where the blocks meet
+
+    def test_listening(self):
+        k = PretendKiwi()
+        w, got = self.world(k), []
+        w.play = lambda x: got.append(x) or time.sleep(world.BLOCK / world.RATE * 0.9)
+        w.tune(9.6e6, "AM")
+        self.assertEqual(k.paths, [])                           # nothing is contacted before you ask
+        w.listen(k.url)
+        self.wait(lambda: len(got) > 20 and len(w.lines) > 3)
+        self.assertEqual((w.state, w.book.tried[k.url][0], w.info["antenna"]), ("on", "Worked", "A long wire"))
+        self.assertAlmostEqual(peak_tone(np.concatenate(got[4:20])), 1000, delta=5)
+        self.assertAlmostEqual(w.kiwi.level, -80)
+        a, span, row = w.lines[-1]
+        self.assertAlmostEqual(span, 30e6 / 256)
+        self.assertAlmostEqual(a, 30e6 / 2 ** 24 * 1024 * 64 * 30)
+        self.assertEqual((row[512], row[0]), (220 - 268, 140 - 268))
+        self.assertIn("SET mod=am low_cut=-4900 high_cut=4900 freq=9600.000", k.heard)
+        self.assertTrue(all(re.fullmatch(r"/\d+/(SND|W/F)|/status", p) for p in k.paths), k.paths)      # the address that says this is an app
+        self.assertTrue(any(h == "SET ident_user=SpectrumDeck" for h in k.heard))
+        w.tune(7.03e6, "CW")
+        self.wait(lambda: "SET mod=cw low_cut=300 high_cut=700 freq=7029.500" in k.heard)
+        self.wait(lambda: any(h.startswith("SET zoom=8 cf=7030") for h in k.heard))
+        w.leave()
+        self.wait(lambda: k.open == 0 and w.state == "")        # both connections are let go
+        self.assertFalse(w.failed)
+
+    def test_a_no_is_a_no(self):
+        for says, how in ((["too_busy=4"], "Full"), (["badp=1"], "Refused"), (["down"], "No"), (None, "No")):
+            k = PretendKiwi(says)
+            w = self.world(k)
+            w.listen(k.url)
+            self.wait(lambda: w.failed)
+            self.assertEqual((w.book.tried[k.url][0], w.want, w.state), (how, None, ""), w.note)
+            n = len(k.paths)
+            time.sleep(0.3)
+            self.assertEqual(len(k.paths), n)                   # it doesn't knock again
+            w.stop()
+        k = PretendKiwi(status="users=0\nusers_max=4\next_api=0\n")
+        w = self.world(k)
+        w.listen(k.url)
+        self.wait(lambda: w.failed)
+        self.assertEqual((w.book.tried[k.url][0], k.paths), ("No apps", ["/status"]))      # its owner keeps apps out, so it is left alone
+
+    def test_a_dropped_connection(self):
+        k = PretendKiwi(drop=3)
+        w = self.world(k)
+        w.listen(k.url)
+        self.wait(lambda: w.failed)
+        self.assertEqual(sum(p.endswith("SND") for p in k.paths), 3)
+        self.assertEqual(w.book.tried[k.url][0], "Worked")
+
+    def test_openwebrx(self):
+        k = PretendOpenWeb()
+        w, got = self.world(k, "OpenWebRX"), []
+        w.play = lambda x: got.append(x) or time.sleep(world.BLOCK / world.RATE * 0.9)
+        w.tune(9.6e6, "AM")
+        w.listen(k.url)
+        self.wait(lambda: len(got) > 20 and len(w.lines) > 1)
+        self.assertEqual((w.state, w.freq, w.mode, w.low, w.width, k.paths), ("on", 145.5e6, "NFM", 144.8e6, 2.4e6, ["/ws/"]))
+        self.assertAlmostEqual(peak_tone(np.concatenate(got[4:20])), 1000, delta=5)
+        self.assertEqual(k.heard[0], f"SERVER DE CLIENT client={world.AGENT} type=receiver")        # it says what it is
+        told = lambda: [json.loads(h)["params"] for h in k.heard if '"offset_freq"' in h]
+        self.assertEqual({x: told()[-1][x] for x in ("mod", "offset_freq", "low_cut", "high_cut")}, {"mod": "nfm", "offset_freq": -500000, "low_cut": -4000, "high_cut": 4000})
+        self.assertAlmostEqual(w.kiwi.level, -60)
+        self.assertEqual(list(w.modes), ["WFM", "NFM", "AM", "USB"])
+        a, span, row = w.lines[-1]
+        self.assertEqual((a, span, int(np.argmax(row))), (144.8e6, 2.4e6, 300))
+        w.kiwi.choose("a|fm")
+        self.wait(lambda: w.freq == 100.3e6 and told()[-1]["mod"] == "wfm")
+        self.assertEqual((w.mode, w.kiwi.profile, told()[-1]["offset_freq"]), ("WFM", ["a", "fm"], -700000))
+        w.leave()
+        self.wait(lambda: k.open == 0 and w.state == "")
+        w.home()
+        self.assertEqual((w.freq, w.mode, w.width), (9.6e6, "AM", 30e6))        # shortwave is where you left it
+        for says, how in (([("backoff", "Too many clients")], "Full"), ([("sdr_error", "No SDR Devices available")], "No")):
+            k = PretendOpenWeb(says)
+            w = self.world(k, "OpenWebRX")
+            w.listen(k.url)
+            self.wait(lambda: w.failed)
+            self.assertEqual((w.book.tried[k.url][0], len(k.paths)), (how, 1))
+        k = PretendOpenWeb([("smeter", 0)] * 3)
+        w = self.world(k, "OpenWebRX")
+        with mock.patch.object(world.OpenWeb, "PATIENCE", -1):         # its radio never starts
+            w.listen(k.url)
+            self.wait(lambda: w.failed)
+        self.assertIn("isn't sending", w.note)
+
+    def test_synced_sound(self):
+        plain, rng = world.Adpcm(), np.random.default_rng(1)
+        data = bytes(rng.integers(0, 256, 2002, np.uint8))
+        a = plain(data[:1001])
+        stream = b"xSYSYNC" + struct.pack("<hh", 0, 0) + data[:1001] + b"SYNC" + struct.pack("<hh", plain.at, plain.last)
+        b = plain(data[1001:])
+        d, stream = world.Synced(), stream + data[1001:]
+        got = np.concatenate([d(stream[i:i + 97]) for i in range(0, len(stream), 97)])
+        self.assertTrue(np.array_equal(got, np.r_[a, b]))
+
+    FOUND = [{"stationuuid": "u1", "name": " Radio <One>", "url": "http://x.example/a.pls", "url_resolved": "http://x.example/a", "country": "Australia", "codec": "MP3",
+              "bitrate": 128, "clickcount": 7, "tags": "jazz,,blues", "countrycode": "AU", "geo_lat": -33.9, "geo_long": 151.2},
+             {"stationuuid": "u2", "name": "Bad", "url": "file:///etc/passwd"}, {"stationuuid": "u3", "name": "Two", "url": "https://y.example/b", "codec": "UNKNOWN", "bitrate": 0}]
+
+    def test_stations(self):
+        got = stations.read(self.FOUND)
+        self.assertEqual([(s["id"], s["url"], s["sound"], s["genre"]) for s in got], [("u1", "http://x.example/a", "MP3 128 kbit/s", "jazz"), ("u3", "https://y.example/b", "", "")])
+        asked = []
+        with mock.patch.object(stations, "ask", lambda path, **what: asked.append((path, what)) or self.FOUND):
+            s = stations.Stations()
+            s.search("Australia")
+            self.wait(lambda: s.all)
+            s.search("Australia", "one")
+            self.wait(lambda: len(asked) == 2)
+        self.assertEqual((asked[0][1]["countrycode"], asked[1][1]["name"], "countrycode" in asked[1][1]), ("AU", "one", False))
+        self.assertNotIn("file", stations.Stations.command("http://x.example/a")[stations.Stations.command("x").index("-protocol_whitelist") + 1].split(","))
+        tone = [sys.executable, "-c", "import sys,time,numpy as np\nprint('    StreamTitle     : A song',file=sys.stderr,flush=True)\n"
+                "x=(9000*np.sin(2*np.pi*500*np.arange(192000)/48000)).astype('<i2').tobytes()\nsys.stdout.buffer.write(x);sys.stdout.flush();time.sleep(%d)"]
+        heard = []
+        with mock.patch.object(stations, "ask", lambda path, **what: asked.append((path, what))), mock.patch.object(stations.shutil, "which", lambda n: n), \
+                mock.patch.object(stations.Stations, "command", staticmethod(lambda url: [*tone[:2], tone[2] % (60 if url.endswith("a") else 0)])):
+            s.play = lambda x: heard.append(x) or time.sleep(0.002)
+            self.addCleanup(s.stop)
+            s.start()
+            s.listen("u1")
+            self.wait(lambda: len(heard) > 40 and s.title)
+            self.assertEqual((s.state, s.title, s.now), ("on", "A song", "u1"))
+            self.assertAlmostEqual(peak_tone(np.concatenate(heard[2:40])), 500, delta=3)
+            self.assertIn("url/u1", [p for p, _ in asked])
+            p = s.proc
+            s.listen("u3")                                      # another one ends the first
+            self.wait(lambda: p.poll() is not None and s.failed)
+            self.assertEqual((s.state, s.now), ("", None))
+            self.assertIn("stopped sending", s.note)
+
+    def test_moved(self):
+        k = PretendKiwi()
+        away = PretendKiwi(["redirect=" + k.url.replace(":", "%3a").replace("/", "%2f")])
+        self.addCleanup(k.close)
+        w = self.world(away)
+        w.listen(away.url)
+        self.wait(lambda: w.state == "on")
+        self.assertEqual(w.book.tried[away.url][0], "Worked")
+
+
 class Window(unittest.TestCase):
     """The channel list with an SDR that can't reach all of it. No SDR is needed."""
     def setUp(self):
@@ -1967,6 +2322,91 @@ class Window(unittest.TestCase):
             self.assertEqual(get(), want)
         w.hide()
 
+    def test_world_tab(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        w, K, e = self.w, Qt.Key, self.w.engine
+        k = PretendKiwi()
+        self.addCleanup(k.close)
+        src, s = w.sig.world, w.sig
+        far = {"url": "http://127.0.0.1:9/", "kind": "KiwiSDR", "name": "Far", "place": "Lisbon", "lat": 38.7, "lon": -9.1, "version": "1.8"}
+        src.book.loaded, src.book.tried = True, {}
+        src.book.all = [far, {"url": k.url, "kind": "KiwiSDR", "name": "Near", "place": "Auckland", "lat": -36.8, "lon": 174.7, "version": "1.9"}]
+        w.settings["place"] = [-33.9, 151.2]
+
+        def run(ok, seconds=8):
+            until = time.time() + seconds
+            while not ok() and time.time() < until:
+                self.app.processEvents()
+                w.sig.tick()
+                time.sleep(0.01)
+            self.assertTrue(ok(), src.note)
+        w.resize(1280, 658)
+        w.show()
+        w.go_tab(12)
+        run(lambda: s.tables[src].rowCount() == 2)
+        t, p = s.tables[src], s.abroad
+        self.assertEqual([t.item(r, 0).text() for r in (0, 1)], ["Near", "Far"])        # nearest first
+        self.assertTrue(t.item(0, 3).text().startswith("2,1"))
+        self.assertTrue(e.away)
+        self.assertEqual((w.width(), k.paths), (1280, []))
+        QTest.keyClick(w, K.Key_Down)
+        self.assertEqual(s.row_key, k.url)
+        QTest.keyClick(w, K.Key_Return)
+        run(lambda: src.state == "on" and len(p.plot.rows) > 2 and e.audio.q)
+        self.assertEqual((s.b_listen.text(), e.label), ("Disconnect (Enter)", "Near"))
+        self.assertFalse(p.plot.grab().toImage().isNull())
+        for c in "7.1":
+            QTest.keyClick(w, c)
+        self.assertEqual(p.freq.text(), "7.1_")
+        QTest.keyClick(w, K.Key_Return)                         # tunes, and doesn't disconnect
+        self.assertEqual((src.freq, src.state, w.settings["world"]["freq"]), (7.1e6, "on", 7.1e6))
+        QTest.keyClick(w, K.Key_Right)
+        self.assertEqual(src.freq, 7.105e6)
+        p.go(next(b for b in world.PICKS if b[1] == "40 m"))
+        self.assertEqual((src.freq, src.mode), (7.1e6, "LSB"))
+        a, b = p.plot.range()
+        self.assertTrue(a <= 7.0e6 and b >= 7.2e6)
+        QTest.mouseClick(p.plot, Qt.MouseButton.LeftButton, pos=QPoint(int(p.plot.x_of(7.15e6)), 20))
+        self.assertAlmostEqual(src.freq, 7.15e6, delta=600)
+        w.go_tab(None)
+        self.assertFalse(e.away or e.data_only)
+        until = time.time() + 5
+        while k.open and time.time() < until:
+            time.sleep(0.02)
+        self.assertEqual((k.open, src.kiwi), (0, None))          # leaving the tab leaves the receiver
+        w.hide()
+
+    def test_stations_tab(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s, K = self.w, self.w.sig, Qt.Key
+        s.world.book.loaded, s.world.book.all = True, [{"url": "http://127.0.0.1:9/", "kind": "WebSDR", "name": "Twente", "place": "Enschede", "lat": 52.2, "lon": 6.8, "version": ""}]
+        w.resize(1280, 658)
+        w.show()
+        opened, asked = [], []
+        with mock.patch.object(stations, "ask", lambda path, **what: asked.append(what) or Abroad.FOUND), mock.patch.object(s, "browse", opened.append):
+            w.go_tab(12)
+            s.visit("http://127.0.0.1:9/")
+            self.assertEqual((opened, s.world.want), (["http://127.0.0.1:9/"], None))      # WebSDRs open in the browser
+            self.assertGreaterEqual(len([a for a in s.more_menu().actions() if a.text()]), 7)
+            QTest.keyClick(w, K.Key_S)
+            until = time.time() + 5
+            while s.tables[s.stations].rowCount() < 2 and time.time() < until:
+                self.app.processEvents()
+                s.tick()
+                time.sleep(0.01)
+            self.assertEqual((s.src, s.charts.currentWidget(), s.b_kind.text(), w.width()), (s.stations, s.onair, "Receivers (S)", 1280))
+            self.assertEqual(s.tables[s.stations].item(0, 0).text(), "Radio")
+            s.opts.setCurrentText("Australia")
+            s.option()
+            self.assertEqual((s.stations.shown_for, w.settings["stations_of"]), (("Australia", ""), "Australia"))
+            self.assertFalse(s.onair.grab().toImage().isNull())
+            QTest.keyClick(w, K.Key_S)
+            self.assertIs(s.src, s.world)
+            w.go_tab(None)
+        w.hide()
+
     def test_a_key_for_every_tab(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
@@ -1978,7 +2418,8 @@ class Window(unittest.TestCase):
         for b in w.tabs.values():
             b.ensurePolished()
             self.assertLessEqual(b.need() + 2, b.width(), b.text())
-        self.assertEqual([b.text() for b in w.tabs.values()][:2] + [w.tabs[2].text()], ["Main (Esc)", "Wi-Fi (F1)", "LoRa (F12)"])
+        self.assertEqual([b.text() for b in w.tabs.values()][:3] + [w.tabs[2].text()], ["Main (Esc)", "Int.Rdo (;)", "Wi-Fi (F1)", "LoRa (F12)"])
+        self.assertEqual(w.tabs[12].text(), "Int.Rdo (;)")
         w.hide()
         went = []
 
@@ -1989,11 +2430,12 @@ class Window(unittest.TestCase):
         with mock.patch.object(w, "go_tab", go):
             for n in range(12):
                 QTest.keyClick(w, K(K.Key_F1.value + n))
-            self.assertEqual(went, [k for _, k in TABS[1:]])
-            QTest.keyClick(w, K.Key_U)                              # past the last one is Main
+            QTest.keyClick(w, K.Key_Semicolon)
+            self.assertEqual(went, [k for _, k in TABS[2:]] + [12])
             QTest.keyClick(w, K.Key_Y)
-            QTest.keyClick(w, K.Key_Y)
-            self.assertEqual(went[12:], [None, 2, 3])
+            QTest.keyClick(w, K.Key_Y)                              # before Main is the last one
+            QTest.keyClick(w, K.Key_U)
+            self.assertEqual(went[13:], [None, 2, None])
         w.pages.setCurrentIndex(0)
         w.sig.tab = 0
 
@@ -2237,7 +2679,7 @@ class Window(unittest.TestCase):
         w = self.w
         w.history.clear()
         w.sig.aprs.add(("10:00:00", "VK3AAA-9", "APRS", "", "Status", "", "hello"))
-        self.assertTrue(set(w.sig.sources().values()) >= {s for s in w.sig.tables if s not in (None, w.sig.sats)})        # no tab is forgotten
+        self.assertTrue(set(w.sig.sources().values()) >= {s for s in w.sig.tables if s not in (None, w.sig.sats, w.sig.world, w.sig.stations)})        # no tab is forgotten
         with mock.patch.object(record, "HOME", self.dir):
             b = HistoryBox(w)
             self.assertEqual(b.tables[0].item(0, 1).text(), "VK3AAA-9")

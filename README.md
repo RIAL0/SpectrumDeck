@@ -2,7 +2,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 26 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, every tab with a picture, fixing problems and all the keys.
+**New here? Read the [user guide (PDF, 28 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, every tab with a picture, fixing problems and all the keys.
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -25,7 +25,7 @@ Then start SpectrumDeck from the desktop menu, or run `~/.local/bin/spectrumdeck
 It was made and tested on DragonOS (Debian 13), which already has every program it uses. On another Debian 13 or Raspberry Pi OS, not tested, install these first:
 
 ```bash
-sudo apt install git python3-numpy python3-scipy python3-pyqt6 librtlsdr0 libpulse0 network-manager python3-dbus python3-lgpio python3-cryptography python3-sgp4 multimon-ng rtl-433 hackrf
+sudo apt install git python3-numpy python3-scipy python3-pyqt6 librtlsdr0 libpulse0 network-manager python3-dbus python3-lgpio python3-cryptography python3-sgp4 multimon-ng rtl-433 hackrf ffmpeg
 ```
 
 | Package | Needed for |
@@ -129,10 +129,11 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 
 ## Tabs
 
-The row at the top switches between the main screen and the tabs below. Each tab shows its key: `F1` to `F12`, and `Esc` for the main screen. `Y` and `U` go to the tab on the left and on the right. `B` opens the tab that decodes the current channel, or the last one you used, and comes back. Click a table row, or move through the table with Up and Down, to see everything known about it. On maps, a plane or a satellite marks each aircraft or satellite; an aircraft that hasn't sent its heading is a dot. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
+The row at the top switches between the main screen and the tabs below. Each tab shows its key: `F1` to `F12`, `;` for Int.Rdo, and `Esc` for the main screen. `Y` and `U` go to the tab on the left and on the right. `B` opens the tab that decodes the current channel, or the last one you used, and comes back. Click a table row, or move through the table with Up and Down, to see everything known about it. On maps, a plane or a satellite marks each aircraft or satellite; an aircraft that hasn't sent its heading is a dot. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
 
 | Tab | Uses | Shows |
 |---|---|---|
+| Int.Rdo | the internet, no SDR | other people's receivers around the world, with their spectrum and sound, and ordinary internet radio stations. See below |
 | Wi-Fi | built-in Wi-Fi, a USB adapter such as the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
 | Wi-Fi, Monitor mode | a USB Wi-Fi adapter whose driver supports it | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime |
 | Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
@@ -184,9 +185,30 @@ There is no official public list of these frequencies for Australia. The balloon
 
 Aircraft don't send where they come from or go to. Get routes, in the ADS-B tab, downloads a list of over 600,000 flights (about 6 MB, from [Virtual Radar Server's standing data](https://github.com/vradarserver/standing-data), public domain). After that it works without internet, and nobody learns which aircraft you hear. Hobbyists collect the list, so some flights are missing or out of date. A flight with stops shows its first and last airport in the table, and the stops in the details. Flight names that end in letters often aren't the ticket number, and many of those are not in the list.
 
+### Int.Rdo: internet radio
+
+This tab needs an internet connection, but no SDR and no antenna. `S` changes between its two lists. In both, double-click a row, or pick it and press Enter, to listen. `/` finds one by name, and `R` records what you hear.
+
+**Receivers** are other people's radios around the world, which you tune yourself. The list has more than 1,200, on a map and by distance.
+
+| Type | Covers | In SpectrumDeck |
+|---|---|---|
+| [KiwiSDR](http://kiwisdr.com) | about 10 kHz to 30 MHz | spectrum, sound and tuning, with a menu of broadcast and amateur bands |
+| [OpenWebRX](https://www.openwebrx.de) | what its owner chose, often VHF and UHF | spectrum, sound and tuning. The Band button has the owner's choices. Picking one changes it for everyone who listens to that radio at the time |
+| [WebSDR](http://www.websdr.org) | what its owner chose | opens in your browser, because it has no way in for apps |
+
+- The list comes from [Receiverbook](https://www.receiverbook.de). It is downloaded the first time you open the tab, and again only when you choose that under More.
+- The receivers belong to other people. SpectrumDeck says that it is an app, uses one receiver at a time, and lets go of it when you leave the tab. Owners choose who they let in, and some set a time limit, a password or no recording. If one says no, try another.
+- A receiver's owner can see your internet address, as any website can. Your position is never sent: the distances are worked out on your computer.
+- The way to talk to a KiwiSDR was learned from [kiwiclient](https://github.com/jks-prv/kiwiclient), and to an OpenWebRX receiver from [its source code](https://github.com/jketterl/openwebrx).
+
+**Stations** are ordinary radio stations that also send on the internet. Pick a country in the menu. The list comes from [radio-browser.info](https://www.radio-browser.info), a free directory kept by volunteers, which counts each time a station is played. FFmpeg plays them.
+
+**More** opens other places to listen in your browser: LiveATC, the Moorabbin Airport channels from Tristar Aviation, Broadcastify, WebSDR and DXZone's catalogue. LiveATC and Broadcastify don't allow other apps to play their sound.
+
 ### Offline maps
 
-The ADS-B, AIS, GPS and Satellites tabs have a map. Press Maps on it, pick a place and an area, press Check size, then Download. After that the map needs no internet. Download as many areas as you like; the most detailed one is used wherever it reaches.
+The ADS-B, AIS, GPS, Satellites and Int.Rdo tabs have a map. Press Maps on it, pick a place and an area, press Check size, then Download. After that the map needs no internet. Download as many areas as you like; the most detailed one is used wherever it reaches.
 
 | Area | Detail | Size around Melbourne |
 |---|---|---|
@@ -282,6 +304,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | R, Q, C | record audio, record the raw signal, recordings |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
 | F1 to F12, Esc | the tabs from Wi-Fi to LoRa, back to Main. On the uConsole that is Fn and the number row |
+| ; | the Int.Rdo tab (there, Enter listens or disconnects, S changes between receivers and stations, / finds one by name, and R records. With a receiver, digits type a frequency, Left / Right tunes, and M and D are mode and band) |
 | Y, U | the tab to the left, to the right |
 | F, ? | full screen, key list |
 

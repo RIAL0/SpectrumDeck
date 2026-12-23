@@ -4,11 +4,11 @@ import time
 from collections import deque
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, history, maps, record, routes, sats, signals, sorting
+from . import airsea, devices, finder, history, maps, record, routes, sats, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .mapview import CITIES, MapView, OrbitChart, SkyChart, TripChart
@@ -154,17 +154,23 @@ class SweepChart(QWidget):
         p.drawImage(0, cut, QImage(img.tobytes(), w, len(img), w * 4, QImage.Format.Format_RGB32))
 
 
-MAPPED = (6, 8, 9, 10)             # tabs with a map
+MAPPED = (6, 8, 9, 10, 12)             # tabs with a map
 DETAILED = (6, 7, 8, 10, 11)         # tabs that always show the details of one row
-TELLING = (0, 3, 6, 8, 9, 10, 11)     # tabs whose saved tables give away roughly where you are
+TELLING = (0, 3, 6, 8, 9, 10, 11, 12)     # tabs whose saved tables give away roughly where you are
+
+# places to listen that don't let other apps play their sound, or have no way for an app to connect
+SITES = (("LiveATC: airports around the world", "https://www.liveatc.net/"), ("Moorabbin Airport, from Tristar Aviation", "https://www.tristaraviation.com.au/radio.html"),
+         ("Broadcastify: scanners", "https://www.broadcastify.com/listen/"), ("WebSDR receivers", "http://www.websdr.org/"),
+         ("DXZone: more online receivers", "https://www.dxzone.com/catalog/Internet_and_Radio/Online_Receivers/"))
 
 
 class SignalsPage(QWidget):
-    TABS = ["Wi-Fi", "Bluetooth", "LoRa mesh", "APRS", "Sub-GHz", "Band sweep", "ADS-B", "ATC", "AIS", "GPS", "Satellites", "Finder"]
+    TABS = ["Wi-Fi", "Bluetooth", "LoRa mesh", "APRS", "Sub-GHz", "Band sweep", "ADS-B", "ATC", "AIS", "GPS", "Satellites", "Finder", "Int.Rdo"]
 
     def __init__(self, win):
         super().__init__()
         from .ui import DIM, SpectrumPlot, Waterfall, pencil_icon
+        from .world_ui import StationPanel, WorldPanel
         self.win, self.tab, self.src, self.shown = win, None, None, -1
         self.back = None
         self.wifi, self.bt = signals.Wifi(), signals.Bluetooth()
@@ -173,6 +179,10 @@ class SignalsPage(QWidget):
         self.texts, self.texting, self.routes = finder.Finder(), False, routes.Updater()      # texting: the ADS-B tab shows ACARS
         self.adsb, self.ais = airsea.Adsb(), airsea.Ais()
         self.gps, self.sats, self.finder = Gps(), sats.Satellites(self.place), finder.Finder()
+        self.world = world.World(self.shown_place)
+        self.world.play = lambda x: win.engine.play(x, self.world.freq, self.world.mode)
+        self.stations, self.stationing = stations.Stations(), bool(win.settings.get("stations"))     # stationing: Int.Rdo shows stations, not receivers
+        self.stations.play = lambda x: win.engine.play(x, 0, "")
         self.voice.steady, self.wifi.heard = win.engine.steady, self.monitor.heard
         self.gps.port = win.settings.get("gps_port", self.gps.port)
         self.hsweep, self.swept, self.paused_radio, self.alarm = None, signals.SweepLog(), False, False
@@ -203,7 +213,9 @@ class SignalsPage(QWidget):
         rv.addWidget(self.plot, 5)
         rv.addWidget(self.fall, 5)
         self.charts = QStackedWidget()
-        for c in (self.wchart, radio, self.schart, self.sky, self.dome):
+        self.abroad = WorldPanel(win, self.world)
+        self.onair = StationPanel(self.stations)
+        for c in (self.wchart, radio, self.schart, self.sky, self.dome, self.abroad, self.onair):
             self.charts.addWidget(c)
         high = QHBoxLayout()
         high.addWidget(self.charts, 1)
@@ -215,7 +227,7 @@ class SignalsPage(QWidget):
         self.tables = {}
         self.sorted = {}                            # source: (column, is it from high to low), when you clicked a header
         self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
-        for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder):
+        for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder, self.world, self.stations):
             t = table(src.columns if src else signals.SweepLog.columns, None)
             t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             t.cellDoubleClicked.connect(self.row_picked)
@@ -262,6 +274,10 @@ class SignalsPage(QWidget):
         self.b_track, self.b_reset = win.button("Save track", self.save_track), win.button("Reset trip", self.reset_trip)
         self.b_routes = win.button("Get routes", self.get_routes)
         self.b_routes.setToolTip("Download the list that says where flights come from and go to, about 6 MB. It then works without internet")
+        self.b_more = win.button("More", self.open_more)
+        self.b_more.setToolTip("Other places to listen, in your browser")
+        self.b_find, self.b_kind = win.button("Find (/)", self.find_name), win.button("Stations (S)", self.toggle_stations)
+        self.b_listen = win.button("Listen (Enter)", self.listen)
         self.b_texts = win.button("ACARS", self.toggle_texts)
         self.b_hide = win.button("Hide place", self.hide_place)
         self.b_hide.setCheckable(True)
@@ -277,7 +293,7 @@ class SignalsPage(QWidget):
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        for b in (self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mute, self.b_mon, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
+        for b in (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mute, self.b_mon, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
             foot.addWidget(b)
         v.addLayout(foot)
 
@@ -319,7 +335,7 @@ class SignalsPage(QWidget):
         if i == 6 and freq and self.tab_for(self.win.chan()) == 6:
             self.texting = 130e6 < freq < 138e6
         texts = i == 6 and self.texting
-        self.charts.setCurrentIndex([0, 0, 1, 1, 1, 2, 1, 1, 1, 3, 4, 1][i])
+        self.charts.setCurrentIndex([0, 0, 1, 1, 1, 2, 1, 1, 1, 3, 4, 1, 6 if self.stationing else 5][i])
         self.map.setVisible(i in MAPPED and not texts)
         self.map.widen()
         self.map.mark = {6: "plane", 10: "satellite"}.get(i, "")
@@ -330,9 +346,13 @@ class SignalsPage(QWidget):
         self.b_texts.setText("Show ADS-B" if texts else "Show ACARS")
         self.b_routes.setVisible(i == 6 and not texts)
         self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
-        self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i == 10 else 400
+        self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i in (10, 12) else 400
         self.b_place.setVisible(i in (9, 10))
         self.b_orbits.setVisible(i == 10)
+        for b in (self.b_kind, self.b_listen, self.b_find, self.b_more):
+            b.setVisible(i == 12)
+        self.b_kind.setText("Receivers (S)" if self.stationing else "Stations (S)")
+        self.b_run.setVisible(i != 12)
         self.b_hide.setVisible(i in MAPPED and not texts)
         for b in (self.trip, self.b_track, self.b_reset):
             b.setVisible(i == 9)
@@ -344,7 +364,7 @@ class SignalsPage(QWidget):
         self.wchart.mon = None
         self.opts.clear()
         items = {0: self.adapters(signals.wifi_adapters()) if i == 0 else [], 1: self.adapters(signals.bluetooth_adapters()) if i == 1 else [], 2: list(signals.PRESETS), 4: [n for n, _ in ISM], 5: [n for n, _, _ in signals.SWEEPS],
-                 6: [n for n, _ in finder.AIR] if texts else [], 7: self.airbands(), 10: [n for n, _ in sats.GROUPS], 11: [n for n, _ in finder.CHOICES]}.get(i, [])
+                 6: [n for n, _ in finder.AIR] if texts else [], 7: self.airbands(), 10: [n for n, _ in sats.GROUPS], 11: [n for n, _ in finder.CHOICES], 12: list(stations.PLACES if self.stationing else world.REGIONS)}.get(i, [])
         self.opts.addItems(items)
         self.opts.setVisible(len(items) > 1)
         near = {2: [p[0] for p in signals.PRESETS.values()], 4: [f for _, f in ISM]}.get(i, [])
@@ -355,6 +375,8 @@ class SignalsPage(QWidget):
             old = finder.choice_for(freq) if here else items.index(want) if want in items else 0
         if texts and freq and freq > 135e6:
             old = 1
+        if i == 12 and self.stationing and self.win.settings.get("stations_of") in items:
+            old = items.index(self.win.settings["stations_of"])
         self.opts.setCurrentIndex(next((k for k, f in enumerate(near) if freq and abs(f - freq) < 1e5), old))
         self.b_raw.setVisible(i in (2, 3, 4, 6, 8))
         self.b_mon.setVisible(i == 0)
@@ -414,7 +436,7 @@ class SignalsPage(QWidget):
         """Start the current tab's finder and point the SDR where it helps."""
         e, i = self.win.engine, self.tab
         e.muted = i != 3
-        self.src, self.sweeping = [self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.gps, self.sats, self.finder][i], False
+        self.src, self.sweeping = [self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.gps, self.sats, self.finder, self.world][i], False
         self.message, self.shown = "", -1
         self.listed = []
         self.close_facts()
@@ -422,15 +444,18 @@ class SignalsPage(QWidget):
             self.src = self.monitor
         elif i == 6 and self.texting:
             self.src = self.texts
+        elif i == 12 and self.stationing:
+            self.src = self.stations
         self.holder.setCurrentWidget(self.tables[self.src])
         speaking = self.src is self.voice
         for b in (self.b_next, self.b_skip, self.b_rec):
             b.setVisible(speaking)
+        self.b_rec.setVisible(speaking or i == 12)
         self.b_hold.setVisible(False)
         self.wchart.mon = (self.monitor.counts(), "Starting") if self.src is self.monitor else None
         self.wchart.update()
         self.b_mon.setText("Monitor mode: on" if self.src is self.monitor else "Monitor mode")
-        self.b_mute.setVisible(speaking or i == 3)      # the tabs that play sound
+        self.b_mute.setVisible(speaking or i in (3, 12))      # the tabs that play sound
         self.opts.setEnabled(self.src is not self.monitor)
         if self.src is self.monitor:
             pass
@@ -472,6 +497,16 @@ class SignalsPage(QWidget):
             e.tune(airsea.Ais.CENTRE, "FM", 60e3, lo=airsea.Ais.CENTRE)
             self.plot.reset()
             e.iq_tap = self.ais.feed
+        elif i == 12:                           # the SDR stays quiet: the sound comes from somewhere else
+            e.data_only = e.away = True
+            self.map.auto, self.map.look = True, None if self.stationing else world.VIEWS.get(self.opts.currentText())
+            if self.stationing:
+                place = self.win.settings["stations_of"] = self.opts.currentText()
+                if self.stations.shown_for is None or not self.stations.all or self.stations.shown_for[0] != place:
+                    self.stations.search(place)
+            else:
+                self.world.region = world.REGIONS[max(0, self.opts.currentIndex())]
+                self.abroad.plot.reset()
         elif self.finds:
             s, k = self.src, max(0, self.opts.currentIndex())
             s.use((finder.CHOICES if i == 11 else finder.AIR)[k][1])
@@ -516,6 +551,79 @@ class SignalsPage(QWidget):
     def stay_here(self):
         if self.finds:
             self.finds.hold = self.b_hold.isChecked()
+
+    def listen(self):
+        """Connect to the picked receiver or station, or leave the one that is on."""
+        w = self.far
+        if w.now and self.row_key in (None, w.now):
+            w.leave()
+        elif self.row_key in self.listed:
+            self.visit(self.row_key)
+        else:
+            self.message, self.message_until = f"Pick a {'station' if self.stationing else 'receiver'} in the list or on the map first.", time.time() + 5
+
+    @property
+    def far(self):
+        """What the Int.Rdo tab shows now: receivers or stations."""
+        return self.stations if self.stationing else self.world
+
+    def tell(self, text, seconds=8):
+        self.message, self.message_until = text, time.time() + seconds
+
+    def toggle_stations(self):
+        self.stationing = self.win.settings["stations"] = not self.stationing
+        self.select(12)
+
+    def find_name(self):
+        if self.stationing:
+            text, ok = QInputDialog.getText(self, "Find a station", "Name of the station, anywhere in the world. Leave it empty for the whole list:", text=(self.stations.shown_for or ("", ""))[1])
+            if ok:
+                self.stations.search(self.opts.currentText(), " ".join(text.split())[:60])
+        else:
+            text, ok = QInputDialog.getText(self, "Find a receiver", "A name or a place. Leave it empty for the whole list:", text=self.world.find)
+            if ok:
+                self.world.find = " ".join(text.split())[:60]
+                self.world.changed += 1
+                if self.world.find:
+                    self.tell(f"{len(self.world.shown())} receivers with {self.world.find}")
+
+    def more_menu(self):
+        m = self.win.choices()
+        if not self.stationing:
+            m.addAction("Update the list of receivers").triggered.connect(lambda: self.world.update())
+            m.addSeparator()
+        m.addAction("Open in your browser").setEnabled(False)
+        for name, url in SITES:
+            m.addAction(name).triggered.connect(lambda _, u=url: self.browse(u))
+        return m
+
+    def open_more(self):
+        self.win.pop(self.b_more, self.more_menu())
+
+    def browse(self, url):
+        """A page in the browser. The receiver or station here stops, so that you don't hear both."""
+        if self.far.want:
+            self.far.leave()
+        self.tell("Opening it in your browser" if QDesktopServices.openUrl(QUrl(url)) else f"No browser opened. The address is {url}", 15)
+
+    def no_recording(self):
+        """Some owners of OpenWebRX receivers turn recording off."""
+        no = self.src is self.world and not getattr(self.world.kiwi, "recording", True)
+        if no:
+            self.b_rec.setChecked(False)
+            self.tell("The owner of this receiver doesn't allow recording.")
+        return no
+
+    def visit(self, url):
+        r = self.far.one(url)
+        if r.get("kind") == "WebSDR":
+            self.browse(url)
+            return
+        if self.win.engine.wav.on:
+            self.win.toggle_record()                # a recording belongs to one receiver
+        self.win.engine.label = r["name"]
+        self.abroad.plot.reset()
+        self.far.listen(url)
 
     def pan(self, delta):
         """Move the SDR along the band. The LoRa radio keeps its own channel; sub-GHz decoding moves with the view."""
@@ -576,14 +684,15 @@ class SignalsPage(QWidget):
         e.audio_tap = e.iq_tap = None
         e.sweep = None
         e.stop_scan()
-        e.muted = e.data_only = False
+        e.muted = e.data_only = e.away = False
+        e.label = "" if was in (self.world, self.stations) else e.label
         if self.kept:
             fs, mode, gain = self.kept
             self.kept = None
             e.set_gain(mode, gain)
             if fs != e.fs:
                 e.set_rate(fs)
-        if e.wav.on and was is self.voice:
+        if e.wav.on and was in (self.voice, self.world, self.stations):
             self.win.toggle_record()
         if e.iq.on:
             self.win.toggle_raw()
@@ -619,6 +728,10 @@ class SignalsPage(QWidget):
         return [c for v in self.win.lists.values() for c in v if abs(c.freq - f) < max(12e3, ch.MODE_BW[c.mode] / 3)]
 
     def row_picked(self, r, _):
+        if self.tab == 12 and r < len(self.listed):
+            self.pick(self.listed[r])               # the first click of the two may have closed the details
+            self.visit(self.listed[r])
+            return
         if self.tab == 5 and r < len(self.swept_rows):
             self.tune(self.swept_rows[r]["f"])
         elif self.finds and r < len(self.listed):
@@ -795,7 +908,7 @@ class SignalsPage(QWidget):
 
     def tab_name(self, s):
         """What a tab is called in the history."""
-        return "Band sweep" if s is None else "Satellites" if s is self.sats else next((k for k, v in self.sources().items() if v is s), "")
+        return "Band sweep" if s is None else "Satellites" if s is self.sats else "Int.Rdo" if s in (self.world, self.stations) else next((k for k, v in self.sources().items() if v is s), "")
 
     def whose(self):
         """(tab, key, name) of the picked row, for the comment on it. None when nothing with a name of its own is picked."""
@@ -808,7 +921,7 @@ class SignalsPage(QWidget):
         if not self.listed or k not in self.listed:
             return None
         row = dict(zip(s.keys() or [], s.rows())).get(k)
-        if s is self.sats:
+        if s in (self.sats, self.world, self.stations):
             return tab, str(k), row[0] if row else str(k)
         key = history.key_of(tab, s, k)
         if not key:
@@ -842,7 +955,7 @@ class SignalsPage(QWidget):
             return head, rows
         if s is None:
             keys = [history.sweep_key(v["f"]) for v in self.swept_rows]
-        elif s is self.sats:
+        elif s in (self.sats, self.world, self.stations):
             keys = [str(k) for k in self.listed]
         elif tab in ("ATC", "Sub-GHz", "LoRa", "APRS"):
             keys = [(history.packet(tab, r) or [None])[0] for r in rows]
@@ -851,7 +964,7 @@ class SignalsPage(QWidget):
         return [*head, "Comment"], [[*r, h.comment(tab, k)] for r, k in zip(rows, [*keys, *[None] * len(rows)])]
 
     def sources(self):
-        """Every tab that hears something, by its name in the history. Satellites is left out: it works out where they are, and hears nothing."""
+        """Every tab that hears something, by its name in the history. Satellites and Int.Rdo are left out: they hear nothing around you."""
         return {"Wi-Fi": self.wifi, "Wi-Fi monitor": self.monitor, "BT": self.bt, "ADS-B": self.adsb, "ACARS": self.texts, "AIS": self.ais, "ATC": self.voice,
                 "GPS": self.gps, "Sub-GHz": self.sub, "Band sweep": self.swept, "Finder": self.finder, "APRS": self.aprs, "LoRa": self.lora}
 
@@ -956,7 +1069,7 @@ class SignalsPage(QWidget):
         name = "Wi-Fi monitor" if self.table_source() is self.monitor else "Aircraft messages" if self.table_source() is self.texts else self.TABS[self.tab]
         path = record.save_table(name, *self.with_comments(head, rows))
         self.message, self.message_until = f"Saved {len(rows)} rows to {path}", time.time() + 6
-        if self.tab in TELLING:
+        if self.tab in TELLING and self.src is not self.stations:
             self.message, self.message_until = f"Saved to {path}. Keep it private: it can give away where you are.", time.time() + 10
 
     def show_rows(self, s):
@@ -1007,9 +1120,16 @@ class SignalsPage(QWidget):
                 self.map.points, self.map.track = s.points(), s.track
                 self.map.update()
                 self.dome.update()
+            elif self.tab == 12:
+                self.map.points = s.points()
+                self.map.update()
             if self.tab == 0:
                 self.wchart.nets = s.networks()
                 self.wchart.update()
+        if self.tab == 12:
+            (self.onair if self.stationing else self.abroad).tick()
+            on = bool(self.far.now) and self.row_key in (None, self.far.now)
+            self.b_listen.setText("Disconnect (Enter)" if on else "Listen (Enter)")
         if self.routes.running or self.routes.fresh:
             self.message, self.message_until = self.routes.note, time.time() + 6
             if self.routes.fresh:

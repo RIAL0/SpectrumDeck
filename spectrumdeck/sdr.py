@@ -129,6 +129,7 @@ class Engine(threading.Thread):
         self._new_device()
         self.radio_on = True                # the on/off button
         self.used_rail = self.muted = False
+        self.away = False                   # the Int.Rdo tab plays another receiver's sound
         self.quiet = False                  # the mute button; "muted" is for tabs that have nothing to hear
         self.wake = threading.Event()
         self.sweep = None                   # {"los": [Hz], "k": n, "got": {...}} while a band sweep runs
@@ -441,6 +442,20 @@ class Engine(threading.Thread):
         self.blocks.append((self.count, self.lo, self.dev_fs, raw))
         self.have.set()
 
+    def hush(self):
+        if not self.away:
+            self.audio.push(bytes(4096))
+
+    def play(self, x, freq, mode):
+        """A block of sound that didn't come from the SDR. Waits until there is room for it."""
+        x = np.tanh(x)
+        self.wav.feed((x * 26000).astype("<i2").tobytes(), True, self.label, freq, mode)
+        until = time.time() + 1
+        while len(self.audio.q) >= 4 and time.time() < until and self.alive:
+            time.sleep(0.005)
+        if self.away:
+            self.audio.push((x * (0 if self.quiet else self.volume) * 32000).astype("<i2").tobytes())
+
     def _dsp_loop(self):
         lut = ((np.arange(256) - 127.4) / 128).astype(np.float32)
         spec, dc, silent = None, 0j, np.zeros(2048)
@@ -453,10 +468,10 @@ class Engine(threading.Thread):
             n, lo, fs, raw = self.blocks.popleft()
             with self.lock:
                 if fs != self.fs or lo != self.lo or n < self.valid_from:
-                    self.audio.push(bytes(4096))
+                    self.hush()
                     continue
                 if fs % IF_RATE and not self.data_only:     # leaving ADS-B: its rate is about to change back
-                    self.audio.push(bytes(4096))
+                    self.hush()
                     continue
                 if self.demod is None and not self.data_only:
                     self.demod = Demod(fs, self.freq - self.lo, self.mode, self.filter,
@@ -481,12 +496,12 @@ class Engine(threading.Thread):
                 with self.lock:
                     if self.sweep is not None and lo == int(round(self.sweep["los"][self.sweep["k"]])):
                         self._sweep_step(p, lo)
-                self.audio.push(bytes(4096))
+                self.hush()
                 continue
             floor = spec.floor(p)
             if self.data_only or demod is None:
                 rms = float(db(np.mean(iq.real ** 2 + iq.imag ** 2)))
-                self.audio.push(bytes(4096))
+                self.hush()
                 self.frames.append({"freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
                                     "level": rms, "snr": 0.0, "open": False, "clip": clip, "adc": rms, "near": {}, "audio": silent,
                                     "dev": None, "ferr": None, "tone": None})
@@ -515,8 +530,10 @@ class Engine(threading.Thread):
             ramp = np.linspace(gate, target, len(audio))
             gate = target
             audio = np.tanh(audio * ramp) if target or ramp[0] else silent
-            self.wav.feed((audio * 26000).astype("<i2").tobytes(), bool(target or ramp[0]), self.label, freq, mode)
-            self.audio.push((audio * (0 if self.muted or self.quiet else self.volume) * 32000).astype("<i2").tobytes())
+            if not self.away:
+                self.wav.feed((audio * 26000).astype("<i2").tobytes(), bool(target or ramp[0]), self.label, freq, mode)
+            if not self.away:
+                self.audio.push((audio * (0 if self.muted or self.quiet else self.volume) * 32000).astype("<i2").tobytes())
             rms = float(db(np.mean(iq.real ** 2 + iq.imag ** 2)))
             if self.gain_mode == "auto" and not self.dev.hf:
                 g = self.auto(clip, rms)

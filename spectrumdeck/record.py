@@ -94,7 +94,7 @@ class AudioRecorder:
                         self.on, self.error = False, "Recording stopped: less than 2 GB of disk is free"
                         return
                     self.size = 0
-                    p = unique(os.path.join(folder("Audio"), f"{stamp()} {safe(name)} {freq / 1e6:.4f} {mode}.wav"))
+                    p = unique(os.path.join(folder("Audio"), f"{stamp()} {safe(name)}{f' {freq / 1e6:.4f} {mode}' if freq else ''}.wav"))
                     self.w = wave.open(p, "wb")
                     self.w.setnchannels(1)
                     self.w.setsampwidth(2)

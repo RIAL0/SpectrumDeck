@@ -55,7 +55,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>B</b></td><td>the decoder for this channel, or the last tab you used. <b>B</b> again comes back</td></tr>
 <tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
 <tr><td><b>F</b></td><td>full screen</td></tr>
-<tr><td><b>F1 to F12</b></td><td>the tabs from Wi-Fi to LoRa, from anywhere. <b>Esc</b> goes back to Main</td></tr>
+<tr><td><b>F1 to F12</b></td><td>the tabs from Wi-Fi to LoRa, from anywhere. <b>;</b> opens Int.Rdo, internet radio. <b>Esc</b> goes back to Main</td></tr>
 <tr><td><b>Y / U</b></td><td>the tab to the left / right</td></tr></table>
 <p>Click the top half of a digit in the big frequency to raise it, the bottom half to lower it, or scroll on it.
 Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
@@ -64,6 +64,7 @@ Click the spectrum or waterfall to tune there. Drag it left or right to move alo
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
 <b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. Click a column's name to sort by it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.
+In the Int.Rdo tab, <b>Enter</b> listens or disconnects, <b>S</b> changes between receivers and stations, and <b>/</b> finds one by name.
 In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>"""
 
 
@@ -805,8 +806,9 @@ class FreqLabel(QLabel):
         p.end()
 
 
-TABS = (("Main", None), ("Wi-Fi", 0), ("BT", 1), ("ADS-B", 6), ("ATC", 7), ("AIS", 8), ("Satellites", 10), ("GPS", 9), ("Sub-GHz", 4),
+TABS = (("Main", None), ("Int.Rdo", 12), ("Wi-Fi", 0), ("BT", 1), ("ADS-B", 6), ("ATC", 7), ("AIS", 8), ("Satellites", 10), ("GPS", 9), ("Sub-GHz", 4),
         ("Band sweep", 5), ("Finder", 11), ("APRS", 3), ("LoRa", 2))       # the top row, with SignalsPage's tab numbers
+TAB_KEYS = {None: "Esc", 12: ";", **{k: f"F{i}" for i, (_, k) in enumerate(TABS[2:], 1)}}
 
 
 class MainWindow(QMainWindow):
@@ -883,13 +885,13 @@ class MainWindow(QMainWindow):
         strip.setContentsMargins(8, 6, 8, 2)
         strip.setSpacing(2)
         self.tabs = {}
-        for i, (name, k) in enumerate(TABS):
-            b = self.button(f"{name} ({f'F{i}' if i else 'Esc'})", lambda k=k: self.go_tab(k))
+        for name, k in TABS:
+            b = self.button(f"{name} ({TAB_KEYS[k]})", lambda k=k: self.go_tab(k))
             b.setCheckable(True)
-            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # about equally wide
             b.setFixedHeight(28)
             b.setStyleSheet("QPushButton { padding:2px 0; font-size:13px }")
-            strip.addWidget(b, 1)
+            strip.addWidget(b, 107 if k == 5 else 100)            # the longest name gets a few pixels more
             self.tabs[k] = b
         self.tabs[None].setChecked(True)
         whole.addLayout(strip)
@@ -1635,7 +1637,9 @@ class MainWindow(QMainWindow):
             files = w.stop()
             self.say(f"Saved {len(files)} recording{'s' * (len(files) != 1)}. Press C to see them."
                      if files else "Nothing was recorded: no signal opened the squelch.", 200)
-        elif self.engine.radio_on:
+        elif self.sig.no_recording():
+            self.b_rec.setChecked(False)
+        elif self.engine.radio_on or self.engine.away:
             w.start()
 
     def about(self, f):
@@ -1873,14 +1877,26 @@ class MainWindow(QMainWindow):
             return
         if K.Key_F1 <= k <= K.Key_F12:              # works from every tab, and while you type in the search box
             if not ev.isAutoRepeat():
-                self.go_tab(TABS[k - K.Key_F1 + 1][1])
+                self.go_tab(TABS[k - K.Key_F1 + 2][1])
+            return
+        if k == K.Key_Semicolon and (self.pages.currentIndex() or not self.search.hasFocus()):
+            if not ev.isAutoRepeat():
+                self.go_tab(12)
             return
         if k in (K.Key_Y, K.Key_U) and (self.pages.currentIndex() or not self.search.hasFocus()):
             if not ev.isAutoRepeat():               # every tab starts its own receiver, so holding the key doesn't race through them
                 self.step_tab(-1 if k == K.Key_Y else 1)
             return
         if self.pages.currentIndex():
-            if k in (K.Key_Escape, K.Key_B):
+            if self.sig.src is self.sig.world and self.sig.abroad.key(k, t):
+                return
+            if self.sig.tab == 12 and k in (K.Key_Return, K.Key_Enter):
+                self.sig.listen()
+            elif self.sig.tab == 12 and k == K.Key_S:
+                self.sig.toggle_stations()
+            elif self.sig.tab == 12 and k == K.Key_Slash:
+                self.sig.find_name()
+            elif k in (K.Key_Escape, K.Key_B):
                 self.sig.close_page()
             elif k in (K.Key_Left, K.Key_Right):
                 self.sig.pan(-6e5 if k == K.Key_Left else 6e5)
@@ -1890,7 +1906,7 @@ class MainWindow(QMainWindow):
                 self.toggle_raw()
             elif k == K.Key_N and self.sig.finds:
                 self.sig.next_one()
-            elif k in (K.Key_N, K.Key_X, K.Key_R) and self.sig.tab == 7:
+            elif k in (K.Key_N, K.Key_X, K.Key_R) and (self.sig.tab == 7 or self.sig.tab == 12 and k == K.Key_R):
                 {K.Key_N: self.scan_next, K.Key_X: self.scan_skip, K.Key_R: self.toggle_record}[k]()
             elif k == K.Key_F:
                 self.showMaximized() if self.isFullScreen() else self.showFullScreen()

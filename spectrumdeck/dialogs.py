@@ -120,7 +120,7 @@ def open_table(path):
 
 class KeyButton(QPushButton):
     """A button that shows its shortcut key, as in "Lists (L)", a little smaller than its name."""
-    KEY = re.compile(r"(.+) (\((?:[A-Z?,]|F\d+|Esc|Space|Ctrl\+Enter)\))")
+    KEY = re.compile(r"(.+) (\((?:[A-Z?,;/]|F\d+|Esc|Enter|Space|Ctrl\+Enter)\))")
     SMALLER, GAP = 3, 4                     # pixels
     CHECKED = "#1a1206"                     # the words on a lit button
 
@@ -539,7 +539,7 @@ class HistoryBox(Box):
         top = QHBoxLayout()
         self.what, self.tab, self.find = QComboBox(), QComboBox(), QLineEdit()
         self.what.addItems(["Signals", "Messages", "Comments"])
-        self.tab.addItems([self.ALL, "Main", *win.sig.sources(), "Satellites"])
+        self.tab.addItems([self.ALL, "Main", *win.sig.sources(), "Satellites", "Int.Rdo"])
         self.find.setPlaceholderText("Search names, addresses, comments and details")
         self.keep = QCheckBox("Keep a history")
         self.keep.setChecked(self.h.on)
