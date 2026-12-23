@@ -480,6 +480,7 @@ class Engine(threading.Thread):
 
             side = {"USB": 1, "LSB": -1}.get(mode, 0)
             level, snr = measure(freq, bw, side)
+            self.squelch.hang = 28 if mode == "CW" else 5        # stay open between slow Morse words: 1.2 s
             opened = self.squelch(snr) or mode == "WFM"      # broadcast stations never stop: no squelch
             reach = fs * 0.46
             near = {k: measure(f, w, sd)[1] for k, (f, w, sd) in enumerate(watch) if abs(f - lo) < reach}

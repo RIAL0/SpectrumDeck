@@ -8,6 +8,7 @@ from scipy import signal
 from .channels import MODE_BW
 
 AUDIO_RATE = 48000
+CW_PITCH = 700              # Hz: what a Morse signal in the middle of its channel sounds like
 IF_RATE = 240000
 FFT_N = 8192
 CTCSS = np.array([67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4, 100.0, 103.5, 107.2,
@@ -77,12 +78,16 @@ class Demod:
                     2j * np.pi * sgn * (200 + half) * n / AUDIO_RATE)
             else:
                 taps = signal.firwin(201, self.bw / 2, fs=AUDIO_RATE)
+            if mode == "CW":        # a narrow filter needs to be longer
+                taps = signal.firwin(1201, self.bw / 2, fs=AUDIO_RATE)
             self.chan = Fir(taps)
             self.lp = Fir(signal.firwin(101, 3200 if mode != "AM" else 3800, fs=AUDIO_RATE), 1, np.float64)
             self.hp = Iir(*signal.butter(4, 280 if mode in ("NFM", "FM") else 120, "high", fs=AUDIO_RATE))
             self.deemph = one_pole(300, AUDIO_RATE)
             self.sub = Fir(signal.firwin(257, 300, fs=AUDIO_RATE), 32, np.float64)
             self.tone_buf = np.zeros(2048)
+            self.beat = 0.0         # CW: phase of the tone, in turns
+            self.lock = Carrier()   # DSB
         self.agc = 0.05
         self.carrier = 0.0
 
@@ -119,6 +124,15 @@ class Demod:
             info["dev"] = float(np.percentile(np.abs(env / level - 1), 99))      # modulation depth, 0-1
             info["ferr"] = float(np.angle(np.sum(x[1:] * np.conj(x[:-1]))) * AUDIO_RATE / 2 / np.pi)
             return self.hp(self.lp(env / level - 1)) * 0.6, info
+        if self.mode == "CW":
+            hz = float(np.angle(np.sum(x[1:] * np.conj(x[:-1])))) * AUDIO_RATE / 2 / np.pi
+            info["ferr"] = hz
+            turns = self.beat + CW_PITCH / AUDIO_RATE * np.arange(len(x))
+            self.beat = (self.beat + CW_PITCH / AUDIO_RATE * len(x)) % 1
+            x = x * np.exp(2j * np.pi * turns)
+        elif self.mode == "DSB":
+            x = self.lock(x)
+            info["ferr"] = self.lock.hz
         a = self.hp(self.lp(x.real.astype(float)))
         rms = float(np.sqrt(np.mean(a ** 2))) + 1e-7
         want = min(0.15 / rms, 3e3)
@@ -150,6 +164,38 @@ class Demod:
         f = k * df
         t = CTCSS[np.argmin(np.abs(CTCSS - f))]
         return float(t) if abs(t - f) < 0.9 else None
+
+
+class Carrier:
+    """Finds the missing carrier of a double sideband signal and turns the signal to line up with it. Without this the two
+    sidebands cancel each other in and out, as often as the tuning is off in Hz. Squaring the signal brings the carrier back, at twice its offset."""
+    REACH = 300.0               # Hz the tuning can be off
+    PART = 256                  # samples between corrections
+
+    def __init__(self):
+        self.hz, self.phase = 0.0, 0.0
+        self.past = np.zeros(8192, np.complex128)
+
+    def __call__(self, x):
+        sq = x.astype(np.complex128) ** 2
+        self.past = np.concatenate([self.past, sq])[-8192:]
+        n = 16384
+        s = np.abs(np.fft.fft(self.past * np.hanning(8192), n))
+        f = np.fft.fftfreq(n, 1 / AUDIO_RATE)
+        near = np.abs(f) <= 2 * self.REACH
+        k = int(np.argmax(np.where(near, s, 0)))
+        if s[k] > 6 * np.median(s[near]) and abs(f[k] / 2 - self.hz) > 6:
+            self.hz = float(f[k]) / 2
+        y = np.empty(len(x), np.complex128)
+        for a in range(0, len(x), self.PART):
+            part = x[a:a + self.PART]
+            turn = self.phase + 2 * np.pi * self.hz / AUDIO_RATE * np.arange(len(part) + 1)
+            z = part * np.exp(-1j * turn[:-1])
+            e = float(np.angle(np.sum(z ** 2))) / 2
+            y[a:a + self.PART] = z * np.exp(-1j * np.linspace(0, 0.3 * e, len(part)))
+            self.phase = float(turn[-1] + 0.3 * e) % (2 * np.pi)
+            self.hz = float(np.clip(self.hz + 0.03 * e * AUDIO_RATE / self.PART / 2 / np.pi, -self.REACH, self.REACH))
+        return y
 
 
 class Spectrum:

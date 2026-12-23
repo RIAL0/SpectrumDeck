@@ -469,7 +469,8 @@ class Satellites(Source):
             return None
         words = r[1].upper()
         mode = "USB" if any(w in words for w in ("CW", "USB", "SSB")) else "LSB" if "LSB" in words else "FM"
-        return round(r[0] * (1 - (v["rate"] / LIGHT if v["el"] > 0 else 0))), mode
+        below = 1500 if mode == "USB" and "CW" in words and "SSB" not in words else 0      # so a Morse beacon is a tone, and stays one as it drifts
+        return round(r[0] * (1 - (v["rate"] / LIGHT if v["el"] > 0 else 0))) - below, mode
 
     def points(self):
         """For the map: what is overhead, and the picked one."""

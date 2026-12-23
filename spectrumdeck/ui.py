@@ -31,6 +31,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>Left / Right</b></td><td>tune down / up one step</td></tr>
 <tr><td><b>Tab</b></td><td>next channel list</td></tr>
 <tr><td><b>0-9 and .</b></td><td>type a frequency in MHz, then Enter. <b>T</b> opens a box for it</td></tr>
+<tr><td><b>K</b></td><td>show the big frequency in MHz, or from gigahertz to hertz</td></tr>
 <tr><td><b>Space</b></td><td>start / stop scanning this list</td></tr>
 <tr><td><b>N</b></td><td>scanning: move on now, and check this channel again next time round</td></tr>
 <tr><td><b>X</b></td><td>scanning: skip this channel until the scan restarts</td></tr>
@@ -39,6 +40,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>V</b></td><td>mute / unmute (recording carries on)</td></tr>
 <tr><td><b>M / D</b></td><td>pick a mode / pick a band</td></tr>
 <tr><td><b>Z</b></td><td>pick how much the spectrum shows</td></tr>
+<tr><td><b>I</b></td><td>pick how fast the peak trace falls: normal, slow or hold. Or right-click the spectrum</td></tr>
 <tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
 <tr><td><b>G / A</b></td><td>pick the gain / automatic gain</td></tr>
 <tr><td><b>/</b></td><td>search channels</td></tr>
@@ -276,6 +278,10 @@ class Tunable(QWidget):
             self.tuned.emit(a + per_px * e.position().x(), per_px)
 
 
+PEAKS = {"normal": (0.12, "Normal", "falls 3 dB a second"), "slow": (0.03, "Slow", "falls 0.7 dB a second"),
+         "hold": (0.0, "Hold", "stays until you tune away")}        # dB a frame (23 a second), and the words in the menu
+
+
 class SpectrumPlot(Tunable):
     labels = True               # draw the channel names
 
@@ -287,11 +293,35 @@ class SpectrumPlot(Tunable):
     def reset(self):
         self.avg = self.peak = None
 
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.RightButton:
+            self.win.open_peaks(self)
+        else:
+            super().mousePressEvent(e)
+
+    def falls(self):
+        """How the peak trace falls: a name from PEAKS."""
+        name = self.win.settings.get("peaks")
+        return name if name in PEAKS else "normal"
+
+    def strongest(self, f, reach):
+        """The frequency of the strongest signal within `reach` Hz of f, or f itself when there is only noise."""
+        if self.avg is None:
+            return f
+        hz = self.view.fs / FFT_N
+        a, b = (int(np.clip(round((x - self.view.lo) / hz) + FFT_N // 2, 1, FFT_N - 2)) for x in (f - reach, f + reach))
+        k = a + int(np.argmax(self.avg[a:b + 1]))
+        if self.avg[k] < self.floor + 8:
+            return f
+        l, m, r = (float(self.avg[k + d]) for d in (-1, 0, 1))
+        bend = l - 2 * m + r
+        return self.view.lo + (k - FFT_N // 2 + (float(np.clip((l - r) / 2 / bend, -0.5, 0.5)) if bend < 0 else 0)) * hz
+
     def feed(self, psd, floor):
         if self.avg is None:
             self.avg, self.peak, self.floor = psd.copy(), psd.copy(), floor
         self.avg += (psd - self.avg) * 0.35
-        self.peak = np.maximum(self.peak - 0.12, psd)
+        self.peak = np.maximum(self.peak - PEAKS[self.falls()][0], psd)
         self.floor += (floor - self.floor) * 0.1
 
     def paintEvent(self, _):
@@ -330,7 +360,7 @@ class SpectrumPlot(Tunable):
             ba, bb = self.view.bins()
             pk = to_pixels(self.peak + 200, ba, bb, w) - 200
             av = to_pixels(self.avg + 200, ba, bb, w) - 200
-            p.setPen(QPen(QColor("#4d5b66"), 1))
+            p.setPen(QPen(QColor("#4d5b66" if self.falls() == "normal" else "#b8993c"), 1))      # yellow when it is there to be read
             p.drawPolyline(polyline(y(np.clip(pk, bot_db, top_db))))
             pts = polyline(y(np.clip(av, bot_db, top_db)))
             path = QPainterPath()
@@ -431,7 +461,7 @@ class Instruments(QWidget):
         self.peak = max(self.peak - 0.25, snr)
         if fr["open"] and fr["ferr"] is not None:
             self.err += (fr["ferr"] - self.err) * 0.15
-            self.dev = max(fr["dev"], self.dev * 0.93)
+            self.dev = max(fr["dev"] or 0.0, self.dev * 0.93)       # CW and DSB have none
             if self.win.engine.mode == "AM":        # a carrier that fades to nothing reads as endless depth
                 self.dev = min(self.dev, 1.5)
         self.scope = fr["audio"][:1024]
@@ -448,8 +478,11 @@ class Instruments(QWidget):
         y, gap = 118, 42
         mode = self.win.engine.mode
         wide = mode == "WFM"
-        full = 50e3 if wide else 3e3
-        self.title(p, y, "Off frequency", f"{self.err / 1e3:+.2f} kHz" if live else "no signal", live)
+        full = 50e3 if wide else 250 if mode == "CW" else 300 if mode == "DSB" else 3e3
+        if fr["ferr"] is None:                      # single sideband has nothing to measure it by
+            live = False
+        self.title(p, y, "Off frequency", f"not used in {mode}" if mode in ("USB", "LSB") else "no signal" if not live else
+                   f"{self.err:+.0f} Hz" if full < 1e3 else f"{self.err / 1e3:+.2f} kHz", live)
         bar = QRectF(14, y + 22, w - 28, 7)
         p.fillRect(bar, QColor(RAISED))
         mid = bar.center().x()
@@ -459,8 +492,8 @@ class Instruments(QWidget):
             p.fillRect(QRectF(min(mid, x), bar.top(), max(2, abs(x - mid)), 8), QColor(CYAN if good else RED))
         p.fillRect(QRectF(mid - 1, bar.top() - 3, 2, 14), QColor(DIM))
         y += gap
-        if mode in ("USB", "LSB"):
-            self.title(p, y, "Deviation", "not used in SSB", False)
+        if mode in ("DSB", "USB", "LSB", "CW"):
+            self.title(p, y, "Deviation", f"not used in {mode}", False)
         elif mode == "AM":
             self.bar(p, y, "AM depth", f"{self.dev * 100:.0f} %", self.dev, [1.0], 1.2, live)
         else:
@@ -593,25 +626,61 @@ def speaker_icon():
 
 
 class FreqLabel(QLabel):
-    """The big frequency. The top half of a digit raises it, the bottom half lowers it, and so does the scroll wheel."""
+    """The big frequency. The top half of a digit raises it, the bottom half lowers it, and so does the scroll wheel.
+    It shows MHz, or everything from gigahertz to hertz (`full`), with the hertz dimmed and the zeros in front almost gone."""
     stepped = pyqtSignal(int)               # Hz, up or down
+    swapped = pyqtSignal()                  # right click: the other way to show it
+    FULL_PX, POINT = 44, 0.45               # the long number's letter height, and how wide its points are beside a digit
 
     def __init__(self):
         super().__init__()
+        self.full = False
         self.over, self.turned = None, 0    # (which character, is it the top half) under the pointer
         self.setMouseTracking(True)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.setToolTip("Click the top of a digit to raise it, the bottom to lower it")
+        self.setToolTip("Click the top of a digit to raise it, the bottom to lower it. Right-click, or press K, to show it in MHz or down to the hertz")
 
     def wide(self):
         return self.fontMetrics().horizontalAdvance("0")
 
+    def put(self, freq):
+        f = round(freq)
+        self.setText(f"{f:013,}".replace(",", ".") if self.full else f"{f / 1e6:.4f}")
+
+    def long(self):
+        return self.full and self.text().count(".") == 3
+
+    def cells(self):
+        """(left, width) of each character of the long number."""
+        w, x, out = QFontMetrics(font(self.FULL_PX, mono=True, bold=True)).horizontalAdvance("0"), float(self.contentsRect().left()), []
+        for c in "0.000.000.000":
+            out.append((x, w * (self.POINT if c == "." else 1)))
+            x += out[-1][1]
+        return out
+
+    def cell(self, i):
+        return self.cells()[i] if self.long() else (self.contentsRect().left() + i * self.wide(), self.wide())
+
+    def sizeHint(self):
+        s = super().sizeHint()
+        if self.full:                       # the same room while a frequency is being typed
+            s.setWidth(int(sum(self.cells()[-1])) + 2)
+        return s
+
+    minimumSizeHint = sizeHint
+
     def digit(self, pos):
-        i, text = int((pos.x() - self.contentsRect().left()) // self.wide()), self.text()
+        text = self.text()
+        if self.long():
+            i = next((i for i, (x, w) in enumerate(self.cells()) if x <= pos.x() < x + w), -1)
+        else:
+            i = int((pos.x() - self.contentsRect().left()) // self.wide())
         return (i, pos.y() < self.height() / 2) if 0 <= i < len(text) and text[i].isdigit() and not text.endswith("_") else None
 
     def worth(self, i):
         """Hz that one step of character i is worth."""
+        if self.long():
+            return 10 ** sum(c != "." for c in self.text()[i + 1:])
         point = self.text().index(".")
         return round(1e6 * 10.0 ** (point - i - (i < point)))
 
@@ -619,6 +688,8 @@ class FreqLabel(QLabel):
         at = self.digit(ev.position())
         if at and ev.button() == Qt.MouseButton.LeftButton:
             self.stepped.emit(self.worth(at[0]) * (1 if at[1] else -1))
+        elif ev.button() == Qt.MouseButton.RightButton:
+            self.swapped.emit()
 
     def mouseDoubleClickEvent(self, ev):
         self.mousePressEvent(ev)            # fast clicks all count
@@ -644,11 +715,19 @@ class FreqLabel(QLabel):
 
     def paintEvent(self, ev):
         if self.over and self.over[0] < len(self.text()):
-            w, half = self.wide(), self.height() // 2
+            (x, w), half = self.cell(self.over[0]), self.height() // 2
             p = QPainter(self)
-            p.fillRect(QRect(self.contentsRect().left() + self.over[0] * w, 0 if self.over[1] else half, w, half), QColor(LINE))
+            p.fillRect(QRectF(x, 0 if self.over[1] else half, w, half), QColor(LINE))
             p.end()
-        super().paintEvent(ev)
+        if not self.long():
+            return super().paintEvent(ev)
+        p, text = QPainter(self), self.text()
+        p.setFont(font(self.FULL_PX, mono=True, bold=True))
+        lead = len(text) - len(text.lstrip("0."))
+        for i, (x, w) in enumerate(self.cells()):
+            p.setPen(QColor("#30353e" if i < lead else "#8f672b" if i >= len(text) - 4 else AMBER))
+            p.drawText(QRectF(x - 20, 0, w + 40, self.height()), Qt.AlignmentFlag.AlignCenter, text[i])
+        p.end()
 
 
 TABS = (("Main", None), ("Wi-Fi", 0), ("BT", 1), ("ADS-B", 6), ("ATC", 7), ("AIS", 8), ("Satellites", 10), ("GPS", 9), ("Sub-GHz", 4),
@@ -789,6 +868,8 @@ class MainWindow(QMainWindow):
         head = QHBoxLayout()
         self.freq_l = FreqLabel()
         self.freq_l.stepped.connect(lambda hz: self.tune_free(self.engine.freq + hz))
+        self.freq_l.swapped.connect(self.swap_digits)
+        self.freq_l.full = bool(self.settings.get("hertz"))
         self.freq_l.setFont(font(44, mono=True, bold=True))
         self.freq_l.setStyleSheet(f"FreqLabel {{ font-family:'{MONO}'; font-size:44px; font-weight:bold; color:{AMBER} }}")     # named, or its hint is as big
         self.name_l, self.what_l, self.info_l = QLabel(), QLabel(), QLabel()
@@ -1089,6 +1170,13 @@ class MainWindow(QMainWindow):
         self.match()
         self.reveal()
 
+    def swap_digits(self):
+        """Show the big frequency in MHz, or from gigahertz down to the hertz."""
+        self.freq_l.full = self.settings["hertz"] = not self.freq_l.full
+        self.freq_l.over = None
+        self.freq_l.updateGeometry()
+        self.labels(None)
+
     def type_freq(self):
         dialogs.TuneBox(self).exec()
 
@@ -1111,8 +1199,10 @@ class MainWindow(QMainWindow):
             self.engine.tune(near.freq, near.mode)
             self.reveal()
             return
-        grid = 100e3 if self.engine.mode == "WFM" else (100 if self.engine.mode in ("USB", "LSB") else
+        grid = 100e3 if self.engine.mode == "WFM" else (100 if self.engine.mode in ("DSB", "USB", "LSB") else
                                                         1000 if f < 30e6 else 2500)
+        if self.engine.mode == "CW":                # too narrow to hit by hand: take the strongest signal by the mouse
+            f, grid = self.plot.strongest(f, max(4 * per_px, 500)), 10
         self.tune_free(round(f / grid) * grid)
 
     def pan(self, delta):
@@ -1154,7 +1244,7 @@ class MainWindow(QMainWindow):
         band = ch.pick_of(self.engine.freq)
         step = 100e3 if self.engine.mode == "WFM" else (
             self.chans[self.current].step if self.current is not None else band[7] if band else (9e3 if self.engine.freq < 1.8e6 else 5e3 if self.engine.freq < 30e6 else 12500))
-        if self.engine.mode in ("USB", "LSB"):
+        if self.engine.mode in ("DSB", "USB", "LSB", "CW"):
             step = 100
         self.tune_free(self.engine.freq + d * step)
 
@@ -1232,6 +1322,30 @@ class MainWindow(QMainWindow):
     def open_spans(self):
         if not self.engine.scan:                    # a scan picks its own
             self.pop(self.b_zoom, self.span_menu())
+
+    def peak_menu(self):
+        """How fast the peak trace falls, on every spectrum."""
+        m = self.choices()
+        m.addAction("Peak trace").setEnabled(False)
+        for key, (_, words, right) in PEAKS.items():
+            a = m.addAction(f"{words}\t{right}")
+            a.setCheckable(True)
+            a.setChecked(key == self.plot.falls())
+            a.triggered.connect(lambda _, key=key: self.set_peaks(key))
+        return m
+
+    def set_peaks(self, key):
+        self.settings["peaks"] = key
+        for p in (self.plot, self.sig.plot):
+            if p.avg is not None:
+                p.peak = p.avg.copy()               # start again from what is there now
+            p.update()
+
+    def open_peaks(self, plot=None):
+        plot = plot if isinstance(plot, QWidget) else self.sig.plot if self.pages.currentIndex() else self.plot
+        m = self.peak_menu()
+        m.exec(plot.mapToGlobal(QPoint(50, 20)))
+        m.deleteLater()
 
     def next_rate(self):
         self.stop_scan()
@@ -1459,7 +1573,7 @@ class MainWindow(QMainWindow):
     def channel_words(self):
         """(mode and band, list and note) for the lines beside the frequency."""
         e, c = self.engine, self.chan()
-        what = [f"{e.mode}, {e.bw / 1e3:g} kHz wide", ch.BANDS[ch.band_of(e.freq)][0]]
+        what = [f"{e.mode}, {e.bw / 1e3:g} kHz" + ("" if self.freq_l.full else " wide"), ch.BANDS[ch.band_of(e.freq)][0]]
         if not c:
             return "   ".join(what), "Not in this list"
         what.append(f"{c.step / 1e3:g} kHz steps")
@@ -1590,7 +1704,7 @@ class MainWindow(QMainWindow):
             self.freq_l.setText(f"{self.entry}_")
             self.name_l.setText("Enter to tune")
         else:
-            self.freq_l.setText(f"{e.freq / 1e6:.4f}")
+            self.freq_l.put(e.freq)
             name = c.name if c else "Not in this list"
             size = next((n for n in (20, 18, 16) if QFontMetrics(font(n, bold=True)).horizontalAdvance(name) <= self.name_l.width() - 2), 15)
             if size != self.name_size:              # a long name gets smaller before it is cut short
@@ -1669,6 +1783,8 @@ class MainWindow(QMainWindow):
                 self.vol.setValue(self.vol.value() + (5 if t in "=+" else -5))
             elif k == K.Key_V:
                 self.toggle_mute()
+            elif k == K.Key_I and self.sig.plot.isVisible():
+                self.open_peaks()
             elif k == K.Key_T:
                 self.sig.edit_comment()
             return
@@ -1716,7 +1832,7 @@ class MainWindow(QMainWindow):
         elif k == K.Key_A:
             self.engine.set_gain("auto")
         else:
-            act = {K.Key_M: self.open_modes, K.Key_Z: self.open_spans, K.Key_W: self.next_rate, K.Key_G: self.open_gains, K.Key_T: self.type_freq, K.Key_D: self.open_bands, K.Key_J: self.open_favs,
+            act = {K.Key_M: self.open_modes, K.Key_Z: self.open_spans, K.Key_W: self.next_rate, K.Key_G: self.open_gains, K.Key_T: self.type_freq, K.Key_D: self.open_bands, K.Key_J: self.open_favs, K.Key_K: self.swap_digits, K.Key_I: self.open_peaks,
                    K.Key_S: self.save_channel, K.Key_E: self.edit_channel, K.Key_L: self.open_lists,
                    K.Key_X: self.scan_skip, K.Key_N: self.scan_next, K.Key_P: self.toggle_power,
                    K.Key_R: self.toggle_record, K.Key_Q: self.toggle_raw, K.Key_C: self.open_recordings,

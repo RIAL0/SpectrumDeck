@@ -42,9 +42,10 @@ PICKS = [
     ("Amateur", "2 m", "2 m", 144.0, 148.0, 146.5, "NFM", 12.5e3),
     ("Amateur", "70 cm", "70 cm", 430.0, 450.0, 439.0, "NFM", 12.5e3),
 ]
-MODES = ["WFM", "FM", "NFM", "AM", "USB", "LSB"]     # from the widest to the narrowest, as the menus show them
-MODE_BW = {"NFM": 11000, "FM": 16000, "WFM": 180000, "AM": 8000, "USB": 2800, "LSB": 2800}
-MODE_USE = {"NFM": "two-way radio", "FM": "older, wider radios", "WFM": "FM stations", "AM": "airband, AM stations", "USB": "sideband", "LSB": "sideband"}
+MODES = ["WFM", "FM", "NFM", "AM", "DSB", "USB", "LSB", "CW"]     # from the widest to the narrowest, as the menus show them
+MODE_BW = {"NFM": 11000, "FM": 16000, "WFM": 180000, "AM": 8000, "DSB": 6000, "USB": 2800, "LSB": 2800, "CW": 500}
+MODE_USE = {"NFM": "two-way radio", "FM": "older, wider radios", "WFM": "FM stations", "AM": "airband, AM stations", "DSB": "both sidebands", "USB": "sideband", "LSB": "sideband",
+            "CW": "Morse code"}
 RANGE = [100e3, 1766e6]                     # what the chosen SDR can tune; the engine updates it
 PLAIN = "Frequency (MHz)"                   # frequency column of a simple reference table
 FREQ_COLUMNS = ("RX Freq[MHZ]", PLAIN, "Frequency")
@@ -96,8 +97,8 @@ def map_mode(mode, freq):
         return m
     if m == "NAM":
         return "AM"
-    if m in ("CW", "CWR"):
-        return "USB"
+    if m in ("CWR", "NCW", "NCWR"):
+        return "CW"
     return "NFM"                # digital voice modes: heard as raw noise, still visible
 
 

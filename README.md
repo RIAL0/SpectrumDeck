@@ -2,7 +2,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 25 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, every tab with a picture, fixing problems and all the keys.
+**New here? Read the [user guide (PDF, 26 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, every tab with a picture, fixing problems and all the keys.
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -89,7 +89,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 | Part | Behaviour |
 |---|---|
 | Channel lists | CSV files: CHIRP, a radio CPS export or a plain frequency table, grouped by band. Every channel inside the visible span shows a live level bar |
-| Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, USB, LSB. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
+| Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, DSB, USB, LSB, CW. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
 | HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
 | Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
 | Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise. The droop an RTL-SDR's own filter causes at both edges is evened out in the picture; readings are not changed |
@@ -246,6 +246,12 @@ Click the top half of a digit in the big frequency to raise it, and the bottom h
 
 The Band button, beside the mode, shows the band you are in. Press it (`D`) to pick another: AM and shortwave radio, FM radio, 27 MHz and UHF CB, airband, marine, or an amateur band. It sets the usual mode the first time, and after that it goes back to the frequency and mode you left that band on. Bands your SDR can't receive are grey.
 
+**CW** is for Morse code: a 500 Hz filter, with the signal in the middle sounding as a 700 Hz tone. Click near a Morse signal and it goes to the strongest one there. **DSB** takes both sidebands, with or without a carrier. It finds the carrier itself when the tuning is up to 300 Hz off, so the sound doesn't fade in and out.
+
+**The big frequency** can also go from gigahertz to hertz, such as 0.093.200.000. Press `K`, or right-click it, to switch. The hertz are dimmed, and every digit can still be clicked.
+
+**The peak trace** is the thin line above the spectrum. Press `I`, or right-click the spectrum, to choose how fast it falls: normal, slow or hold. In slow and hold it is yellow.
+
 ## Favourites
 
 Click the small star before a channel's mode to make it a favourite, and click it again to take it out. The star under the Receiving sign (`*`) does the same for what you are tuned to. If you tuned to it by hand and it is in no list, it asks for a name and keeps the mode you are using. The Fav button (`J`) shows your favourites, and pressing it again goes back to the list you were in. They are an ordinary list, `02 Favourites.csv`, so you can scan them, edit them and export them like any other.
@@ -265,6 +271,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | G, A | gain menu, automatic gain |
 | J, * | show favourites or go back, make this channel a favourite |
 | L, S, E | lists, save this frequency, edit or delete this channel |
+| K, I | the big frequency in MHz or down to the hertz, how fast the peak trace falls |
 | T, in a tab | your comment on the picked signal |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |

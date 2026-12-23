@@ -104,6 +104,35 @@ class Demods(unittest.TestCase):
         lev = [np.abs(d.chan(d.stage2(d.stage1(b)))).mean() for b in blocks(1200000, 0.5, lambda t: 0 * t)]
         self.assertLess(lev[-1], 0.01)
 
+    def test_cw_is_a_clear_tone_and_shuts_out_its_neighbour(self):
+        def two(t):
+            return 0.02 * np.exp(2j * np.pi * 80030 * t) + 0.05 * np.exp(2j * np.pi * 80700 * t)
+        a, info = self.run_demod(1200000, 80000, "CW", two)
+        self.assertAlmostEqual(peak_tone(a), 730, delta=2)
+        self.assertAlmostEqual(info["ferr"], 30, delta=2)
+        s = np.abs(np.fft.rfft(a[-24000:] * np.hanning(24000)))          # 2 Hz a step
+        self.assertGreater(s[360:370].max(), 100 * s[695:705].max())
+        self.assertLess(np.abs(np.diff(a[-24000:])).max(), 1.3 * 2 * np.pi * 730 / 48000 * np.abs(a[-24000:]).max())
+
+    def test_dsb_stays_steady_when_the_tuning_is_off(self):
+        """Two sidebands without a carrier, as sent, and an AM station. Tuned 0 to 170 Hz off."""
+        for carrier in (0, 1):
+            for off in (0, 7, -43, 170):
+                a, info = self.run_demod(1200000, 80000, "DSB", lambda t: 0.05 * (carrier + 0.8 * np.sin(2 * np.pi * 900 * t))
+                                         * np.exp(2j * np.pi * (80000 + off) * t + 1j))
+                self.assertAlmostEqual(peak_tone(a), 900, delta=2)
+                self.assertAlmostEqual(info["ferr"], off, delta=2)
+                end = a[-19200:].reshape(20, -1)
+                loud = np.sqrt((end ** 2).mean(axis=1))
+                self.assertGreater(loud.min(), 0.8 * loud.max(), (carrier, off))
+
+    def test_dsb_through_noise(self):
+        rng = np.random.default_rng(3)
+        a, info = self.run_demod(1200000, 80000, "DSB", lambda t: 0.05 * np.sin(2 * np.pi * 900 * t) * np.exp(2j * np.pi * 80060 * t)
+                                 + 0.1 * (rng.standard_normal(len(t)) + 1j * rng.standard_normal(len(t))))
+        self.assertAlmostEqual(peak_tone(a), 900, delta=2)
+        self.assertAlmostEqual(info["ferr"], 60, delta=4)
+
     def test_audio_is_continuous_between_blocks(self):
         a, _ = self.run_demod(1200000, 212500, "NFM", lambda t: fm(t, 212500, 1500 * np.sin(6283.185 * t)))
         self.assertLess(np.abs(np.diff(a)).max(), 1.3 * 2 * np.pi * 1000 / 48000 * np.abs(a).max())
@@ -1501,6 +1530,32 @@ class Window(unittest.TestCase):
         w.tune_free(104.3e6)
         w.entry = "15"
         self.assertEqual(click(0, True), 104.3e6)               # not while a frequency is being typed
+        w.entry = ""
+        w.tune_free(93.2e6)
+        QTest.keyClick(w, Qt.Key.Key_K)                         # from gigahertz to hertz
+        x = w.freq_l
+        self.assertEqual((x.text(), w.settings["hertz"]), ("0.093.200.000", True))
+
+        def at(i, top):
+            self.app.processEvents()
+            a, wide = x.cell(i)
+            QTest.mouseClick(x, Qt.MouseButton.LeftButton, pos=QPoint(int(a + wide / 2), 5 if top else x.height() - 5))
+            w.labels(None)
+            return w.engine.freq
+        self.assertEqual([at(12, True), at(8, False), at(4, True), at(2, True), at(1, True)],
+                         [93200001, 93199001, 94199001, 194199001, 194199001])
+        self.assertEqual(x.text(), "0.194.199.001")
+        x.put(5.8e9)
+        self.assertEqual((x.text(), x.worth(0)), ("5.800.000.000", 10 ** 9))
+        self.assertGreaterEqual(x.width(), sum(x.cells()[-1]))
+        self.assertGreater(w.name_l.width(), 200)               # still room for the name
+        self.assertEqual(w.width(), 1280)
+        w.entry = "15"
+        w.labels(None)
+        self.assertEqual((x.text(), at(1, True)), ("15_", 194199001))
+        w.entry = ""
+        QTest.mouseClick(x, Qt.MouseButton.RightButton)
+        self.assertEqual((x.text(), w.settings["hertz"]), ("194.1990", False))
         w.hide()
 
     def test_favourites(self):
@@ -1591,6 +1646,63 @@ class Window(unittest.TestCase):
                     m.grab().save(os.environ["HINT_PICTURE"].replace("hint", "menu-" + name))
             pick(w.gain_menu(), "Auto")
             self.assertEqual(e.gain_mode, "auto")
+
+    def test_every_mode_shows_on_the_meters(self):
+        w, e = self.w, self.w.engine
+        fr = dict(freq=14e6, psd=np.full(dsp.FFT_N, -90, np.float32), lo=14e6, fs=1200000, floor=-90.0, level=-60.0, snr=20.0, open=True, clip=0.0, adc=-30.0,
+                  near={}, tone=None)
+        for m in ch.MODES:
+            d = dsp.Demod(1200000, 80000, m)
+            audio, info = d(blocks(1200000, 0.1, lambda t: 0.05 * np.exp(2j * np.pi * 80020 * t))[0])
+            info.pop("flat")
+            w.tune_free(14.08e6, m)
+            w.inst.feed({**fr, "audio": audio, **info})
+            self.assertFalse(w.inst.grab().isNull(), m)
+
+    def test_clicking_near_a_morse_signal_finds_it(self):
+        p = self.w.plot
+        v, was = p.view, (p.avg, p.floor)
+        p.avg, p.floor = np.full(dsp.FFT_N, -90, np.float32), -90.0
+        k = dsp.FFT_N // 2 + 700
+        p.avg[k - 1:k + 2] = -60, -50, -60
+        f = v.lo + 700 * v.fs / dsp.FFT_N
+        self.assertAlmostEqual(p.strongest(f + 3000, 5000), f, delta=1)
+        self.assertEqual(p.strongest(f + 90000, 5000), f + 90000)       # only noise there
+        p.avg, p.floor = was
+
+    def test_the_peak_trace_falls_as_fast_as_you_choose(self):
+        from PyQt6.QtCore import QPoint, Qt, QTimer
+        from PyQt6.QtTest import QTest
+        w, p = self.w, self.w.plot
+        self.addCleanup(w.settings.pop, "peaks", None)
+        quiet = np.full(dsp.FFT_N, -90, np.float32)
+        left = {}
+        for key, start in (("normal", "Normal"), ("slow", "Slow"), ("hold", "Hold")):
+            next(a for a in w.peak_menu().actions() if a.text().startswith(start)).trigger()
+            self.assertEqual([a.text().split("\t")[0] for a in w.peak_menu().actions() if a.isChecked()], [start])
+            p.reset()
+            p.feed(quiet + 40, -90.0)
+            for _ in range(234):                            # ten seconds of silence
+                p.feed(quiet, -90.0)
+            left[key] = float(p.peak[100])
+        self.assertAlmostEqual(left["normal"], -78.1, delta=0.2)
+        self.assertAlmostEqual(left["slow"], -57.0, delta=0.2)
+        self.assertEqual(left["hold"], -50)
+        w.settings["peaks"] = "nonsense"
+        self.assertEqual(p.falls(), "normal")
+        w.show()
+        seen, was = [], (w.engine.freq, w.engine.mode)
+
+        def look():
+            m = self.app.activePopupWidget()
+            seen.append(m is not None and m.actions()[0].text())
+            m and m.close()
+        QTimer.singleShot(150, look)
+        QTest.keyClick(w, Qt.Key.Key_I)
+        QTimer.singleShot(150, look)
+        QTest.mouseClick(p, Qt.MouseButton.RightButton, pos=QPoint(200, 60))
+        self.assertEqual((seen, (w.engine.freq, w.engine.mode)), (["Peak trace"] * 2, was))         # a right click doesn't tune
+        w.hide()
 
     def test_buttons_open_their_menus(self):
         from PyQt6.QtCore import Qt, QTimer
@@ -2172,7 +2284,7 @@ class Lists(unittest.TestCase):
     def test_mode_rules(self):
         self.assertEqual([ch.map_mode(m, f) for m, f in (("FM", 121.5e6), ("FM", 99e6), ("NFM", 145e6), ("DMR", 440e6),
                                                          ("CW", 144e6), ("WFM", 600e6))],
-                         ["AM", "WFM", "NFM", "NFM", "USB", "WFM"])
+                         ["AM", "WFM", "NFM", "NFM", "CW", "WFM"])
 
     def test_chirp_csv(self):
         with tempfile.TemporaryDirectory() as d:
