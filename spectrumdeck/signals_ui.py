@@ -1,5 +1,6 @@
 """The Signals page: what is on the air around you, beyond voice."""
 import html
+import os
 import time
 from collections import deque
 
@@ -8,11 +9,11 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, history, maps, record, routes, sats, signals, sorting, stations, world
+from . import airsea, devices, finder, history, maps, names, record, routes, sats, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .mapview import CITIES, MapView, OrbitChart, SkyChart, TripChart
-from .dialogs import CommentBox, fill, fit, shade, table
+from .dialogs import CommentBox, PhotoBox, fill, fit, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
 ISM = [("433.92 MHz sensors and remotes", 433.92e6), ("915 MHz sensors and meters", 916.0e6),
@@ -296,6 +297,8 @@ class SignalsPage(QWidget):
         self.b_listen = win.button("Listen (Enter)", self.listen)
         for b in (self.b_kind, self.b_listen):  # the two main buttons of Int.Rdo stand out
             b.setStyleSheet("QPushButton { background:#4d5463; border-color:#626a7b } QPushButton:hover { border-color:#8b929e } QPushButton:pressed { background:#5d6577 }")
+        self.b_photo = win.button("Photo (P)", self.show_photo)
+        self.b_photo.setToolTip("A photo of the picked aircraft, from Airport-Data.com. Needs internet, and the site sees which aircraft you ask for")
         self.b_texts = win.button("ACARS", self.toggle_texts)
         self.b_hide = win.button("Hide place", self.hide_place)
         self.b_hide.setCheckable(True)
@@ -304,12 +307,16 @@ class SignalsPage(QWidget):
         self.gps.hidden = self.map.hidden = self.b_hide.isChecked()
         self.b_mon = win.button("Monitor mode", self.toggle_monitor)
         self.b_mon.setCheckable(True)
+        self.b_cap = win.button("Record capture (R)", self.toggle_capture)
+        self.b_cap.setCheckable(True)
+        self.b_cap.setToolTip("Save every frame monitor mode hears, for Wireshark. Only while monitor mode is on")
         self.b_next, self.b_skip = win.button("Next (N)", self.next_one), win.button("Skip (X)", win.scan_skip)
         self.b_hold = win.button("Stay here", self.stay_here)
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        for b in (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run):
+        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_photo, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
+        for b in self.foot:
             foot.addWidget(b)
         v.addLayout(foot)
 
@@ -360,6 +367,7 @@ class SignalsPage(QWidget):
         self.column.setStretch(1, {0: 7, 1: 5}.get(i, 23))
         self.b_texts.setVisible(i == 6)
         self.b_texts.setText("Show ADS-B" if texts else "Show ACARS")
+        self.b_photo.setVisible(i == 6 and not texts)
         self.b_routes.setVisible(i == 6 and not texts)
         self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
         self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i in (10, 12) else 400
@@ -396,6 +404,7 @@ class SignalsPage(QWidget):
         self.opts.setCurrentIndex(next((k for k, f in enumerate(near) if freq and abs(f - freq) < 1e5), old))
         self.b_raw.setVisible(i in (2, 3, 4, 6, 8))
         self.b_mon.setVisible(i == 0)
+        self.b_cap.setVisible(i == 0)
         self.begin()
 
     def airbands(self):
@@ -429,6 +438,28 @@ class SignalsPage(QWidget):
             k = self.opts.currentIndex()
             self.monitor.choose(self.radios, self.radios[k - 1] if len(self.radios) > 1 and 0 < k <= len(self.radios) else None)
         self.begin()
+
+    def toggle_capture(self):
+        """Save what monitor mode hears to a file, frame by frame."""
+        m = self.monitor
+        if m.capture:
+            name = os.path.basename(m.save())
+            self.tell(f"Saved {name} in Documents/SpectrumDeck/Captures. Keep it private: it holds other people's devices.", 12)
+            self.win.say(f"Saved {name}. Press C to see it.", 200)
+        elif self.src is m and m.running:
+            m.save(record.capture_path())
+        self.show_capture()
+
+    def show_capture(self):
+        """The button is grey while monitor mode is off, and counts while it saves."""
+        m = self.monitor
+        if m.capture.get("error"):
+            self.tell(f"The capture stopped: {m.capture['error']}", 15)
+            m.capture = {}
+        on = bool(m.capture)
+        self.b_cap.setEnabled(self.src is m and m.running)
+        self.b_cap.setChecked(on)
+        self.b_cap.setText(f"Capture {m.capture['bytes'] / 1e6:.1f} MB" if on else "Record capture (R)")
 
     def adapters(self, found):
         """Wi-Fi or Bluetooth choices: every adapter together, then each alone."""
@@ -472,7 +503,6 @@ class SignalsPage(QWidget):
         self.wchart.update()
         self.b_mon.setText("Monitor mode: on" if self.src is self.monitor else "Monitor mode")
         self.vol_box.setVisible(speaking or i in (3, 12))      # the tabs that play sound
-        self.even_buttons(i in (3, 7, 12))
         self.opts.setEnabled(self.src is not self.monitor)
         if self.src is self.monitor:
             pass
@@ -548,6 +578,7 @@ class SignalsPage(QWidget):
             self.map.update()
             if self.src is not self.gps:
                 self.gps.start()
+        self.even_buttons()
         if self.src:
             self.src.start()
 
@@ -697,6 +728,8 @@ class SignalsPage(QWidget):
 
     def halt(self):
         e, was = self.win.engine, self.src
+        if was is self.monitor and was.capture:
+            self.toggle_capture()
         for s in (self.src, self.hsweep, self.gps):
             if s:
                 s.stop()
@@ -886,18 +919,15 @@ class SignalsPage(QWidget):
         if not self.sats.running:
             self.begin()
 
-    def even_buttons(self, on):
-        """The buttons in the bottom row all one size, whatever they say, or each as wide as its words."""
-        row = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run)
+    def even_buttons(self):
+        """The rule for the whole app: the buttons in a row are all one size, whatever they say."""
+        self.evened = row = [b for b in self.foot if not b.isHidden()]
+        longest = {self.b_listen: "Disconnect (Enter)", self.b_mon: "Monitor mode: on", self.b_cap: "Record capture (R)", self.b_routes: "Update routes"}
         for b in row:
             b.ensurePolished()
-            b.setMinimumWidth(0)
-            b.setMaximumWidth(16777215)
-        if on:
-            row = [b for b in row if not b.isHidden()]
-            wide = max(b.sizeHint().width() - b.need() + max(b.need(), b.need("Disconnect (Enter)") if b is self.b_listen else 0) for b in row)
-            for b in row:
-                b.setFixedWidth(wide)
+        wide = max((b.sizeHint().width() - b.need() + max(b.need(), b.need(longest.get(b, ""))) for b in row), default=0)
+        for b in row:
+            b.setFixedWidth(wide)
 
     def close_facts(self):
         self.row_key = self.map.pick = self.map.track = None
@@ -980,6 +1010,15 @@ class SignalsPage(QWidget):
         who = self.whose() if not self.panel.isHidden() else None
         if who and CommentBox(self.win, *who).exec():
             self.show_comment()
+
+    def show_photo(self):
+        """Only asks the photo site when you press the button."""
+        a = self.adsb.seen.get(self.row_key)
+        if not a:
+            self.tell("Click an aircraft first, then press Photo", 6)
+            return
+        reg = names.registration(a["id"])
+        PhotoBox(self.win, a["id"], "  ".join(x for x in (a.get("name"), reg) if x) or a["id"], self.browse).exec()
 
     def with_comments(self, head, rows):
         """The table with your comments as a last column, for saving."""
@@ -1136,6 +1175,8 @@ class SignalsPage(QWidget):
         from .ui import DIM
         if not self.win.pages.currentIndex():
             return
+        if self.evened != [b for b in self.foot if not b.isHidden()]:
+            self.even_buttons()
         e = self.win.engine
         if self.hsweep:
             while self.hsweep.frames:
@@ -1202,6 +1243,7 @@ class SignalsPage(QWidget):
             self.note.setStyleSheet("background:#ffb03a; color:#15171b; border-radius:4px; padding:5px 8px; font-weight:600" if bad else f"color:{DIM}")
         self.b_run.setText("Stop" if self.active() else "Start")
         self.b_rec.setChecked(e.wav.on)
+        self.show_capture()
         if self.src is self.voice and s.running and e.scan is None and e.radio_on:
             self.halt()                     # something else stopped the scan
         self.b_raw.setChecked(e.iq.on)

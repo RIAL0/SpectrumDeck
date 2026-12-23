@@ -223,6 +223,7 @@ class Monitor(Source):
     def __init__(self):
         super().__init__()
         self.radios, self.data, self.helper = [], {"ap": {}, "sta": {}, "frames": {}}, None
+        self.capture = {}                       # how the capture file is doing, from the helper
         self.heard, self.names, self.rate, self.last, self.held = {}, {}, 0.0, (0.0, 0), 0   # heard: names of networks that hide them
 
     def choose(self, found, wanted=None):
@@ -243,6 +244,7 @@ class Monitor(Source):
         helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor.py")
         root = ["sudo", "-n"] if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0 else ["pkexec"]
         self.note = "Switching to monitor mode"
+        self.capture = {}
         self.data, self.last, self.rate, self.held = {"ap": {}, "sta": {}, "frames": {}}, (0.0, 0), 0.0, 0
         p = subprocess.Popen([*root, "/usr/bin/python3", helper, radio], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
@@ -264,6 +266,8 @@ class Monitor(Source):
     def take(self, d):
         with self.lock:
             self.data = d
+            if self.capture:
+                self.capture = {**self.capture, **{k: v for k, v in d.get("capture", {}).items() if d["capture"]["path"] == self.capture["path"]}}
             t, n = time.time(), sum(d["frames"].values())
             if self.last[0]:
                 self.rate += ((n - self.last[1]) / max(0.2, t - self.last[0]) - self.rate) * 0.3
@@ -282,11 +286,20 @@ class Monitor(Source):
     def stay(self, mhz):
         """Listen on one channel only, or 0 to step through them all again."""
         self.held = mhz
+        self.send(mhz)
+
+    def send(self, line):
         try:
-            self.helper.stdin.write(f"{mhz}\n")
+            self.helper.stdin.write(f"{line}\n")
             self.helper.stdin.flush()
         except (AttributeError, OSError, ValueError):
             pass                                    # not running
+
+    def save(self, path=""):
+        """Save every frame to a new file, or end the file. Returns the path of the one that ended."""
+        was, self.capture = self.capture.get("path", ""), {"path": path, "bytes": 0, "error": ""} if path else {}
+        self.send(f"r {path}" if path else "r")
+        return was
 
     def counts(self):
         """(devices, networks, frames, frames a second) for the banner."""

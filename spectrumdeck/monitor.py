@@ -1,12 +1,14 @@
 """Wi-Fi monitor mode helper. Runs as root, on its own: python3 monitor.py INTERFACE [CHANNEL,CHANNEL...]
 
 Puts the adapter in monitor mode, steps through the channels, and prints one JSON line a second with the access points
-and devices it hears. It never transmits. A channel in MHz on its input makes it stay there, and 0 makes it step again. When its input closes, or on SIGTERM, the adapter goes back to normal.
+and devices it hears. It never transmits. A line on its input is a channel in MHz to stay on, 0 to step through them again, "r PATH" to save every
+frame to a new pcap file, or "r" to end that file. When its input closes, or on SIGTERM, the adapter goes back to normal.
 Only the standard library is used, because it runs with root's Python path.
 """
 import fcntl
 import json
 import os
+import pwd
 import select
 import signal
 import socket
@@ -242,6 +244,69 @@ class Air:
         return s
 
 
+class Capture:
+    """Saves every frame as it came, in a pcap file that Wireshark opens. The file is made with the rights of the person who started
+    the app, not with root's, so it can only land where they could have put it themselves."""
+    HEAD, MIN_FREE = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 262144, 127), 2 * 1024 ** 3      # 127: 802.11 with a radiotap header
+
+    def __init__(self):
+        self.f, self.path, self.frames, self.bytes, self.error = None, "", 0, 0, ""
+
+    def start(self, path):
+        self.stop()
+        self.path, self.frames, self.bytes, self.error = path, 0, 0, ""
+        who = int(os.environ.get("SUDO_UID") or os.environ.get("PKEXEC_UID") or os.getuid())
+        root = os.geteuid() == 0 and who
+        try:
+            if root:
+                gid = pwd.getpwuid(who).pw_gid
+                os.setgroups([gid])
+                os.setegid(gid)
+                os.seteuid(who)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)       # only for its owner: it holds other people's devices
+            self.f = os.fdopen(fd, "wb", 1 << 18)
+            self.write(self.HEAD)
+        except (OSError, KeyError) as e:
+            self.stop(getattr(e, "strerror", None) or str(e))
+        finally:
+            if root:
+                os.seteuid(0)
+                os.setegid(0)
+
+    def write(self, b):
+        self.f.write(b)
+        self.bytes += len(b)
+
+    def packet(self, p, t):
+        if self.f:
+            try:
+                self.write(struct.pack("<IIII", int(t), int(t % 1 * 1e6), len(p), len(p)) + p)
+                self.frames += 1
+            except OSError as e:
+                self.stop(e.strerror)
+
+    def check(self):
+        """Once a second: put what is waiting on the disk, and stop before the disk is full."""
+        if self.f:
+            try:
+                self.f.flush()
+                d = os.fstatvfs(self.f.fileno())
+                if d.f_bavail * d.f_frsize < self.MIN_FREE:
+                    self.stop("less than 2 GB of disk is free")
+            except OSError as e:
+                self.stop(e.strerror)
+        return {"on": bool(self.f), "path": self.path, "frames": self.frames, "bytes": self.bytes, "error": self.error}
+
+    def stop(self, why=""):
+        f, self.f = self.f, None
+        self.error = why
+        if f:
+            try:
+                f.close()
+            except OSError as e:
+                self.error = why or e.strerror
+
+
 def main(name, channels):
     index = socket.if_nametoindex(name)
     nl = Nl80211()
@@ -256,6 +321,7 @@ def main(name, channels):
         link(name, False)
         nl.mode(index, kind)
         link(name, True)
+    save, typed = Capture(), b""
     nm("no")
     try:
         time.sleep(0.5)
@@ -284,21 +350,29 @@ def main(name, channels):
                 hop = now + (30 if stay in ok else 1.0 if ok[k] in busy else 0.25)
             ready = select.select([cap, sys.stdin], [], [], 0.05)[0]
             if sys.stdin in ready:
-                said = os.read(0, 100).split()
-                if not said:
+                got = os.read(0, 4096)
+                if not got:
                     break
-                stay, hop = int(said[-1]), 0
-                if stay and stay not in ok:
-                    ok.append(stay)
+                *lines, typed = (typed + got).split(b"\n")
+                for said in lines:
+                    if said[:1] == b"r":
+                        save.start(os.fsdecode(said[2:])) if said[2:] else save.stop()
+                        continue
+                    stay, hop = int(said), 0
+                    if stay and stay not in ok:
+                        ok.append(stay)
             if cap in ready:
+                p = cap.recv(65535)
+                save.packet(p, time.time())
                 try:
-                    air.packet(cap.recv(8192), now, ok[k])
+                    air.packet(p, now, ok[k])
                 except (struct.error, IndexError):
                     air.frames["damaged"] += 1
             if now - told > 1:
                 told = now
-                print(json.dumps({"ap": air.ap, "sta": air.sta, "frames": air.frames, "mhz": ok[k], "channels": len(ok)}), flush=True)
+                print(json.dumps({"ap": air.ap, "sta": air.sta, "frames": air.frames, "mhz": ok[k], "channels": len(ok), "capture": save.check()}), flush=True)
     finally:
+        save.stop()
         try:
             become(STATION)
         finally:

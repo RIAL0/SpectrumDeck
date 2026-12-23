@@ -6,13 +6,13 @@ import subprocess
 import time
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence, QShortcut, QTextCursor
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence, QPixmap, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                              QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScroller, QStyle,
                              QStyleOptionButton, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 from . import channels as ch
-from . import devices, history, record
+from . import devices, history, photo, record
 
 YES = QMessageBox.StandardButton.Yes
 MINE = "My channels"
@@ -173,6 +173,14 @@ class Box(QDialog):
         self.resize(w, h)
         self.v = QVBoxLayout(self)
         self.v.setSpacing(8)
+        self.row = []
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        for b in self.row:                  # one size, as everywhere in the app
+            b.ensurePolished()
+        for b in self.row:
+            b.setFixedWidth(max(x.sizeHint().width() for x in self.row))
 
     def buttons(self, *items):
         """items: (text, slot) or None for a gap"""
@@ -186,6 +194,7 @@ class Box(QDialog):
             b.clicked.connect(lambda _, f=it[1]: f())
             row.addWidget(b)
             out.append(b)
+        self.row += out
         self.v.addLayout(row)
         return out
 
@@ -432,7 +441,7 @@ class RecordingsBox(Box):
         self.t.cellDoubleClicked.connect(lambda *_: self.play())
         self.v.addWidget(self.t, 1)
         self.note = QLabel(f"Saved in {record.HOME}\nAudio is WAV. Raw signals are SigMF, which SDR++, GNU Radio and "
-                           "inspectrum can open. Logs are CSV.")
+                           "inspectrum can open. Wi-Fi captures are for Wireshark. Logs are CSV.")
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
         self.player = None
@@ -442,7 +451,7 @@ class RecordingsBox(Box):
 
     def refresh(self):
         self.items = record.listing()
-        fill(self.t, [(n, {"Audio": "Audio", "Signals": "Raw signal", "Logs": "Log"}[k],
+        fill(self.t, [(n, {"Audio": "Audio", "Signals": "Raw signal", "Captures": "Wi-Fi capture", "Logs": "Log"}[k],
                        f"{s / 1e6:.1f} MB" if s > 1e5 else f"{s / 1e3:.0f} kB", time.strftime("%d %b %H:%M", time.localtime(t)),
                        " ".join(record.comment_in(p).split())[:60])
                       for k, n, p, s, t in self.items])
@@ -468,6 +477,8 @@ class RecordingsBox(Box):
             self.note.setText(f"Playing {it[1]}. Press Play again to stop. Turn SpectrumDeck's volume down to hear it alone.")
         elif it[0] == "Logs":
             open_table(it[2])
+        elif it[0] == "Captures":
+            self.note.setText("Opening it in Wireshark" if start("wireshark", it[2]) else "Wireshark isn't installed here. Install it, or copy the file to a computer that has it.")
         else:
             self.note.setText("Raw signals can't be played here. Open the file in SDR++ or GNU Radio.")
 
@@ -524,6 +535,50 @@ class CommentBox(Box):
             self.accept()
         else:
             self.warn("Not saved", self.win.history.note)
+
+
+class PhotoBox(Box):
+    """A photo of one aircraft, forgotten when the window closes."""
+    WIDE, HIGH = 400, 300                   # twice the photo's own size. Larger only looks blurred
+
+    def __init__(self, win, icao, name, browse):
+        super().__init__(win, "Aircraft photo", 480, 420)
+        self.browse = browse
+        head = QLabel(name)
+        self.view, self.by = QLabel("Looking for a photo…"), QLabel()
+        for x in (head, self.view, self.by):
+            x.setTextFormat(Qt.TextFormat.PlainText)            # names come from strangers
+            x.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            x.setWordWrap(True)
+            self.v.addWidget(x, int(x is self.view))
+        head.setStyleSheet("font-size:18px; font-weight:600; color:#ffb03a")
+        self.by.setStyleSheet("font-size:14px; color:#9aa0ab")
+        self.b_site, _ = self.buttons(None, ("Full size (F)", self.open_site), ("Close (Esc)", self.accept))
+        self.b_site.setEnabled(False)
+        self.b_site.setToolTip("Open the photo's own page in your browser")
+        QShortcut(QKeySequence("F"), self, self.b_site.click)
+        self.asker = photo.Asker(icao)
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.look)
+        self.clock.start(100)
+
+    def look(self):
+        if not self.asker.done:
+            return
+        self.clock.stop()
+        got, pic = self.asker.photo, QPixmap()
+        if not got:
+            self.view.setText(self.asker.error or f"{photo.NAME} has no photo of this aircraft.")
+        elif not pic.loadFromData(got["image"]):
+            self.view.setText("The photo can't be read.")
+        else:
+            self.view.setPixmap(pic.scaled(self.WIDE, self.HIGH, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            self.by.setText(f"Photo: {got['by'] or 'photographer not named'}, {photo.NAME}")
+            self.b_site.setEnabled(bool(got["link"]))
+
+    def open_site(self):
+        self.browse(self.asker.photo["link"])
+        self.accept()
 
 
 class HistoryBox(Box):

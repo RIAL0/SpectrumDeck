@@ -211,10 +211,15 @@ def save_text(name, ext, text):
     return p
 
 
+def capture_path(t=None):
+    """Where the next Wi-Fi capture goes."""
+    return unique(os.path.join(folder("Captures"), f"{stamp(t)} Wi-Fi.pcap"))
+
+
 def listing():
     """[(kind, name, path, size, mtime)], newest first. A SigMF pair is one entry."""
     out = []
-    for kind in ("Audio", "Signals", "Logs"):
+    for kind in ("Audio", "Signals", "Captures", "Logs"):
         d = os.path.join(HOME, kind)
         for n in os.listdir(d) if os.path.isdir(d) else []:
             if n.endswith(".sigmf-meta"):

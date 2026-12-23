@@ -2,7 +2,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 28 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+**New here? Read the [user guide (PDF, 29 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -137,14 +137,14 @@ The row at the top switches between the main screen and the tabs below. Each tab
 |---|---|---|
 | Int.Rdo | the internet, no SDR | other people's receivers around the world, with their spectrum and sound, and ordinary internet radio stations. See below |
 | Wi-Fi | built-in Wi-Fi, a USB adapter such as the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
-| Wi-Fi, Monitor mode | a USB Wi-Fi adapter whose driver supports it | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime |
+| Wi-Fi, Monitor mode | a USB Wi-Fi adapter whose driver supports it | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime. Record capture (`R`) saves what it hears for Wireshark |
 | Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Finder | SDR, `rtl_433` | names and decodes weather balloons, distress beacons, pager transmitters, tyre sensors, and power, gas and water meters. See below |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a list that follows each signal: strength now and at best, width, how often it is on air, its pattern (steady, comes and goes), when it was heard, what is normally there in Australia, and its name if it is in your lists. Five or more steady signals at one even spacing are marked as probable interference, because the uConsole's own electronics look like that. Signals that stop stay in the list. Double-click one to listen |
-| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. See Flight routes below |
+| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `P` shows a photo of the picked aircraft. See Flight routes and Aircraft photos below |
 | ADS-B, Show ACARS | SDR around 131.6 and 137 MHz, `acarsdec`, `dumpvdl2` | text messages between aircraft and their companies. One SDR can't hear these and 1090 MHz at once, so the button switches between them |
 | ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
@@ -192,6 +192,10 @@ There is no official public list of these frequencies for Australia. The balloon
 ### Flight routes
 
 Aircraft don't send where they come from or go to. Get routes, in the ADS-B tab, downloads a list of over 600,000 flights (about 6 MB, from [Virtual Radar Server's standing data](https://github.com/vradarserver/standing-data), public domain). After that it works without internet, and nobody learns which aircraft you hear. Hobbyists collect the list, so some flights are missing or out of date. A flight with stops shows its first and last airport in the table, and the stops in the details. Flight names that end in letters often aren't the ticket number, and many of those are not in the list.
+
+### Aircraft photos
+
+Pick an aircraft in the ADS-B tab and press Photo, or `P`. A small photo of it comes from [Airport-Data.com](https://airport-data.com), where plane spotters share their pictures, with the photographer's name. Full size opens the photo's own page in your browser. This needs internet, and some aircraft have no photo there. The app asks only when you press the button, because the site then sees which aircraft you look at. The photo isn't saved.
 
 ### Int.Rdo: internet radio
 
@@ -252,7 +256,9 @@ The map opens on the listed city nearest to you, never on your own position. Pre
 
 In the sky view, the edge is the horizon and the middle is straight up, with north at the top and east on the right. Orange satellites are in sunlight, grey ones in the Earth's shadow. "Visible now" means sunlit, over 10° up, and dark where you are; many are still too faint to see. Click a satellite or a row for its passes and frequencies. Double-click a row to tune to it, corrected for Doppler shift at that moment. The correction does not follow it afterwards.
 
-**Monitor mode** listens to every Wi-Fi frame on 35 channels in turn, longer on the busy ones. An orange banner shows that it is on, with live counts. Pick a network or device to stay on its channel. A hidden network's name is filled in when one of its own devices joins while this is listening, and stays filled in on the normal list until SpectrumDeck closes. "Same box as" is a guess from the address. It never transmits, and it keeps only addresses, names and counts, not the contents. While it is on, the USB adapter is off normal Wi-Fi; the built-in adapter keeps your connection. With several USB adapters it takes the one picked in the menu, or the AC1200 first, and never one that is carrying your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
+**Monitor mode** listens to every Wi-Fi frame on 35 channels in turn, longer on the busy ones. An orange banner shows that it is on, with live counts. Pick a network or device to stay on its channel. A hidden network's name is filled in when one of its own devices joins while this is listening, and stays filled in on the normal list until SpectrumDeck closes. "Same box as" is a guess from the address. It never transmits. It keeps only addresses, names and counts, not the contents, unless you press Record capture. While it is on, the USB adapter is off normal Wi-Fi; the built-in adapter keeps your connection. With several USB adapters it takes the one picked in the menu, or the AC1200 first, and never one that is carrying your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
+
+**Record capture** (`R`) saves every frame monitor mode hears to a `.pcap` file in `Documents/SpectrumDeck/Captures`, for Wireshark. It is grey while monitor mode is off. Press it again to stop; leaving the tab or turning monitor mode off ends the file too. Most contents are encrypted, but what is sent on open networks can be read, and the file holds the addresses of other people's devices. Only you can open the file on this computer, so don't pass it on.
 
 An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and ships appear on the map after they send a position, which can take a few seconds.
 

@@ -1211,6 +1211,29 @@ class MonitorMode(unittest.TestCase):
         self.assertTrue(all(m.details(k) for k in m.keys()))
 
 
+    def test_capture_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p, frame, c = os.path.join(d, "a b.pcap"), self.tap(bytes(range(40))), monitor.Capture()
+            c.packet(frame, 1.5)                                # nothing happens before it is asked for
+            c.start(p)
+            c.packet(frame, 1700000000.25)
+            got = c.check()
+            self.assertEqual((got["on"], got["frames"], got["error"]), (True, 1, ""))
+            b = open(p, "rb").read()
+            self.assertEqual((b[:4], struct.unpack("<I", b[20:24])[0], b[24:40]), (b"\xd4\xc3\xb2\xa1", 127, struct.pack("<IIII", 1700000000, 250000, len(frame), len(frame))))
+            self.assertEqual((b[40:], got["bytes"], os.stat(p).st_mode & 0o777), (frame, len(b), 0o600))
+            c.stop()
+            self.assertFalse(c.check()["on"])
+            c.start(p)                                          # never over an existing file
+            self.assertEqual((c.check()["on"], os.path.getsize(p)), (False, len(b)))
+            self.assertTrue(c.check()["error"])
+            os.symlink(os.path.join(d, "elsewhere"), os.path.join(d, "link"))
+            c.start(os.path.join(d, "link"))
+            self.assertFalse(c.check()["on"] or os.path.exists(os.path.join(d, "elsewhere")))
+            with mock.patch.object(c, "MIN_FREE", 1 << 62):
+                c.start(os.path.join(d, "full"))
+                self.assertIn("2 GB", c.check()["error"])
+
     def test_hidden_name_heard_when_a_device_joins(self):
         el = lambda t, v: bytes([t, len(v)]) + v
         quiet = b"\x80\0\0\0" + b"\xff" * 6 + self.AP * 2 + b"\0\0" + struct.pack("<QHH", 1, 100, 0x11) + el(0, b"") + el(3, b"\x06")
@@ -2382,6 +2405,7 @@ class Window(unittest.TestCase):
     def test_stations_tab(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
+        from spectrumdeck.dialogs import Box
         w, s, K = self.w, self.w.sig, Qt.Key
         s.world.book.loaded, s.world.book.all = True, [{"url": "http://127.0.0.1:9/", "kind": "WebSDR", "name": "Twente", "place": "Enschede", "lat": 52.2, "lon": 6.8, "version": ""}]
         w.resize(1280, 658)
@@ -2443,8 +2467,17 @@ class Window(unittest.TestCase):
             w.go_tab(8)
             self.app.processEvents()
             self.assertFalse(s.vol_box.isVisible())
-            self.assertNotEqual(s.b_save.width(), s.b_run.width())
+            for k in (0, 1, 2, 4, 5, 6, 8, 9, 10, 11):                      # the rule for every tab: one size, and the window doesn't grow
+                w.go_tab(k)
+                row = [b for b in s.foot if b.isVisible()]
+                self.assertEqual((k, len({b.width() for b in row}), w.width()), (k, 1, 1280))
+                self.assertTrue(all(b.need() <= b.width() for b in row))
             w.go_tab(None)
+            box = Box(w, "Test")
+            pair = box.buttons(("A", box.accept), None, ("A much longer name", box.accept)) + box.buttons(("Close", box.accept))
+            box.show()
+            self.assertEqual(len({b.width() for b in pair}), 1)
+            box.close()
         w.hide()
 
     def test_a_key_for_every_tab(self):
@@ -2576,6 +2609,101 @@ class Window(unittest.TestCase):
             b.go()
             self.assertEqual(b.result() == 1, ok, text)
         self.assertEqual(self.w.engine.freq, 156.8e6)
+
+    def test_capture_button(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s, sent = self.w, self.w.sig, []
+        m = s.monitor
+        w.resize(1280, 658)
+        w.show()
+        with mock.patch.object(m, "run", lambda: m.halt.wait()), mock.patch.object(s.wifi, "run", lambda: s.wifi.halt.wait()), mock.patch.object(
+                signals, "wifi_adapters", lambda: []), mock.patch.object(m, "send", sent.append), mock.patch.object(record, "HOME", self.dir):
+            w.go_tab(0)
+            s.tick()
+            row = [b for b in (s.b_mon, s.b_cap, s.b_save, s.b_run)]
+            self.assertEqual(([b.isHidden() for b in row], len({b.width() for b in row}), w.width()), ([False] * 4, 1, 1280))
+            self.assertFalse(s.b_cap.isEnabled())                       # grey while monitor mode is off
+            QTest.keyClick(w, Qt.Key.Key_R)
+            self.assertEqual(sent, [])
+            s.b_mon.click()
+            s.tick()
+            self.assertTrue(s.b_cap.isEnabled())
+            QTest.keyClick(w, Qt.Key.Key_R)
+            path = m.capture["path"]
+            self.assertEqual((sent, path.startswith(self.dir), path.endswith(" Wi-Fi.pcap")), (["r " + path], True, True))
+            m.take({"ap": {}, "sta": {}, "frames": {}, "capture": {"on": True, "path": path, "frames": 9, "bytes": 2500000, "error": ""}})
+            s.tick()
+            self.assertEqual((s.b_cap.text(), s.b_cap.isChecked(), len({b.width() for b in row})), ("Capture 2.5 MB", True, 1))
+            s.b_cap.click()
+            self.assertEqual((sent[-1], m.capture, s.b_cap.isChecked()), ("r", {}, False))
+            self.assertIn("Keep it private", s.message)
+            s.b_cap.click()
+            m.take({"ap": {}, "sta": {}, "frames": {}, "capture": {"on": False, "path": m.capture["path"], "frames": 0, "bytes": 0, "error": "Permission denied"}})
+            s.tick()
+            self.assertEqual((s.b_cap.isChecked(), s.message), (False, "The capture stopped: Permission denied"))
+            s.b_cap.click()
+            s.b_mon.click()                                             # turning monitor mode off ends the file
+            s.tick()
+            self.assertEqual((sent[-1], m.capture, s.b_cap.isEnabled()), ("r", {}, False))
+
+    def test_aircraft_photo(self):
+        from PyQt6.QtCore import QBuffer, Qt
+        from PyQt6.QtGui import QImage
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import photo
+        from spectrumdeck.dialogs import PhotoBox
+        buf, im = QBuffer(), QImage(200, 133, QImage.Format.Format_RGB32)
+        im.fill(0x3366aa)
+        im.save(buf, "PNG")
+        pic, asked, opened = bytes(buf.data()), [], []
+        one = {"image": photo.SITE + "/images/1.jpg", "link": photo.SITE + "/aircraft/photo/1", "photographer": " Example\nPerson "}
+        answer = {"status": 200, "data": [one]}
+
+        def get(url):
+            asked.append(url)
+            return json.dumps(answer).encode() if "/api/" in url else pic
+        w, s = self.w, self.w.sig
+        w.resize(1280, 658)
+        w.show()
+        w.go_tab(6)
+        s.halt()
+        self.assertFalse(s.b_photo.isHidden())
+        s.src = s.adsb                                          # only the table is needed
+        t = time.time()
+        s.adsb.seen["7C004D"] = {"id": "7C004D", "first": t, "t": t + 30, "n": 5, "cpr": {}, "name": "QFA401", "level": -20.0}
+        s.adsb.changed += 1
+        s.tick()
+
+        def box():
+            b = PhotoBox(w, "7C004D", "QFA401", opened.append)
+            end = time.time() + 5
+            while b.clock.isActive() and time.time() < end:
+                self.app.processEvents()
+                time.sleep(0.01)
+            return b
+        with mock.patch.object(photo, "get", get), mock.patch.object(PhotoBox, "exec", lambda b: opened.append(b.windowTitle())):
+            s.row_clicked(0, 0)
+            self.assertEqual((asked, opened), ([], []))                 # nothing is asked before the button is pressed
+            QTest.keyClick(w, Qt.Key.Key_P)
+            self.assertEqual(opened, ["Aircraft photo"])
+            opened.clear()
+            b = box()
+            self.assertIn(photo.SITE + "/api/ac_thumb.json?m=7C004D&n=1", asked)
+            self.assertEqual((b.view.pixmap().width(), b.by.text()), (400, "Photo: Example Person, Airport-Data.com"))
+            b.open_site()
+            self.assertEqual(opened, [one["link"]])
+            one["link"] = "https://elsewhere.example/"
+            self.assertFalse(box().b_site.isEnabled())
+            pic = b"not a photo"
+            self.assertEqual(box().view.text(), "The photo can't be read.")
+            answer["data"] = []
+            self.assertIn("has no photo", box().view.text())
+            s.toggle_texts()
+            self.assertTrue(s.b_photo.isHidden())                       # ACARS rows aren't aircraft
+        self.assertIsNone(photo.find("nonsense"))
+        for bad in ("http://airport-data.com/x", "https://airport-data.com.evil.example/x", "https://127.0.0.1/x", "file:///etc/passwd", ""):
+            self.assertRaises(OSError, photo.get, bad)
 
     def test_comments(self):
         from spectrumdeck.dialogs import CommentBox
