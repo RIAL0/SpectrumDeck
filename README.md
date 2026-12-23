@@ -220,11 +220,24 @@ Pick an aircraft and press Route, or `M`, to see its flight on a map with the ai
 
 ![The route of a flight on a map](screenshot-route.png)
 
-### Airline flags and logos
+### Flags, logos and icons
 
-The Flag column shows the airline's home country, which can differ from where the aircraft is registered. The flags come with the app, drawn by [flag-icons](https://github.com/lipis/flag-icons) (MIT licence).
+Small pictures in the lists show at a glance what you hear. They are for the screen only, so Save table leaves them out. A click on their header sorts by them. A blank means the app doesn't know.
 
-The Logo column appears once you have pressed Get routes or Update routes, which also downloads the logos of over 200 airlines from [Soaring Symbols](https://github.com/soaring-symbols/soaring-symbols). They then work without internet. The logos are trademarks of the airlines. They only help you tell flights apart, are not in this repository, and are not covered by its licence. Drawing them needs the package `qt6-svg-plugins`, which most systems with Qt 6 already have. Both columns are for the screen only, so Save table leaves them out.
+| Tab | Picture | What it is based on |
+|---|---|---|
+| ADS-B, ACARS | flag and logo of the airline | the callsign, or the flight number in the message. The aircraft itself can be registered elsewhere |
+| AIS | flag of the country the ship is registered in | the first digits of its MMSI number |
+| Satellites | flag of the owner. A globe for what several countries share, and the EU flag for Europe's agencies | CelesTrak's satellite catalogue |
+| GPS | flag of the navigation system | GPS, GLONASS, Galileo and so on |
+| Wi-Fi | router, printer, TV, phone and others | a guess from the name and maker. A router unless something says otherwise |
+| BT | headphones, watch, tag, computer and others | what the device says it is, or else its name |
+| ATC | tower, radar, weather, pilots among themselves (CTAF), and red for the emergency frequency | the channel's name in your list |
+| Sub-GHz | thermometer, weather, remote, car (tyre sensor), doorbell, alarm, meters and others | the device's name and what it measures |
+
+The flags come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence) and nearly all the icons from [Lucide](https://lucide.dev) (ISC licence). They come with the app. The countries of airlines and ships come from [Wikidata](https://www.wikidata.org) (CC0).
+
+The Logo column appears once you have pressed Get routes or Update routes, which also downloads the logos of over 200 airlines from [Soaring Symbols](https://github.com/soaring-symbols/soaring-symbols). They then work without internet. The logos are trademarks of the airlines. They only help you tell flights apart, are not in this repository, and are not covered by its licence. Drawing them needs the package `qt6-svg-plugins`, which most systems with Qt 6 already have.
 
 ### Aircraft photos
 
@@ -281,7 +294,7 @@ Airline names come from [Wikidata](https://www.wikidata.org) (CC0) and work offl
 
 ### Satellites
 
-Orbits come from [CelesTrak](https://celestrak.org) and radio frequencies from [SatNOGS DB](https://db.satnogs.org) (CC BY-SA 4.0). They are saved, so the tab works offline too. Orbits are fetched again when they are over 12 hours old, and never more often than CelesTrak allows (every 2 hours). They slowly go out of date: pass times are good for a few days, and rough after a week or two.
+Orbits and owners come from [CelesTrak](https://celestrak.org), and radio frequencies from [SatNOGS DB](https://db.satnogs.org) (CC BY-SA 4.0). They are saved, so the tab works offline too. Orbits are fetched again when they are over 12 hours old, and never more often than CelesTrak allows (every 2 hours). They slowly go out of date: pass times are good for a few days, and rough after a week or two.
 
 The map opens on the listed city nearest to you, never on your own position. Press Maps on it to choose another city or the whole world. Thin lines with arrows show where each satellite goes in the next 5 minutes, and the picked one also shows where it came from.
 

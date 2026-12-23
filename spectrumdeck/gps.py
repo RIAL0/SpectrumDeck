@@ -18,6 +18,18 @@ MODEL = "/proc/device-tree/model"
 SYSTEM = {"GP": "GPS", "GL": "GLONASS", "GA": "Galileo", "GB": "BeiDou", "BD": "BeiDou", "GQ": "QZSS", "QZ": "QZSS", "GI": "NavIC"}
 SYSTEM_ID = {"1": "GPS", "2": "GLONASS", "3": "Galileo", "4": "BeiDou", "5": "QZSS", "6": "NavIC"}
 
+HOME = {"GPS": "US", "GLONASS": "RU", "Galileo": "EU", "BeiDou": "CN", "QZSS": "JP", "NavIC": "IN"}
+# GPS receivers list the satellites that send corrections as GPS 33 to 64. They belong to others. 122: Australia with New Zealand
+HELPERS = {**dict.fromkeys((120, 121, 123, 124, 126, 136), "EU"), **dict.fromkeys((131, 133, 135, 138), "US"), **dict.fromkeys((129, 137), "JP"),
+           **dict.fromkeys((127, 128, 132), "IN"), **dict.fromkeys((125, 140, 141), "RU"), **dict.fromkeys((130, 143, 144), "CN"), 134: "KR", 122: "shared"}
+
+
+def home(system, n):
+    """The country code of who runs a navigation satellite. Blank when unknown."""
+    if system == "GPS" and n > 32:
+        return HELPERS.get(n + 87 if n < 65 else n, "")
+    return HOME.get(system, "")
+
 
 def default_port(model=MODEL):
     """The serial port on GPIO 14 and 15. A CM5 always calls it ttyAMA0 (its serial0 is the debug connector).

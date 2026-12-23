@@ -17,16 +17,29 @@ import urllib.request
 import numpy as np
 
 from . import channels as ch
-from . import maps
+from . import maps, names
 from .signals import Source, clock
 
 FOLDER = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "spectrumdeck", "orbits")
 ORBITS = "https://celestrak.org/NORAD/elements/gp.php?GROUP={}&FORMAT=csv"
+OWNERS = "https://celestrak.org/satcat/records.php?GROUP={}&FORMAT=csv"
 RADIOS = "https://db.satnogs.org/api/transmitters/?format=json&alive=true"
 GROUPS = [("Worth listening to", ("stations", "weather", "amateur")), ("Space stations", ("stations",)), ("Brightest to see", ("visual",)),
           ("Weather", ("weather",)), ("Amateur radio", ("amateur",)), ("Navigation (GPS and others)", ("gnss",)), ("Starlink", ("starlink",))]
 FRESH, LEAST = 12 * 3600, 2 * 3600 + 300        # refetch after; and never sooner than CelesTrak's own 2 hour update
 LIGHT, SPIN, ROWS = 299792.458, 7.2921159e-5, 250
+
+# CelesTrak's code for who a satellite belongs to, as a country code. Europe's agencies get the EU flag. shared: several countries, such as the ISS
+HOMES = dict(item.split(":") for item in (
+    "ALG:DZ ANG:AO ARGN:AR ARM:AM ASRA:AT AUS:AU AZER:AZ BEL:BE BELA:BY BERM:BM BGD:BD BHR:BH BHUT:BT BOL:BO BRAZ:BR BUL:BG BWA:BW "
+    "CA:CA CHLE:CL CIS:RU COL:CO CRI:CR CZCH:CZ DEN:DK DJI:DJ ECU:EC EGYP:EG ESA:EU ESRO:EU EST:EE ETH:ET EUME:EU EUTE:FR FIN:FI "
+    "FR:FR GER:DE GHA:GH GLOB:US GREC:GR GUAT:GT HRV:HR HUN:HU IM:GB IND:IN INDO:ID IRAN:IR IRAQ:IQ IRID:US IRL:IE ISRA:IL ISRO:IN "
+    "IT:IT JOR:JO JPN:JP KAZ:KZ KEN:KE LAOS:LA LKA:LK LTU:LT LUXE:LU MA:MA MALA:MY MCO:MC MDA:MD MEX:MX MMR:MM MNE:ME MNG:MN "
+    "MUS:MU NETH:NL NIG:NG NKOR:KP NOR:NO NPL:NP NZ:NZ O3B:LU ORB:US PAKI:PK PERU:PE POL:PL POR:PT PRC:CN PRY:PY QAT:QA ROC:TW "
+    "ROM:RO RP:PH RWA:RW SAFR:ZA SAUD:SA SDN:SD SEN:SN SES:LU SING:SG SKOR:KR SLB:SB SPN:ES SVK:SK SVN:SI SWED:SE SWTZ:CH THAI:TH "
+    "TUN:TN TURK:TR UAE:AE UK:GB UKR:UA URY:UY US:US VAT:VA VENZ:VE VTNM:VN ZWE:ZW AC:HK "
+    "ISS:shared AB:shared NATO:shared ITSO:shared RASC:shared SEAL:shared PRES:shared CHBZ:shared "
+    "CHTU:shared FGER:shared FRIT:shared GRSA:shared SGJP:shared STCT:shared TMMC:shared USBZ:shared").split())
 
 
 # ---------------------------------------------------------------- data
@@ -80,6 +93,11 @@ def orbits(text):
         except (KeyError, ValueError, TypeError):
             continue
     return out
+
+
+def owners(text):
+    """{number: owner code} from CelesTrak's satellite catalogue."""
+    return {int(r["NORAD_CAT_ID"]): r["OWNER"] for r in csv.DictReader(io.StringIO(text)) if r.get("OWNER") and r.get("NORAD_CAT_ID", "").isdigit()}
 
 
 def radios(data):
@@ -282,7 +300,7 @@ class Satellites(Source):
         super().__init__()
         self.place, self.group, self.pick, self.force = place, 0, None, False
         self.now, self.path, self.track, self.again = [], None, None, threading.Event()
-        self.sums, self.worked, self.radio, self.radio_at = None, {}, {}, None
+        self.sums, self.worked, self.radio, self.radio_at, self.owner = None, {}, {}, None, {}
 
     # ---- working ----
     def load(self):
@@ -296,6 +314,11 @@ class Satellites(Source):
             if raw:
                 texts.append(raw.decode("utf-8", "replace"))
                 stamps.append(when)
+            if g == "starlink":                                     # thousands, and all of one owner
+                continue
+            raw = cached(g + "-owners.csv", OWNERS.format(g), 14 * 86400)[0]
+            if raw:
+                self.owner.update(owners(raw.decode("utf-8", "replace")))
         raw, when, _ = cached("radios.json", RADIOS, 7 * 86400)
         if when != self.radio_at:
             try:
@@ -408,6 +431,16 @@ class Satellites(Source):
         self.again.set()
 
     # ---- results ----
+    def home(self, n):
+        """The country code of who a satellite belongs to. Blank when unknown."""
+        return "US" if GROUPS[self.group][1] == ("starlink",) else HOMES.get(self.owner.get(n), "")
+
+    def belongs(self, n):
+        """The same in words, for the details."""
+        who = {"ESA": "European Space Agency", "EUME": "EUMETSAT, Europe's weather satellite agency", "ISS": "The International Space Station partners",
+               "CIS": "Russia, or the Soviet Union before 1992"}.get(self.owner.get(n))
+        return who or ("Several countries" if self.home(n) == "shared" else names.country(self.home(n)))
+
     def listed(self):
         with self.lock:
             return self.now[:ROWS]
@@ -447,7 +480,7 @@ class Satellites(Source):
         if v is None:
             return []
         t = time.time()
-        out = [("Satellite", v["name"]), ("Now", f"{v['el']:.1f}° up, {v['az']:.0f}° {maps.compass(v['az'])}" if v["el"] > 0 else "below the horizon"),
+        out = [("Satellite", v["name"]), ("Belongs to", self.belongs(key)), ("Now", f"{v['el']:.1f}° up, {v['az']:.0f}° {maps.compass(v['az'])}" if v["el"] > 0 else "below the horizon"),
                ("Distance", f"{v['far']:,.0f} km, {'coming closer' if v['rate'] < 0 else 'going away'}"),
                ("Over", f"{v['lat']:.1f}, {v['lon']:.1f}"), ("Altitude", f"{v['high']:,.0f} km"),
                ("Speed", f"{v['speed']:.2f} km/s ({v['speed'] * 3600:,.0f} km/h)"),

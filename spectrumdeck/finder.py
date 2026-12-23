@@ -16,6 +16,7 @@ from collections import OrderedDict, deque
 import numpy as np
 from scipy import signal
 
+from . import names
 from .dsp import Fir
 from .signals import Packets, Piped, now
 
@@ -1073,7 +1074,7 @@ class Finder(Packets):
         tail = str(tail).strip(". ")
         who = " ".join(x for x in (str(flight).strip(), tail) if x)
         self.note_signal((how, tail, flight, label, text), f"{how} message", f, who, text or "(no text)", level,
-                         [("Aircraft", tail), ("Flight", flight), ("Sent by", sender), ("Label", label), ("Message", text or "(no text)")])
+                         [("Aircraft", tail), ("Flight", flight), ("Airline", names.airline(names.callsign(flight))[0]), ("Sent by", sender), ("Label", label), ("Message", text or "(no text)")])
 
     def got_balloon(self, d, c):
         f = d.get("set to") or round(c.f / 1e4) * 1e4

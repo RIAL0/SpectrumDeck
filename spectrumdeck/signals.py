@@ -16,7 +16,7 @@ from collections import OrderedDict, deque
 
 import numpy as np
 
-from . import names
+from . import kinds, names
 
 HEARD = 500             # packets kept in a table
 
@@ -211,7 +211,7 @@ class Wifi(Source):
         return [("Network", v["ssid"]), ("Access point", v["bssid"]), ("Maker", names.maker(v["bssid"])),
                 ("Channel", f"{v['chan']} at {v['freq']} MHz, {v['width']} MHz wide"), ("Signal", f"{v['signal']} %, best {v['best']} %"),
                 ("Top speed", v["rate"]), ("Security", v["security"]), ("WPA settings", v["wpa"].replace("_", " ")),
-                ("WPA2/3 settings", v["rsn"].replace("_", " ")), ("Mode", v["mode"]), ("Connected", "yes" if v["active"] else "no"),
+                ("WPA2/3 settings", v["rsn"].replace("_", " ")), ("Looks like", kinds.guess(kinds.network(v["ssid"], names.maker(v["bssid"])))), ("Mode", v["mode"]), ("Connected", "yes" if v["active"] else "no"),
                 ("Same name on channels", ", ".join(same) if len(same) > 1 else ""), ("Heard by", v["adapter"]),
                 ("First seen", clock(v["first"])), ("Last seen", clock(v["t"]))]
 

@@ -16,8 +16,6 @@ import tarfile
 import urllib.request
 import zipfile
 
-from . import names
-
 SITE, NAME = "https://registry.npmjs.org/soaring-symbols/", "Soaring Symbols"
 FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "spectrumdeck-logos")
 MOST = 30e6                 # the download is about 3 MB
@@ -150,22 +148,32 @@ def icon(im):
     return out
 
 
-@functools.lru_cache(300)
-def flag(country):
-    """A QIcon with the flag of a country code such as AU, or None."""
-    from PyQt6.QtCore import Qt
+def stored(pack, name):
+    """A picture that comes with the app, or None."""
     from PyQt6.QtGui import QImage
     try:
-        with zipfile.ZipFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flags.zip")) as z:
-            im = QImage.fromData(z.read(country + ".png"))
+        with zipfile.ZipFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), pack)) as z:
+            im = QImage.fromData(z.read(name + ".png"))
     except (OSError, KeyError, zipfile.BadZipFile):
         return None
-    return None if im.isNull() else icon(im.scaledToWidth(2 * FLAG, Qt.TransformationMode.SmoothTransformation))
+    return None if im.isNull() else im
 
 
-def flag_of(call):
-    """The flag of the airline's home country, or None. The aircraft itself can be registered elsewhere."""
-    return flag(names.home(call))
+@functools.lru_cache(300)
+def flag(country):
+    """A QIcon with the flag of a country code such as AU, or None. A globe for what several countries share."""
+    from PyQt6.QtCore import Qt
+    if country == "shared":
+        return device("globe")
+    im = stored("flags.zip", country)
+    return im and icon(im.scaledToWidth(2 * FLAG, Qt.TransformationMode.SmoothTransformation))
+
+
+@functools.lru_cache(100)
+def device(kind):
+    """A QIcon for a kind of device, by its name in icons.zip, or None."""
+    im = stored("icons.zip", kind)
+    return im and icon(im)
 
 
 def of(call):

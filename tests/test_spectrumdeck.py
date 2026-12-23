@@ -1078,8 +1078,50 @@ class Flights(unittest.TestCase):
         self.assertTrue(all(abs(a[1] - b[1]) < 20 for a, b in zip(line, line[1:])))
         self.assertAlmostEqual(line[-1][1], 360 + lax[1], places=6)
 
+    def test_acars_flights_have_an_airline(self):
+        for flight, want in (("QF0009", "QFA9"), ("JQ0505", "JST505"), ("SQ0221", "SIA221"), ("5J0039", "CEB39"), ("TR0024", "TGW24"), ("CA0177", "CCA177"),
+                             ("AK0220", "AXM220"), ("", ""), (None, ""), ("00", ""), ("H1", ""), ("..0001", "")):
+            self.assertEqual(names.callsign(flight), want, flight)
+        self.assertFalse(set(names._flights().values()) - set(names._airlines()))
+        from spectrumdeck import finder
+        f = finder.Finder()
+        f.got_acars({"freq": 131.55, "tail": ".VH-ABC", "flight": "QF0009", "label": "H1", "text": "EXAMPLE", "block_id": "2"})
+        self.assertEqual(dict(f.details(f.keys()[0]))["Airline"], "Qantas Airways")
+
+    def test_device_pictures(self):
+        from spectrumdeck import kinds, logos
+        for what, name, want in (("iPhone, iPad, Mac or Watch", "", "monitor-smartphone"), ("AirPods or Beats", "", "headphones"), ("Apple Watch", "", "watch"),
+                                 ("Find My tag or device", "", "tag"), ("Audio card", "", "speaker"), ("Input mouse", "", "mouse"), ("Windows laptop", "", "laptop"),
+                                 ("Keyboard, mouse or remote", "", "keyboard"), ("Android device", "", "smartphone"), ("Heart rate", "", "heart-pulse"),
+                                 ("", "[TV] Living room", "tv"), ("", "Galaxy Buds2", "headphones"), ("", "", ""), ("Google Fast Pair", "", ""), ("", "Q7-1182", "")):
+            self.assertEqual(kinds.bluetooth(what, name), want, (what, name))
+        for ssid, who, want in (("Harbour Cafe", "", "router"), ("(hidden)", "", "router"), ("DIRECT-4A-HP OfficeJet", "", "printer"), ("Sam's iPhone", "", "smartphone"),
+                                ("AndroidAP_1234", "", "smartphone"), ("Cafe", "Sonos", "speaker"), ("BRAVIA 55", "", "tv"), ("Blueprint", "", "router")):
+            self.assertEqual(kinds.network(ssid, who), want, ssid)
+        for name, reads, want in (("Acurite-606TX", "battery ok 1, temperature C 21.4", "thermometer"), ("Fineoffset-WH1080", "temperature C 9, wind avg km h 12, rain mm 3", "cloud-sun-rain"),
+                                  ("Remote, fixed code", "24 bits A1B2C3, sent 6 times", "remote"), ("Remote, rolling code", "", "remote"), ("Generic-Remote", "cmd 3", "remote"),
+                                  ("Unknown remote or sensor", "", ""), ("Unknown signal", "", ""), ("Toyota", "type TPMS, pressure PSI 33.2", "car"), ("Honeywell-ActivLink", "", "bell"),
+                                  ("DSC-Security", "closed 1", "siren"), ("Secplus-v2", "button 1", "remote"), ("Efergy-e2CT", "current A 2.1 ", "zap"), ("Fineoffset-WH51", "moisture 40", "sprout"),
+                                  ("Orion-Endpoint", "reading 1200", "droplet"), ("SCM", "consumption data 4000", "circle-gauge"), ("Ford-CarKey", "", "key-round"), ("Mystery", "a 1", "")):
+            self.assertEqual(kinds.radio(name, reads), want, name)
+        for name, mhz, want in (("ML ATIS", "118.000", "cloud"), ("EN AWIS", "133.200", "cloud"), ("MB TWR 1", "118.100", "tower-control"), ("ML GND", "121.700", "tower-control"),
+                                ("ML DEP N", "118.900", "radar"), ("MC 120.0", "120.000", "radar"), ("YMES CTAF", "118.300", "plane"), ("GUARD", "121.500", "triangle-alert"),
+                                ("My list", "121.500", "triangle-alert"), ("EN FUEL", "129.900", ""), ("GLIDE122.5", "122.500", "")):
+            self.assertEqual(kinds.channel(name, mhz), want, name)
+        self.assertEqual((kinds.client("Private address"), kinds.client("Espressif"), kinds.guess("router")), ("", "cpu", ""))
+        with zipfile.ZipFile(os.path.join(os.path.dirname(logos.__file__), "icons.zip")) as z:
+            there = set(z.namelist())
+            self.assertIn(b"ISC", z.read("LICENSE.txt"))
+        self.assertFalse({i for t in (kinds.BLUETOOTH, kinds.MAKERS, kinds.NETWORKS, kinds.CHANNELS, kinds.RADIOS) for _, i in t if i + ".png" not in there})
+
+    def test_navigation_satellites_have_a_country(self):
+        from spectrumdeck import gps
+        for k, want in ((("GPS", 7), "US"), (("GLONASS", 70), "RU"), (("Galileo", 3), "EU"), (("BeiDou", 9), "CN"), (("QZSS", 1), "JP"), (("NavIC", 2), "IN"),
+                        (("GPS", 50), "JP"), (("GPS", 35), "shared"), (("XX", 1), "")):       # 50 and 35: they send corrections, for Japan and for Australia with New Zealand
+            self.assertEqual(gps.home(*k), want, k)
+
     def test_home_countries_and_flags(self):
-        from spectrumdeck import logos
+        from spectrumdeck import gps, logos
         for call, want in (("QFA401", "AU"), ("QLK14D", "AU"), ("SIA221", "SG"), ("UAE405", "AE"), ("CPA105", "HK"), ("KLC12", "NL"), ("FD421", "AU"), ("POL30", "AU"),
                            ("VHABC", ""), ("", ""), (None, "")):
             self.assertEqual(names.home(call), want, call)
@@ -1088,6 +1130,10 @@ class Flights(unittest.TestCase):
             self.assertIn(b"MIT", z.read("LICENSE.txt"))
         self.assertFalse({c for *_, c in names._airlines().values() if c and c + ".png" not in there})
         self.assertGreater(sum(bool(c) for *_, c in names._airlines().values()), 2900)
+        codes = {c for c, _ in names._ships().values()} | set(sats.HOMES.values()) | set(gps.HOME.values()) | set(gps.HELPERS.values())
+        self.assertFalse({c for c in codes if c not in ("", "shared") and c + ".png" not in there})
+        self.assertIsNotNone(logos.stored("icons.zip", "globe"))
+        self.assertFalse({c for c in sats.HOMES.values() if c not in ("EU", "shared") and not names.country(c)})
 
     def test_names(self):
         self.assertEqual(names.airline("QFA009"), ("Qantas Airways", "QF9"))
@@ -1186,6 +1232,9 @@ class AirSea(unittest.TestCase):
         d = a.seen["351759000"]
         self.assertEqual((d["name"], d["dest"], d["type"]), ("EVER DIADEM", "NEW YORK", "Cargo"))
         self.assertEqual((a.flag("351759000"), a.flag("503123456")), ("Panama", "Australia"))
+        for mmsi, want in (("503123456", "AU"), ("240123000", "GR"), ("005030001", "AU"), ("995036001", "AU"), ("111503001", "AU"), ("982470001", "IT"),
+                           ("970123456", ""), ("999", ""), ("", "")):       # 970: a man overboard beacon, which has no country
+            self.assertEqual(names.ship(mmsi)[0], want, mmsi)
         self.assertEqual(len(a.rows()[0]), len(a.columns))
 
 
@@ -1536,6 +1585,12 @@ class Orbits(unittest.TestCase):
         self.assertEqual(x.tuning(99999)[1], "FM")
         self.assertAlmostEqual(x.tuning(99999)[0], 137.1e6, delta=20)
         self.assertTrue(x.details(99999) and x.points() and x.track)
+        self.assertEqual((x.home(99999), dict(x.details(99999))["Belongs to"]), ("", ""))
+        x.owner = sats.owners("OBJECT_NAME,NORAD_CAT_ID,OWNER\nSTILL,99999,JPN\nSTATION,25544,ISS\nBROKEN,,US\nEURO,7,ESA\n")
+        self.assertEqual((x.home(99999), dict(x.details(99999))["Belongs to"]), ("JP", "Japan"))
+        self.assertEqual((x.home(25544), x.home(7), x.belongs(7)), ("shared", "EU", "European Space Agency"))
+        x.group = len(sats.GROUPS) - 1
+        self.assertEqual(x.home(1), "US")                       # Starlink
         at, (_, lat, lon, *_, key, ahead) = x.track[sats.BEHIND], x.points()[0]
         np.testing.assert_allclose(at, (lat, lon), atol=0.01)       # the bright part of the track starts at the satellite
         np.testing.assert_allclose(ahead[0], (lat, lon), atol=0.01)
@@ -2842,7 +2897,7 @@ class Window(unittest.TestCase):
             for code, colour in (("ZAZ", "#ffffff"), ("ZBZ", "#0000ff")):   # dark blue would be lost on the table, so the light version
                 c = logos.picture(code).pixmap(logos.WIDE, logos.HIGH).toImage()
                 self.assertEqual((c.pixelColor(c.width() // 2, c.height() // 2).name(), c.pixelColor(0, 0).alpha()), (colour, 0), code)
-            h, flag = table_.horizontalHeader(), next(iter(s.pictures))
+            h, flag = table_.horizontalHeader(), next(iter(s.pictures[s.adsb]))
             self.assertEqual([h.logicalIndex(h.visualIndex(s.adsb.columns.index("Airline")) - k) for k in (1, 2)], [s.logo, flag])
             self.assertEqual(h.sectionSize(flag), h.sectionSize(s.logo))
             self.assertEqual({n: not table_.item(r, flag).icon().isNull() for n, r in row.items()}, {"QFA401": True, "ZAZ12": False, "VHABC": False, "NON5": bool(names.home("NON5"))})

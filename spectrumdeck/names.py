@@ -131,11 +131,42 @@ def airline(call):
     return "Police" if re.fullmatch(r"POL\d+", call or "") else "", ""
 
 
+@functools.lru_cache(1)
+def _flights():
+    """{two-character airline code: the three letters the same airline's callsigns start with}, from Wikidata: the airline that uses it today."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flights.csv"), encoding="utf-8", newline="") as f:
+        return dict(csv.reader(f))
+
+
+def callsign(flight):
+    """The callsign, such as QFA9, for the flight number in an ACARS message, such as QF0009. Blank when the airline is unknown."""
+    m = re.fullmatch(r"([A-Z][A-Z0-9]|[0-9][A-Z])0*(\d{1,4}[A-Z]?)", (flight or "").strip())
+    return f"{_flights()[m[1]]}{m[2]}" if m and m[1] in _flights() else ""
+
+
 def home(call):
     """The country code, such as AU, of the airline a callsign belongs to. Blank when unknown."""
     if (call or "")[:3] in _airlines() and airline(call)[0]:
         return _airlines()[call[:3]][2]
     return "AU" if airline(call)[0] else ""         # the Flying Doctors and the police
+
+
+@functools.lru_cache(1)
+def _ships():
+    """{the three country digits in a ship's number: (country code, name)}, from Wikidata."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ships.csv"), encoding="utf-8", newline="") as f:
+        return {r[0]: (r[1], r[2]) for r in csv.reader(f)}
+
+
+def ship(mmsi):
+    """(country code, name) of the country a ship, coast station or buoy is registered in, from its MMSI number. Blank when unknown."""
+    m = re.fullmatch(r"(?:00|0|111|98|99)?([2-7]\d\d)\d+", mmsi or "")
+    return _ships().get(m[1], ("", "")) if m else ("", "")
+
+
+def country(code):
+    """The name of a country code such as AU. Blank when unknown."""
+    return next((n for c, n in _ships().values() if c == code), "") if code else ""
 
 
 def registration(key):

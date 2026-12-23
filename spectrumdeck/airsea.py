@@ -8,7 +8,7 @@ from scipy import signal
 
 from .dsp import Fir
 from . import routes
-from .names import airline, registration
+from .names import airline, registration, ship
 from .signals import Source, clock
 
 LUT = (np.arange(256) - 127.4).astype(np.float32) / 128
@@ -289,16 +289,6 @@ SHIP = {3: "Special craft", 4: "High speed craft", 6: "Passenger", 7: "Cargo", 8
 SPECIAL = {30: "Fishing", 31: "Towing", 32: "Towing, large", 33: "Dredging", 34: "Diving", 35: "Military", 36: "Sailing",
            37: "Pleasure craft", 50: "Pilot", 51: "Search and rescue", 52: "Tug", 53: "Port tender", 54: "Anti-pollution",
            55: "Law enforcement", 58: "Medical"}
-FLAGS = {503: "Australia", 512: "New Zealand", 563: "Singapore", 564: "Singapore", 565: "Singapore", 566: "Singapore",
-         477: "Hong Kong", 412: "China", 413: "China", 414: "China", 431: "Japan", 432: "Japan", 440: "South Korea", 441: "South Korea",
-         351: "Panama", 352: "Panama", 353: "Panama", 354: "Panama", 355: "Panama", 356: "Panama", 357: "Panama", 370: "Panama",
-         371: "Panama", 372: "Panama", 373: "Panama", 374: "Panama", 636: "Liberia", 637: "Liberia", 538: "Marshall Islands",
-         308: "Bahamas", 309: "Bahamas", 311: "Bahamas", 215: "Malta", 229: "Malta", 248: "Malta", 249: "Malta", 256: "Malta",
-         232: "United Kingdom", 233: "United Kingdom", 234: "United Kingdom", 235: "United Kingdom", 219: "Denmark", 220: "Denmark",
-         257: "Norway", 258: "Norway", 259: "Norway", 338: "United States", 366: "United States", 367: "United States",
-         368: "United States", 369: "United States", 525: "Indonesia", 533: "Malaysia", 548: "Philippines", 520: "Fiji"}
-
-
 def fcs(bits):
     """CRC-16/X.25 over bits in the order they were sent. A whole frame with its checksum leaves 0xF0B8."""
     r = 0xFFFF
@@ -383,7 +373,7 @@ def ais_message(b):
 
 
 class Ais(Tracks):
-    columns = ("Name", "MMSI", "Flag", "Kind", "Type", "Speed", "Course", "Status", "Position", "Destination", "Messages",
+    columns = ("Name", "MMSI", "Country", "Kind", "Type", "Speed", "Course", "Status", "Position", "Destination", "Messages",
                "Last seen")
     listening = "Listening for ships on 161.975 and 162.025 MHz"
     CENTRE = 162.0e6
@@ -441,7 +431,7 @@ class Ais(Tracks):
 
     @staticmethod
     def flag(mmsi):
-        return FLAGS.get(int(mmsi.lstrip("0")[:3] or 0) if mmsi.startswith("00") else int(mmsi[2:5] if mmsi.startswith("99") else mmsi[:3]), "")
+        return ship(mmsi)[1]
 
     def rows(self):
         return [(v.get("name", ""), v["id"], self.flag(v["id"]), v.get("cls", ""), v.get("type", ""),
@@ -452,7 +442,7 @@ class Ais(Tracks):
         v = self.seen.get(key)
         if not v:
             return []
-        return [("Name", v.get("name", "")), ("MMSI", v["id"]), ("Flag", self.flag(v["id"])), ("Call sign", v.get("call", "")),
+        return [("Name", v.get("name", "")), ("MMSI", v["id"]), ("Registered in", self.flag(v["id"])), ("Call sign", v.get("call", "")),
                 ("IMO number", v.get("imo", "")), ("Kind", v.get("cls", "")), ("Type", v.get("type", "")), ("Size", v.get("size", "")),
                 ("Draught", v.get("draught", "")), ("Status", v.get("status", "")),
                 ("Speed", f"{v['speed']:.1f} kt" if "speed" in v else ""), ("Course", f"{v['track']:.0f}°" if "track" in v else ""),

@@ -9,9 +9,10 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, history, logos, maps, names, record, routes, sats, signals, sorting, stations, world
+from . import airsea, finder, history, kinds, logos, maps, names, record, routes, sats, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
+from .gps import home as gps_home
 from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TripChart
 from .dialogs import CommentBox, PhotoBox, fill, fit, shade, table
 
@@ -229,6 +230,19 @@ class SignalsPage(QWidget):
         self.logos_at = 0                           # goes up when new logos were downloaded
         self.sorted = {}                            # source: (column, is it from high to low), when you clicked a header
         self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
+        self.pictures = {}                          # source: {column: (what decides the picture, from the row and its key; the picture; the column it sorts by)}
+        pictures = {
+            self.adsb: (("Flag", "Airline", lambda r, k: names.home(r[0]), logos.flag, None), ("Logo", "Airline", lambda r, k: r[0], logos.of, "Airline")),
+            self.texts: (("Flag", "From", lambda r, k: names.home(names.callsign(k[2])), logos.flag, None), ("Logo", "From", lambda r, k: names.callsign(k[2]), logos.of, None)),
+            self.sub: (("Type", "Device", lambda r, k: kinds.radio(r[1], r[5]), logos.device, None),),
+            self.voice: (("Type", "Channel", lambda r, k: kinds.channel(r[1], r[2]), logos.device, None),),
+            self.sats: (("Flag", "Satellite", lambda r, k: self.sats.home(k), logos.flag, None),),
+            self.ais: (("Flag", "Country", lambda r, k: names.ship(r[1])[0], logos.flag, "Country"),),
+            self.gps: (("Flag", "System", lambda r, k: gps_home(*k), logos.flag, None),),
+            self.wifi: (("Type", "Network", lambda r, k: kinds.network(r[0], r[9]), logos.device, None),),
+            self.monitor: (("Type", "Kind", lambda r, k: kinds.network(r[1], r[7]) if r[0] == "Access point" else kinds.client(r[7]), logos.device, None),),
+            self.bt: (("Type", "Name", lambda r, k: kinds.bluetooth(r[1], r[0]), logos.device, None),)}
+        self.logo = len(self.adsb.columns) + 1
         for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder, self.world, self.stations):
             t = table(src.columns if src else signals.SweepLog.columns, None)
             t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -238,17 +252,14 @@ class SignalsPage(QWidget):
             h.setSectionsClickable(True)
             h.setCursor(Qt.CursorShape.PointingHandCursor)
             h.sectionClicked.connect(self.sort_by)
-            if src is self.adsb:                    # flags and logos: columns of the table only, so saved files and the history stay text
-                self.pictures = {}
-                for name, get in (("Flag", logos.flag_of), ("Logo", logos.of)):
-                    c = t.columnCount()
-                    self.pictures[c] = get
-                    t.insertColumn(c)
-                    t.setHorizontalHeaderItem(c, QTableWidgetItem(name))
-                    h.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
-                    h.resizeSection(c, logos.WIDE + 14)
-                    h.moveSection(c, h.visualIndex(src.columns.index("Airline")))
-                self.logo = c
+            for name, before, *how in pictures.get(src, ()):        # columns of the table only, so saved files and the history stay text
+                c = t.columnCount()
+                self.pictures.setdefault(src, {})[c] = how
+                t.insertColumn(c)
+                t.setHorizontalHeaderItem(c, QTableWidgetItem(name))
+                h.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
+                h.resizeSection(c, logos.WIDE + 14)
+                h.moveSection(c, h.visualIndex(src.columns.index(before)))
                 t.setIconSize(QSize(logos.WIDE, logos.HIGH))
             self.tables[src] = t
             self.holder.addWidget(t)
@@ -1122,8 +1133,8 @@ class SignalsPage(QWidget):
     def sort_by(self, col):
         """A click on a header: low to high, then high to low, then back to the tab's own order."""
         s = self.table_source()
-        if s is self.adsb and col in self.pictures:
-            col = s.columns.index("Airline")
+        if (how := self.pictures.get(s, {}).get(col)) and how[2]:
+            col = s.columns.index(how[2])
         was = self.sorted.pop(s, None)
         if was is None or was[0] != col:
             self.sorted[s] = (col, False)
@@ -1139,11 +1150,13 @@ class SignalsPage(QWidget):
             self.show_rows(s)
         t.verticalScrollBar().setValue(0)
 
-    def places(self, s, rows):
+    def places(self, s, rows, keys=()):
         """Which of a source's rows goes where, as you sorted the table."""
         if s not in self.sorted:
             return list(range(len(rows)))
         col, down = self.sorted[s]
+        if how := self.pictures.get(s, {}).get(col):                # what the pictures stand for
+            return sorting.order("Flag", [how[0](r, k) for r, k in zip(rows, keys)], down)
         return sorting.order((s or self.swept).columns[col], [r[col] for r in rows], down)
 
     def gather(self, s):
@@ -1152,7 +1165,7 @@ class SignalsPage(QWidget):
             keys, rows = s.keys(), list(s.rows())
             if keys is None or len(keys) == len(rows) and keys == s.keys():
                 break
-        at = self.places(s, rows)
+        at = self.places(s, rows, keys or ())
         self.listed = [keys[i] for i in at if i < len(keys)] if keys else []
         return at, rows
 
@@ -1192,18 +1205,18 @@ class SignalsPage(QWidget):
                 bar.setValue(scroll)            # it may move in the list, but the list only scrolls to keep it in sight
                 if seen and it != was and t.item(it, 0):
                     t.scrollToItem(t.item(it, 0))
-        if s is self.adsb:
-            t.setColumnHidden(self.logo, not os.path.exists(logos.path()))
-            for r, i in enumerate(at):
-                for c, get in self.pictures.items():
-                    it = t.item(r, c)
-                    if it is None:
-                        it = QTableWidgetItem()
-                        t.setItem(r, c, it)
-                    code = rows[i][0]
-                    if it.data(Qt.ItemDataRole.UserRole) != (code, self.logos_at):
-                        it.setData(Qt.ItemDataRole.UserRole, (code, self.logos_at))
-                        it.setIcon(get(code) or QIcon())
+        for c, (key, picture, _) in self.pictures.get(s, {}).items():
+            if picture is logos.of:
+                t.setColumnHidden(c, not os.path.exists(logos.path()))
+            for r, i in enumerate(at[:len(self.listed)]):
+                it = t.item(r, c)
+                if it is None:
+                    it = QTableWidgetItem()
+                    t.setItem(r, c, it)
+                code = key(rows[i], self.listed[r])
+                if it.data(Qt.ItemDataRole.UserRole) != (code, self.logos_at):
+                    it.setData(Qt.ItemDataRole.UserRole, (code, self.logos_at))
+                    it.setIcon(picture(code) or QIcon())
         if s is self.wifi:
             shade(t, 4, moved([v["signal"] / 100 for v in s.networks()], at))
         elif s is self.monitor:
