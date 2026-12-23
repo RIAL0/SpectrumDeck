@@ -286,22 +286,31 @@ class WorldPanel(QWidget):
 
 
 class StationPanel(QWidget):
-    """An internet station: its name, what is playing, and the sound's own spectrum."""
-    LOW, HIGH, BARS = 50, 15000, 48             # Hz
+    """An internet station: its name, what is playing, and the sound as a graphic equaliser with a stack of lights per band."""
+    LOW, HIGH, BARS = 50, 15000, 30             # Hz
+    ROWS, HOLD = 20, 15                         # lights in a stack; how many turns a peak stays up before it falls
+    PEAK = QColor("#e0481f")
+    SCALE = (0, (104, 176, 60)), (0.12, (120, 184, 60)), (0.3, (222, 222, 74)), (0.55, (232, 200, 66)), (0.8, (224, 130, 44)), (1, (214, 84, 34))
 
     def __init__(self, src):
         super().__init__()
-        self.src, self.bars = src, np.zeros(self.BARS)
+        self.src, self.bars, self.peaks, self.held = src, np.zeros(self.BARS), np.zeros(self.BARS), np.zeros(self.BARS, int)
+        at, colors = [a for a, _ in self.SCALE], np.array([c for _, c in self.SCALE])
+        self.lit = [QColor(*(int(np.interp(r / (self.ROWS - 1), at, colors[:, k])) for k in range(3))) for r in range(self.ROWS)]
+        back = QColor(PANEL)                    # unlit: a hint of the color on the panel's own grey
+        self.unlit = [QColor(*(round(0.8 * b + 0.2 * c) for b, c in zip(back.getRgb()[:3], x.getRgb()[:3]))) for x in self.lit]
         self.edges = np.geomspace(self.LOW, self.HIGH, self.BARS + 1)
 
     def tick(self):
-        x = self.src.last
-        if len(x) == world.BLOCK:
+        x, now = self.src.last, 0
+        if len(x) == world.BLOCK and self.src.want:
             s = np.abs(np.fft.rfft(x * np.hanning(len(x)))) / len(x) * 4
             k = np.maximum(1, (self.edges / world.RATE * len(x)).astype(int))
             now = np.array([s[a:max(b, a + 1)].max() for a, b in zip(k, k[1:])])
             now = np.clip((20 * np.log10(now + 1e-6) + 70) / 65, 0, 1)
-            self.bars = np.maximum(now, self.bars - 0.05)
+        self.bars = np.maximum(now, self.bars - 0.05)
+        self.held = np.where(self.bars >= self.peaks, self.HOLD, self.held - 1)
+        self.peaks = np.maximum(self.bars, np.where(self.held > 0, self.peaks, self.peaks - 0.025))
         self.update()
 
     def paintEvent(self, _):
@@ -317,8 +326,10 @@ class StationPanel(QWidget):
         p.setPen(QColor(TEXT))
         p.drawText(QRectF(14, 44, w - 28, 22), Qt.AlignmentFlag.AlignVCenter, cut(self.src.title or ({"connecting": "Connecting"}.get(self.src.state, "") if s else "")))
         if s:
-            wide, foot = (w - 28) / self.BARS, h - 14
-            for i, v in enumerate(self.bars):
-                c = int(CMAP[int(60 + v * 180)])
-                t = max(2.0, v * (h - 96))
-                p.fillRect(QRectF(14 + i * wide, foot - t, wide - 2, t), QColor(c >> 16 & 255, c >> 8 & 255, c & 255))
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            wide, tall = (w - 28) // self.BARS, max(3, (h - 96) // self.ROWS)
+            left, foot = (w - wide * self.BARS + 3) // 2, h - 14
+            for i, (v, top) in enumerate(zip(self.bars, self.peaks)):
+                on, peak = max(1, round(v * self.ROWS)), max(1, round(top * self.ROWS))
+                for r in range(max(on, peak)):  # lit up to the level, dim up to the peak, and red on it
+                    p.fillRect(left + i * wide, foot - (r + 1) * tall, wide - 3, tall - 2, self.PEAK if r == peak - 1 and peak > 1 else self.lit[r] if r < on else self.unlit[r])

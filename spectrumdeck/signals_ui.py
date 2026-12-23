@@ -356,8 +356,8 @@ class SignalsPage(QWidget):
         self.map.widen()
         self.map.mark = {6: "plane", 10: "satellite"}.get(i, "")
         self.charts.setVisible(i != 1)          # Bluetooth is all in its table
-        self.column.setStretch(0, 3 if i == 0 else 0 if i == 1 else 17 if i == 12 else 5)     # Int.Rdo has more to list
-        self.column.setStretch(1, 7 if i == 0 else 23 if i == 12 else 5)
+        self.column.setStretch(0, {0: 3, 1: 0}.get(i, 17))      # the lower half, with the table, is a little taller
+        self.column.setStretch(1, {0: 7, 1: 5}.get(i, 23))
         self.b_texts.setVisible(i == 6)
         self.b_texts.setText("Show ADS-B" if texts else "Show ACARS")
         self.b_routes.setVisible(i == 6 and not texts)

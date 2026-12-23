@@ -2404,6 +2404,21 @@ class Window(unittest.TestCase):
             s.option()
             self.assertEqual((s.stations.shown_for, w.settings["stations_of"]), (("Australia", ""), "Australia"))
             self.assertFalse(s.onair.grab().toImage().isNull())
+            eq, t = s.onair, np.arange(world.BLOCK) / world.RATE
+            s.stations.want, s.stations.last = Abroad.FOUND[0], 0.5 * np.sin(2 * np.pi * 1000 * t)
+            eq.tick()
+            loud = int(eq.bars.argmax())
+            self.assertTrue(eq.edges[loud] <= 1050 and eq.edges[loud + 1] >= 950 and eq.bars[loud] > 0.8)
+            high = eq.peaks[loud]
+            s.stations.last = s.stations.last[:0]
+            for _ in range(5):
+                eq.tick()
+            self.assertTrue(eq.bars[loud] < high == eq.peaks[loud])         # the sound drops, and its peak waits before it falls
+            self.assertFalse(eq.grab().toImage().isNull())
+            for _ in range(80):
+                eq.tick()
+            self.assertEqual((eq.bars.max(), eq.peaks.max()), (0, 0))
+            s.stations.want = None
             self.assertTrue(s.vol.isVisible() and s.b_mute.isVisible())     # one volume, here and on Main
             self.assertGreater(s.vol_box.y(), s.facts.y())
             self.assertEqual(len({b.width() for b in (s.b_kind, s.b_listen, s.b_find, s.b_more, s.b_rec, s.b_save)}), 1)

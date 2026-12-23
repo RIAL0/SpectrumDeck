@@ -197,6 +197,8 @@ Aircraft don't send where they come from or go to. Get routes, in the ADS-B tab,
 
 ![The Int.Rdo tab, with made-up receivers](screenshot-int-rdo.png)
 
+![Playing a station, with an equaliser. The stations are made up](screenshot-stations.png)
+
 This tab needs an internet connection, but no SDR and no antenna. `S` changes between its two lists. In both, double-click a row, or pick it and press Enter, to listen. `/` finds one by name, and `R` records what you hear.
 
 **Receivers** are other people's radios around the world, which you tune yourself. The list has more than 1,200, on a map and by distance.
