@@ -2,7 +2,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 29 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+**New here? Read the [user guide (PDF, 30 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -144,7 +144,7 @@ The row at the top switches between the main screen and the tabs below. Each tab
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Finder | SDR, `rtl_433` | names and decodes weather balloons, distress beacons, pager transmitters, tyre sensors, and power, gas and water meters. See below |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a list that follows each signal: strength now and at best, width, how often it is on air, its pattern (steady, comes and goes), when it was heard, what is normally there in Australia, and its name if it is in your lists. Five or more steady signals at one even spacing are marked as probable interference, because the uConsole's own electronics look like that. Signals that stop stay in the list. Double-click one to listen |
-| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `P` shows a photo of the picked aircraft. See Flight routes and Aircraft photos below |
+| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `P` shows a photo of the picked aircraft, and `M` its route on a map. See Flight routes and Aircraft photos below |
 | ADS-B, Show ACARS | SDR around 131.6 and 137 MHz, `acarsdec`, `dumpvdl2` | text messages between aircraft and their companies. One SDR can't hear these and 1090 MHz at once, so the button switches between them |
 | ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
@@ -192,6 +192,10 @@ There is no official public list of these frequencies for Australia. The balloon
 ### Flight routes
 
 Aircraft don't send where they come from or go to. Get routes, in the ADS-B tab, downloads a list of over 600,000 flights (about 6 MB, from [Virtual Radar Server's standing data](https://github.com/vradarserver/standing-data), public domain). After that it works without internet, and nobody learns which aircraft you hear. Hobbyists collect the list, so some flights are missing or out of date. A flight with stops shows its first and last airport in the table, and the stops in the details. Flight names that end in letters often aren't the ticket number, and many of those are not in the list.
+
+Pick an aircraft and press Route, or `M`, to see its flight on a map with the aircraft moving along it. The map opens around the aircraft and the airport it is near, and says if it is arriving, has just left or is only passing over. `W` shows the whole route, and goes back. The line is the shortest way between the airports, not the exact path flown, and your own position is never on this map. If your list is from before this window was added, press Update routes once to get the airport positions.
+
+![The route of a flight on a map](screenshot-route.png)
 
 ### Aircraft photos
 

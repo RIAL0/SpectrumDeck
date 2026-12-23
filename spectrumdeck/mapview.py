@@ -7,10 +7,10 @@ import time
 from collections import OrderedDict
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QShortcut
 from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QWidget
 
-from . import maps
+from . import maps, routes
 from .dialogs import Box, fill, table
 
 TILE = 512
@@ -610,6 +610,121 @@ class MapsBox(Box):
     def done(self, r):
         self.halt.set()                         # closing the box cancels a download
         self.clock.stop()
+        super().done(r)
+
+
+class RouteMap(MapView):
+    """One flight's way over the ground. Your own place is never on it."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.mark, self.track, self.empty = "plane", [], "No route"
+        self.close = []                         # places to keep in view. Empty: the whole route
+        for b in self.bar[3:]:
+            b.hide()
+        self.bar = self.bar[:3]
+
+    def fit(self):
+        """Around the aircraft and the airport it is near, or the whole line: over a long distance that bends past its ends."""
+        dots = self.points
+        if self.close:
+            r = 0.4 if len(self.close) > 1 else 1.3        # degrees around each. With no airport near, enough to see some towns
+            self.points = [("", lat + a, lon + b) for lat, lon in self.close for a, b in ((r, 0), (-r, 0), (0, 2 * r), (0, -2 * r))]
+        else:
+            self.points = [("", *q) for q in self.track] or dots
+        super().fit()
+        self.points = dots
+
+
+class RouteBox(Box):
+    """Where a flight comes from and goes to, on a map that follows the aircraft while it is open. An aircraft you receive is near you,
+    so the map opens around it, and W shows the whole route."""
+
+    def __init__(self, win, key, name):
+        super().__init__(win, "Flight route", 940, 560)
+        self.key, self.sig, self.stops, self.shown = key, win.sig, [], 0
+        self.head, self.state, self.info = QLabel(), QLabel(), QLabel()
+        self.whole = False
+        for x in (self.head, self.state, self.info):
+            x.setTextFormat(Qt.TextFormat.PlainText)            # names come from strangers
+            x.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            x.setWordWrap(True)
+        self.head.setStyleSheet("font-size:18px; font-weight:600; color:#ffb03a")
+        self.info.setStyleSheet("font-size:14px; color:#9aa0ab")
+        self.name, self.map = name, RouteMap(win)
+        self.state.setStyleSheet("font-size:16px")
+        self.v.addWidget(self.head)
+        self.v.addWidget(self.state)
+        self.v.addWidget(self.map, 1)
+        self.v.addWidget(self.info)
+        self.b_whole, self.b_list, _ = self.buttons(None, ("Near plane (W)", self.widen), ("Update routes", self.sig.routes.go), ("Close (Esc)", self.accept))
+        QShortcut(QKeySequence("W"), self, self.b_whole.click)
+        self.load()
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.look)
+        self.clock.start(1000)
+
+    def load(self):
+        call = self.sig.adsb.seen.get(self.key, {}).get("name")
+        self.stops, self.shown = routes.spots(call), os.path.getmtime(routes.path()) if os.path.exists(routes.path()) else 0
+        if not self.stops:
+            self.head.setText(self.name)
+            self.info.setText("Press Get routes to download the list of flights, about 6 MB. It then works without internet." if not self.shown else
+                              "Your saved list has no airport positions yet. Press Update routes once, about 6 MB." if self.stops is None else
+                              "This flight isn't in the list. Private and charter flights usually aren't." if call else "This aircraft hasn't sent its flight name yet.")
+        else:
+            self.head.setText(f"{self.name}:  " + " → ".join(f"{city} ({code})" for city, code, *_ in self.stops))
+        self.b_list.setText("Update routes" if self.shown else "Get routes")
+        self.look()
+
+    def widen(self):
+        self.whole = not self.whole
+        self.look()
+        self.map.follow()
+
+    def look(self):
+        """Once a second: where the aircraft is now, and whether a new list has come."""
+        u = self.sig.routes
+        self.b_list.setEnabled(not u.running)
+        self.b_whole.setEnabled(False)
+        self.state.setText("")
+        if u.running:
+            self.info.setText(u.note)
+            return
+        if os.path.exists(routes.path()) and os.path.getmtime(routes.path()) != self.shown:
+            self.load()
+            return
+        if not self.stops:
+            if u.note.startswith("No new"):
+                self.info.setText(u.note)
+            return
+        a = self.sig.adsb.seen.get(self.key, {})
+        now = (a["lat"], a["lon"]) if "lat" in a and "lon" in a else None
+        places = [s[2:] for s in self.stops]
+        t = routes.trip(places, now)
+        how = routes.phase(places, t, now, a.get("climb"))
+        self.map.track, self.map.behind = t["line"], t["behind"] or 0
+        dots = [(f"{code} {city}", *t["line"][k], None, 0, code, None) for (city, code, *_), k in zip(self.stops, t["stops"])]
+        if t["behind"] is not None:
+            dots.append((a.get("name", ""), *t["line"][t["behind"]], a.get("track"), time.time() - a["t"], self.key, None))
+        self.map.points, self.map.pick, self.map.close = dots, self.key, []
+        if how:
+            kind, k, km = how
+            city = self.stops[k][0]
+            self.state.setText({"arriving": f"Arriving in {city}, {km:,.0f} km to go", "left": f"Just left {city}, {km:,.0f} km from the airport",
+                                "passing": f"Passing over on its way to {city}, {km:,.0f} km to go"}[kind])
+            if not self.whole:
+                self.map.close = [t["line"][t["behind"]]] + ([t["line"][t["stops"][k]]] if kind != "passing" else [])
+        self.b_whole.setEnabled(bool(how))
+        self.b_whole.setText("Near plane (W)" if self.whole else "Whole route (W)")
+        self.map.update()
+        km = f"The whole route is {t['km']:,.0f} km."
+        self.info.setText(km + ("" if how else " The aircraft is far from this line, so the route may be wrong or out of date." if now else
+                                " The aircraft hasn't sent its position yet.") + " The line is the shortest way, not the exact path. Routes are looked up, not sent by the aircraft.")
+
+    def done(self, r):
+        self.clock.stop()
+        self.map.stop()
         super().done(r)
 
 

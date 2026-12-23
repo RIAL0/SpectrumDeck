@@ -1025,8 +1025,8 @@ class Flights(unittest.TestCase):
         import tarfile
         from spectrumdeck import routes
         files = {"x-main/routes/schema-01/Q/QFA-all.csv": "\ufeffCallsign,Code,Number,AirlineCode,AirportCodes\nQFA1,QFA,1,QFA,YSSY-WSSS-EGLL\n",
-                 "x-main/airports/schema-01/Y/YS.csv": "\ufeffCode,Name,ICAO,IATA,Location,CountryISO2\nYSSY,Kingsford Smith,YSSY,SYD,Sydney,AU\n",
-                 "x-main/airports/schema-01/E/EG.csv": "Code,Name,ICAO,IATA,Location,CountryISO2\nEGLL,Heathrow,EGLL,LHR,London,GB\n"}
+                 "x-main/airports/schema-01/Y/YS.csv": "\ufeffCode,Name,ICAO,IATA,Location,CountryISO2,Latitude,Longitude,AltitudeFeet\nYSSY,Kingsford Smith,YSSY,SYD,Sydney,AU,-33.946,151.177,21\n",
+                 "x-main/airports/schema-01/E/EG.csv": "Code,Name,ICAO,IATA,Location,CountryISO2,Latitude,Longitude,AltitudeFeet\nEGLL,Heathrow,EGLL,LHR,London,GB,51.47,-0.45,83\n"}
         b = io.BytesIO()
         with tarfile.open(fileobj=b, mode="w:gz") as tar:
             for n, text in files.items():
@@ -1042,12 +1042,39 @@ class Flights(unittest.TestCase):
                 u.run(lambda: b.getvalue())
                 self.assertEqual(routes.route("QFA0001"), [("Sydney", "SYD"), ("WSSS", "WSSS"), ("London", "LHR")])
                 self.assertEqual((routes.ends("QFA1"), routes.ends("JST51K"), routes.ends(None)), (("Sydney", "London"), ("", ""), ("", "")))
+                self.assertEqual(routes.spots("QFA1"), [("Sydney", "SYD", -33.946, 151.177), ("London", "LHR", 51.47, -0.45)])   # an unknown stop is left out
+                self.assertEqual((routes.spots("QFA2"), routes.spots(None)), ([], []))
                 u.run(lambda: b"not an archive")               # a bad download leaves the good list alone
                 self.assertIn("No new route list", u.note)
                 self.assertEqual(routes.ends("QFA1"), ("Sydney", "London"))
             finally:
                 routes.FOLDER = old
                 routes.route.cache_clear()
+
+    def test_the_way_of_a_flight(self):
+        from spectrumdeck import routes
+        syd, mel, lax, sin = (-33.946, 151.177), (-37.673, 144.843), (33.94, -118.41), (1.35, 103.99)
+        t = routes.trip([syd, mel])
+        self.assertEqual((t["behind"], t["left"], round(t["km"], -1), t["stops"]), (None, None, 710, [0, len(t["line"]) - 1]))
+        for got, want in ((t["line"][0], syd), (t["line"][-1], mel)):
+            self.assertAlmostEqual(got[0], want[0], places=6)
+            self.assertAlmostEqual(got[1], want[1], places=6)
+        t = routes.trip([sin, syd, mel], (-36, 148))                    # on the second leg
+        self.assertEqual(t["leg"], 1)
+        self.assertAlmostEqual(t["line"][t["behind"]][0], -36, places=6)
+        self.assertAlmostEqual(t["line"][t["stops"][1]][1], syd[1], places=6)
+        self.assertTrue(300 < t["left"] < 400)
+        self.assertIsNone(routes.trip([syd, mel], (-12, 130))["behind"])        # over Darwin: not on this flight
+        for now, climb, want in (((-37.2, 145.4), None, ("arriving", 1)), ((-34.5, 150.3), None, ("left", 0)), ((-36, 148), None, ("passing", 1))):
+            got = routes.phase([syd, mel], routes.trip([syd, mel], now), now, climb)
+            self.assertEqual(got[:2], want)
+        near = (-37.9, 145.6), (-38.3, 146.4)                           # a short hop: near both ends the climb decides
+        for climb, want in ((1500, "left"), (-900, "arriving")):
+            self.assertEqual(routes.phase([mel, near[1]], routes.trip([mel, near[1]], near[0]), near[0], climb)[0], want)
+        self.assertIsNone(routes.phase([syd, mel], routes.trip([syd, mel]), None))
+        line = routes.trip([syd, lax])["line"]                          # over the Pacific in one piece
+        self.assertTrue(all(abs(a[1] - b[1]) < 20 for a, b in zip(line, line[1:])))
+        self.assertAlmostEqual(line[-1][1], 360 + lax[1], places=6)
 
     def test_names(self):
         self.assertEqual(names.airline("QFA009"), ("Qantas Airways", "QF9"))
@@ -2646,6 +2673,66 @@ class Window(unittest.TestCase):
             s.b_mon.click()                                             # turning monitor mode off ends the file
             s.tick()
             self.assertEqual((sent[-1], m.capture, s.b_cap.isEnabled()), ("r", {}, False))
+
+    def test_route_window(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import mapview, routes
+        w, s, seen = self.w, self.w.sig, []
+        w.resize(1280, 658)
+        w.show()
+        w.go_tab(6)
+        s.halt()
+        s.src = s.adsb                                                  # only the table is needed
+        t, stops = time.time(), [("Sydney", "SYD", -33.946, 151.177), ("Melbourne", "MEL", -37.673, 144.843)]
+        s.adsb.seen["7C004D"] = {"id": "7C004D", "first": t, "t": t + 30, "n": 5, "cpr": {}, "name": "QFA401", "level": -20.0, "track": 225.0}
+        s.adsb.changed += 1
+        s.tick()
+        s.row_clicked(0, 0)
+        with mock.patch.object(mapview.RouteBox, "exec", lambda b: (seen.append(b.windowTitle()), b.reject())):
+            QTest.keyClick(w, Qt.Key.Key_M)
+        self.assertEqual(seen, ["Flight route"])
+        with mock.patch.object(routes, "FOLDER", self.dir), mock.patch.object(routes, "spots", lambda call: stops):
+            b = mapview.RouteBox(w, "7C004D", "QFA401")
+            b.show()
+            self.assertIn("Sydney (SYD) → Melbourne (MEL)", b.head.text())
+            self.assertIn("hasn't sent its position", b.info.text())
+            self.assertEqual(len(b.map.points), 2)
+            s.adsb.seen["7C004D"].update(lat=-35.6, lon=148.5)          # it moves on the map while the window is open
+            b.look()
+            self.assertRegex(b.state.text(), r"Passing over on its way to Melbourne, \d+ km to go")
+            s.adsb.seen["7C004D"].update(lat=-37.2, lon=145.4)
+            b.look()
+            b.map.follow()
+            b.grab()
+            self.assertIn("Arriving in Melbourne", b.state.text())
+            near = b.map.scale
+            self.assertTrue(all(b.map.rect().contains(b.map.spot(*q[1:3]).toPoint()) for q in b.map.points[1:]))      # the plane and its airport
+            self.assertFalse(b.map.rect().contains(b.map.spot(*b.map.points[0][1:3]).toPoint()))                    # not Sydney
+            b.activateWindow()                                          # keys only reach the window in front
+            self.assertTrue(QTest.qWaitForWindowActive(b, 3000))
+            QTest.keyClick(b, Qt.Key.Key_W)
+            b.grab()
+            self.assertTrue(b.map.scale < near and b.map.rect().contains(b.map.spot(*b.map.points[0][1:3]).toPoint()))
+            self.assertEqual(b.b_whole.text(), "Near plane (W)")
+            self.assertLessEqual(b.b_whole.need(), b.b_whole.width() - 12)
+            s.adsb.seen["7C004D"].update(lat=-35.6, lon=148.5)
+            b.look()
+            self.assertEqual((len(b.map.points), b.map.points[2][3]), (3, 225.0))
+            self.assertIsNone(b.map.me)                                 # never your own place
+            self.assertFalse(b.grab().toImage().isNull())
+            s.adsb.seen["7C004D"].update(lat=-12.0, lon=130.0)
+            b.look()
+            self.assertEqual((b.state.text(), b.b_whole.isEnabled()), ("", False))
+            self.assertIn("far from this line", b.info.text())
+            del s.adsb.seen["7C004D"]                                   # it flew out of range
+            b.look()
+            b.close()
+            for got in (None, []):
+                with mock.patch.object(routes, "spots", lambda call: got):
+                    b = mapview.RouteBox(w, "7C004D", "QFA401")
+                    self.assertTrue(b.info.text() and not b.map.points)
+                    b.done(0)
 
     def test_aircraft_photo(self):
         from PyQt6.QtCore import QBuffer, Qt

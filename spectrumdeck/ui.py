@@ -1929,6 +1929,8 @@ class MainWindow(QMainWindow):
                 self.sig.edit_comment()
             elif k == K.Key_P and not self.sig.b_photo.isHidden():
                 self.sig.show_photo()
+            elif k == K.Key_M and not self.sig.b_route.isHidden():
+                self.sig.show_route()
             return
         if self.search.hasFocus():
             if k == K.Key_Escape:

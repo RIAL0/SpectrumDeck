@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessa
 from . import airsea, devices, finder, history, maps, names, record, routes, sats, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
-from .mapview import CITIES, MapView, OrbitChart, SkyChart, TripChart
+from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TripChart
 from .dialogs import CommentBox, PhotoBox, fill, fit, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
@@ -299,6 +299,8 @@ class SignalsPage(QWidget):
             b.setStyleSheet("QPushButton { background:#4d5463; border-color:#626a7b } QPushButton:hover { border-color:#8b929e } QPushButton:pressed { background:#5d6577 }")
         self.b_photo = win.button("Photo (P)", self.show_photo)
         self.b_photo.setToolTip("A photo of the picked aircraft, from Airport-Data.com. Needs internet, and the site sees which aircraft you ask for")
+        self.b_route = win.button("Route (M)", self.show_route)
+        self.b_route.setToolTip("A map of where the picked flight comes from and goes to")
         self.b_texts = win.button("ACARS", self.toggle_texts)
         self.b_hide = win.button("Hide place", self.hide_place)
         self.b_hide.setCheckable(True)
@@ -315,7 +317,7 @@ class SignalsPage(QWidget):
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_photo, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
+        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_photo, self.b_route, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
         for b in self.foot:
             foot.addWidget(b)
         v.addLayout(foot)
@@ -368,6 +370,7 @@ class SignalsPage(QWidget):
         self.b_texts.setVisible(i == 6)
         self.b_texts.setText("Show ADS-B" if texts else "Show ACARS")
         self.b_photo.setVisible(i == 6 and not texts)
+        self.b_route.setVisible(i == 6 and not texts)
         self.b_routes.setVisible(i == 6 and not texts)
         self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
         self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i in (10, 12) else 400
@@ -1017,8 +1020,18 @@ class SignalsPage(QWidget):
         if not a:
             self.tell("Click an aircraft first, then press Photo", 6)
             return
-        reg = names.registration(a["id"])
-        PhotoBox(self.win, a["id"], "  ".join(x for x in (a.get("name"), reg) if x) or a["id"], self.browse).exec()
+        PhotoBox(self.win, a["id"], self.called(a), self.browse).exec()
+
+    @staticmethod
+    def called(a):
+        return "  ".join(x for x in (a.get("name"), names.registration(a["id"])) if x) or a["id"]
+
+    def show_route(self):
+        a = self.adsb.seen.get(self.row_key)
+        if a:
+            RouteBox(self.win, a["id"], self.called(a)).exec()
+        else:
+            self.tell("Click an aircraft first, then press Route", 6)
 
     def with_comments(self, head, rows):
         """The table with your comments as a last column, for saving."""
@@ -1143,7 +1156,7 @@ class SignalsPage(QWidget):
         path = record.save_table(name, *self.with_comments(head, rows))
         self.message, self.message_until = f"Saved {len(rows)} rows to {path}", time.time() + 6
         if self.tab in TELLING and self.src is not self.stations:
-            self.message, self.message_until = f"Saved to {path}. Keep it private: it can give away where you are.", time.time() + 10
+            self.message, self.message_until = "Saved: see Files (C) on Main. Private: it can show where you are.", time.time() + 10
 
     def show_rows(self, s):
         """Put a source's rows in its table, sorted, coloured, and with the picked one still picked."""
@@ -1237,6 +1250,7 @@ class SignalsPage(QWidget):
             text += f", channel level {s.rssi[-1]:.0f} dBm"
         if self.note.text() != text:
             self.note.setText(text)
+            self.note.setToolTip(text)              # in case the buttons leave too little room
         bad = bool(s and s.failed)
         if bad != self.alarm:                   # a tab that stopped by itself must not look like one that hears nothing
             self.alarm = bad
