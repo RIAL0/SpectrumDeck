@@ -5,7 +5,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import signal
 
-from .channels import MODE_BW
+from .channels import MODE_BW, width_for
 from .rds import Rds
 
 AUDIO_RATE = 48000
@@ -36,6 +36,82 @@ class Fir:
         k = len(self.hist) // self.d
         return y[k:k + len(x) // self.d]
 
+    def swap(self, taps):
+        """Other taps, without a break in the sound."""
+        new = Fir(taps, self.d, self.hist.dtype)
+        n = min(len(new.hist), len(self.hist))
+        new.hist[len(new.hist) - n:] = self.hist[len(self.hist) - n:]
+        self.taps, self.hist = new.taps, new.hist
+
+
+class Fit:
+    """Measures how wide the signal is, from what comes before the channel filter, and says when to change the filter."""
+
+    N = 2048
+    #        gap that still belongs to the signal, room to leave, least width; Hz
+    RULES = {"WFM": (8e3, 1.1, 120000), "FM": (1500, 1.15, 10000), "NFM": (1500, 1.15, 8000), "AM": (900, 1.1, 5000), "DSB": (600, 1.1, 5000),
+             "USB": (600, 1.08, 2000), "LSB": (600, 1.08, 2000), "CW": (60, 1.5, 100)}
+
+    def __init__(self, mode, rate):
+        self.mode, self.rate = mode, rate
+        self.gap, self.room, self.least = self.RULES[mode]
+        self.f = (np.arange(self.N) - self.N // 2) * rate / self.N
+        self.win = np.hanning(self.N)
+        self.avg = self.hold = None
+        self.blocks, self.less = 0, []
+
+    def __call__(self, x, now):
+        """A block of samples and the width in use. Returns another width, or None to leave it."""
+        k = len(x) // self.N
+        if not k:
+            return None
+        s = np.abs(np.fft.fftshift(np.fft.fft(x[:k * self.N].reshape(k, self.N) * self.win, axis=1), axes=1)) ** 2
+        s = np.convolve(s.mean(axis=0), np.ones(5) / 5, "same")
+        self.avg = s if self.avg is None else self.avg + (s - self.avg) * 0.2
+        self.blocks += 1
+        if self.blocks < 12:
+            return None
+        self.hold = self.avg.copy() if self.hold is None else np.maximum(self.hold * 0.985, self.avg)      # speech has gaps
+        if self.blocks % 12:
+            return None
+        want = self.width()
+        if want is None:
+            self.less = []
+            return None
+        if want > now * 1.1:                    # wider at once: too narrow sounds worse than too wide
+            self.less = []
+            return want
+        self.less = (self.less + [want])[-6:] if want < now * 0.88 else []
+        if len(self.less) == 6:                 # narrower only when it has been so for 3 seconds
+            want, self.less = max(self.less), []
+            return want
+        return None
+
+    def width(self):
+        """Hz, or None when there is no signal clear enough to measure."""
+        h, f = self.hold, self.f
+        seen = np.abs(f) < (100e3 if self.mode == "WFM" else 16e3)
+        floor = np.percentile(h[seen], 10)
+        side = {"USB": 1, "LSB": -1}.get(self.mode, 0)
+        near = (np.abs(f) < MODE_BW[self.mode] / 2) if not side else (f * side > 100) & (f * side < MODE_BW[self.mode])
+        top = int(np.flatnonzero(near)[np.argmax(h[near])])
+        if h[top] < floor * 16:
+            return None
+        least = 10 ** (-3.5 if self.mode in ("WFM", "FM", "NFM") else -4.5)      # beside a carrier, the sound is much weaker
+        there = (h > max(floor * 6, h[top] * least)) & seen
+        gap = max(2, int(self.gap / self.rate * self.N))
+
+        def edge(step):
+            last = k = top
+            while 0 <= k < self.N and abs(k - last) <= gap:
+                if there[k]:
+                    last = k
+                k += step
+            return f[last]
+        a, b = edge(-1), edge(1)
+        wide = max(side * a, side * b) if side else 2 * max(abs(a), abs(b))
+        return width_for(self.mode, max(wide * self.room, self.least))
+
 
 class Iir:
     def __init__(self, b, a):
@@ -65,25 +141,15 @@ class Demod:
         self.phase, self._nco = 1.0 + 0j, None
         self.prev = 1.0 + 0j
         if self.wide:
-            self.chan = Fir(signal.firwin(65, min(self.bw / 2, 110e3), fs=IF_RATE))
+            self.chan = Fir(self.channel_taps(self.bw))
             self.audio_fir = Fir(signal.firwin(121, 15e3, fs=IF_RATE), 5, np.float64)
             self.deemph = one_pole(1e6 / (2 * np.pi * deemph_us), AUDIO_RATE)
             self.hp = Iir(*signal.butter(1, 30, "high", fs=AUDIO_RATE))
             self.rds = Rds(IF_RATE)
         else:
             self.stage2 = Fir(signal.firwin(101, 20e3, fs=IF_RATE), 5)
-            if mode in ("USB", "LSB"):
-                half = (self.bw - 200) / 2
-                n = np.arange(301) - 150
-                sgn = 1 if mode == "USB" else -1
-                taps = signal.firwin(301, half, fs=AUDIO_RATE) * np.exp(
-                    2j * np.pi * sgn * (200 + half) * n / AUDIO_RATE)
-            else:
-                taps = signal.firwin(201, self.bw / 2, fs=AUDIO_RATE)
-            if mode == "CW":        # a narrow filter needs to be longer
-                taps = signal.firwin(1201, self.bw / 2, fs=AUDIO_RATE)
-            self.chan = Fir(taps)
-            self.lp = Fir(signal.firwin(101, 3200 if mode != "AM" else 3800, fs=AUDIO_RATE), 1, np.float64)
+            self.chan = Fir(self.channel_taps(self.bw))
+            self.lp = Fir(self.sound_taps(self.bw), 1, np.float64)
             self.hp = Iir(*signal.butter(4, 280 if mode in ("NFM", "FM") else 120, "high", fs=AUDIO_RATE))
             self.deemph = one_pole(300, AUDIO_RATE)
             self.sub = Fir(signal.firwin(257, 300, fs=AUDIO_RATE), 32, np.float64)
@@ -92,6 +158,34 @@ class Demod:
             self.lock = Carrier()   # DSB
         self.agc = 0.05
         self.carrier = 0.0
+        self.fit = None             # a Fit, when the width follows the signal
+
+    def channel_taps(self, bw):
+        if self.wide:
+            return signal.firwin(65, min(bw / 2, 110e3), fs=IF_RATE)
+        if self.mode in ("USB", "LSB"):
+            half = (bw - 200) / 2
+            sgn = 1 if self.mode == "USB" else -1
+            return signal.firwin(301, half, fs=AUDIO_RATE) * np.exp(2j * np.pi * sgn * (200 + half) * (np.arange(301) - 150) / AUDIO_RATE)
+        if self.mode == "CW":       # a narrow filter needs to be longer
+            return signal.firwin(1201 if bw >= 400 else 2401, bw / 2, fs=AUDIO_RATE)
+        return signal.firwin(201, bw / 2, fs=AUDIO_RATE)
+
+    def sound_taps(self, bw):
+        top = {"AM": bw / 2 * 0.95, "DSB": max(3200, bw / 2), "USB": max(3200, bw), "LSB": max(3200, bw)}.get(self.mode, 3200)
+        return signal.firwin(101, top, fs=AUDIO_RATE)
+
+    def follow(self):
+        """Fit the width to the signal from now on."""
+        self.fit = Fit(self.mode, IF_RATE if self.wide else AUDIO_RATE)
+
+    def fitted(self, x):
+        bw = self.fit(x, self.bw)
+        if bw:
+            self.bw = bw
+            self.chan.swap(self.channel_taps(bw))
+            if not self.wide:
+                self.lp.swap(self.sound_taps(bw))
 
     def __call__(self, iq):
         n = len(iq)
@@ -104,13 +198,18 @@ class Demod:
         x = self.stage1(x)
         info = {"dev": None, "ferr": None, "tone": None, "flat": None}
         if self.wide:
+            if self.fit:
+                self.fitted(x)
             hz = self._disc(self.chan(x), IF_RATE)
             info["ferr"] = float(hz.mean())
             info["rds"] = self.rds(hz)
             info["dev"] = float(np.percentile(np.abs(hz - hz.mean()), 99))
             audio = self.deemph(self.hp(self.audio_fir(hz))) / 75e3 * 0.8
             return audio, info
-        x = self.chan(self.stage2(x))
+        x = self.stage2(x)
+        if self.fit:
+            self.fitted(x)
+        x = self.chan(x)
         if self.mode in ("NFM", "FM"):
             hz = self._disc(x, AUDIO_RATE)
             info["ferr"] = float(np.median(hz))

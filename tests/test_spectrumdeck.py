@@ -142,6 +142,67 @@ def rds_letter(c):
     return 128 + rds.HIGH.index(c) if c in rds.HIGH[:-1] else ord(c)
 
 
+class Widths(unittest.TestCase):
+    def level(self, mode, bw, off):
+        """How strong the sound of a carrier `off` Hz from the middle is, in dB beside full."""
+        t = np.arange(2048 * 25 * 40) / 1200000
+        d = dsp.Demod(1200000, 100000, mode, bw)
+        iq = (0.1 * np.exp(2j * np.pi * (100000 + off) * t)).astype(np.complex64)
+        return max(np.abs(d.chan(d.stage2(d.stage1(iq[:51200 * 20] * np.exp(-2j * np.pi * 100000 * t[:51200 * 20]))))[8000:])) / 0.1
+
+    def test_each_width_lets_through_what_it_says(self):
+        for mode, all_of in ch.WIDTHS.items():
+            self.assertIn(ch.MODE_BW[mode], all_of)
+            self.assertEqual(list(all_of), sorted(all_of, reverse=True))
+            if mode == "WFM":
+                continue
+            for bw in all_of:
+                side = {"USB": 1, "LSB": -1}.get(mode, 0)
+                mid, half = side * bw / 2, bw / 2
+                self.assertGreater(self.level(mode, bw, mid + half * 0.3), 0.8, (mode, bw))
+                self.assertLess(self.level(mode, bw, mid + half + max(700, bw * 0.15) if side >= 0 else mid - half - 700), 0.1, (mode, bw))
+
+    def settle(self, mode, base, seconds=8, start=None, noise=1e-3):
+        """The width Auto ends with for a signal given as a 48 kHz (WFM: 240 kHz) complex baseband."""
+        rate = 240000 if mode == "WFM" else 48000
+        n = rate * seconds
+        rng = np.random.default_rng(2)
+        x = base(np.arange(n) / rate, rng) * 0.1 + (rng.normal(size=n) + 1j * rng.normal(size=n)) * noise * (rate / 48000) ** 0.5
+        d = dsp.Demod(1200000, 0, mode)
+        d.follow()
+        if start:
+            d.bw = start
+        size = rate * 2048 // 48000
+        for k in range(n // size):
+            d.fitted(x[k * size:(k + 1) * size])
+        return d.bw
+
+    def test_auto_fits_the_signal(self):
+        def voice(rng, n, lo, hi):
+            return signal.fftconvolve(rng.normal(size=n), signal.firwin(1501, (lo, hi), pass_zero=False, fs=48000), "same") * 3
+        fm = lambda dev, f: lambda t, r: np.exp(1j * dev / f * np.sin(2 * np.pi * f * t))
+        ssb = lambda hi, s: lambda t, r: signal.hilbert(voice(r, len(t), 300, hi))[::1] if s > 0 else np.conj(signal.hilbert(voice(r, len(t), 300, hi)))
+        am = lambda hi: lambda t, r: (1 + 0.4 * voice(r, len(t), 100, hi)) + 0j
+        for mode, base, low, high in (
+                ("NFM", fm(1500, 1000), 8000, 10000), ("FM", fm(4500, 1200), 13000, 20000), ("AM", am(5000), 9000, 13500), ("AM", am(2500), 5000, 7500),
+                ("USB", ssb(3400, 1), 3300, 4000), ("LSB", ssb(1700, -1), 2000, 2500), ("CW", lambda t, r: np.exp(2j * np.pi * 20 * t), 100, 400),
+                ("WFM", fm(60000, 9000), 120000, 200000)):
+            with self.subTest(mode=mode, low=low):
+                got = self.settle(mode, base)
+                self.assertTrue(low <= got <= high, (mode, got))
+
+    def test_auto_stays_put_without_a_clear_signal(self):
+        for mode in ("NFM", "AM", "USB", "CW"):
+            self.assertEqual(self.settle(mode, lambda t, r: 0 * t), ch.MODE_BW[mode], mode)
+        # a strong neighbour 12.5 kHz away isn't part of it
+        got = self.settle("NFM", lambda t, r: np.exp(1j * 1.5 * np.sin(2 * np.pi * 1000 * t)) + 3 * np.exp(1j * (2 * np.pi * 12500 * t + 1.5 * np.sin(2 * np.pi * 900 * t))))
+        self.assertLessEqual(got, 11000)
+
+    def test_nearest_width(self):
+        self.assertEqual([ch.width_for("CW", 40), ch.width_for("CW", 333), ch.width_for("WFM", 9e5), ch.width_words(500), ch.width_words(12500)],
+                         [100, 350, 200000, "500 Hz", "12.5 kHz"])
+
+
 class RdsText(unittest.TestCase):
     """A made-up FM station, built here from the published format."""
 
@@ -1715,7 +1776,7 @@ class Window(unittest.TestCase):
             return [a.text().split("\t")[0] for a in m.actions() if a.isChecked()]
         w.tune_free(120.5e6, "AM")
         self.assertEqual(now(w.mode_menu()), ["AM"])
-        khz = [float(a.text().split("\t")[1].split()[0]) for a in w.mode_menu().actions()]
+        khz = [float(a.text().split("\t")[1].split()[0]) * (1000 if " kHz" in a.text() else 1) for a in w.mode_menu().actions()]
         self.assertEqual(khz, sorted(khz, reverse=True))                # from the widest to the narrowest
         pick(w.mode_menu(), "USB")
         self.assertEqual((e.mode, e.freq), ("USB", 120.5e6))
@@ -1767,6 +1828,75 @@ class Window(unittest.TestCase):
         self.assertAlmostEqual(p.strongest(f + 3000, 5000), f, delta=1)
         self.assertEqual(p.strongest(f + 90000, 5000), f + 90000)       # only noise there
         p.avg, p.floor = was
+
+    def test_bandwidth(self):
+        from PyQt6.QtCore import QPoint, Qt, QTimer
+        from PyQt6.QtTest import QTest
+        w, e, p = self.w, self.w.engine, self.w.plot
+        w.go_tab(None)
+        self.addCleanup(e.set_width, None)
+        e.tune(145e6, "NFM", fresh=True)
+        words = [a.text() for a in w.width_menu().actions()]
+        self.assertEqual(words, ["By mode\t11 kHz for NFM", "Auto\tfits the signal", "16 kHz", "12.5 kHz", "8 kHz", "6 kHz"])
+
+        def button():
+            w.labels(None)
+            return w.b_width.text()
+        w.width_menu().actions()[2].trigger()
+        self.assertEqual((e.bw, e.filter, button()), (16000, 16000, "BW 16k (,)"))
+        w.tune_free(145.1e6)
+        self.assertEqual(e.bw, 16000)                   # tuning by hand keeps it
+        w.set_mode("AM")
+        self.assertEqual((e.width, e.bw), (None, 8000))
+        w.width_menu().actions()[1].trigger()
+        self.assertEqual((e.width, e.fitting, button()), ("auto", True, "BW Auto (,)"))
+        w.set_mode("NFM")
+        self.assertEqual((e.width, e.fitting), ("auto", True))
+        w.sig.point(145.175e6, "FM")
+        self.assertEqual((e.filter, e.fitting), (ch.MODE_BW["FM"], False))      # a decoder has its own
+        w.go(next(i for i in w.order if w.chans[i].receivable))
+        self.assertEqual((e.width, e.fitting, e.bw), (None, False, ch.MODE_BW[e.mode]))         # another channel: by mode
+        e.tune(e.lo + 1e5, "USB")
+        w.view.span, p.bw = 50000, e.bw                 # close enough to take hold of an edge
+        w.show()
+        x0, x1 = p.edges()
+        self.assertGreater(x1 - x0, 16)
+        self.assertTrue(p.on_edge(x1) and not p.on_edge(x0))        # USB starts at the carrier
+        to = p.x_of(w.view.freq + 2000)
+        was = e.freq
+        QTest.mousePress(p, Qt.MouseButton.LeftButton, pos=QPoint(round(x1), 60))
+        QTest.mouseMove(p, QPoint(round(to), 60))
+        self.assertAlmostEqual(p.pull, 2000, delta=100)
+        p.grab()
+        QTest.mouseRelease(p, Qt.MouseButton.LeftButton, pos=QPoint(round(to), 60))
+        self.assertAlmostEqual(e.bw, 2000, delta=100)
+        self.assertEqual((e.freq, p.pull), (was, None))             # it didn't tune
+        seen = []
+
+        def look():
+            m = self.app.activePopupWidget()
+            seen.append(m is not None and m.actions()[0].text())
+            m and m.close()
+        QTimer.singleShot(150, look)
+        QTest.keyClick(w, Qt.Key.Key_Comma)
+        self.assertEqual(seen, ["By mode\t2.8 kHz for USB"])
+        self.assertIn(ch.width_words(e.bw), [a.text() for a in w.width_menu().actions() if a.isChecked()])
+        w.set_width(2800)
+        self.assertIsNone(e.width)
+        w.view.span = None
+        w.hide()
+
+    def test_squelch_menu(self):
+        w = self.w
+        self.addCleanup(w.set_sql, w.sql)
+        w.set_sql(9)
+        self.assertEqual([a.text() for a in w.squelch_menu().actions() if a.isChecked()], ["9 dB"])
+        next(a for a in w.squelch_menu().actions() if a.text().startswith("12")).trigger()
+        self.assertEqual((w.engine.squelch.threshold, w.b_sql.text()), (12.0, "Squelch 12"))
+        w.set_sql(-1)
+        self.assertEqual((w.engine.squelch.threshold, w.b_sql.text()), (0.0, "Squelch off"))
+        w.set_sql(99)
+        self.assertEqual(w.sql, 30)
 
     def test_banner_shows_what_the_station_says(self):
         w, e = self.w, self.w.engine
@@ -1922,9 +2052,10 @@ class Window(unittest.TestCase):
         six = [grid.itemAtPosition(r, c).widget() for r in (0, 1) for c in (0, 1, 2)]
         self.assertEqual([b.text().split()[0] for b in six], ["Lists", "Files", "Edit", "Keys", "SDR", "Span"])
         self.assertLessEqual(max(b.width() for b in six) - min(b.width() for b in six), 1)
-        row = (w.b_scan, w.b_mode, w.b_band, w.b_gain, w.b_type)
+        row = (w.b_scan, w.b_mode, w.b_band, w.b_width, w.b_gain, w.b_type, w.b_sql)
+        self.assertEqual([b.x() for b in row], sorted(b.x() for b in row))
         self.assertEqual({b.width() for b in row}, {90})
-        for text in ("Next (N)", "Skip (X)", "Scan (Space)", "HF input", "Gain 102 (G)", *(p[1] + " (D)" for p in ch.PICKS), *(m + " (M)" for m in ch.MODES)):
+        for text in ("Next (N)", "Skip (X)", "Scan (Space)", "HF input", "Squelch off", "Squelch 30", "BW Auto (,)", "BW 12.5k (,)", "BW 200k (,)", "BW 500 (,)", "Gain 102 (G)", *(p[1] + " (D)" for p in ch.PICKS), *(m + " (M)" for m in ch.MODES)):
             self.assertLessEqual(w.b_gain.need(text) + 4, 90, text)
         self.assertLessEqual(w.b_zoom.need("Span 2.4M (Z)") + 4, w.b_zoom.width())
         w.hide()

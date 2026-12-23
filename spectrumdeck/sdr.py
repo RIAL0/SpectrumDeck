@@ -107,6 +107,9 @@ class Engine(threading.Thread):
         super().__init__(daemon=True, name="engine")
         self.fs, self.ppm, self.deemph_us = fs, ppm, deemph_us
         self.lo, self.freq, self.mode, self.bw = 100000000, 100000000.0, "NFM", MODE_BW["NFM"]
+        self.width = None                   # the bandwidth: None is the usual one for the mode, "auto" fits it to the signal, or Hz
+        self.fitting = False
+        self.filter = self.bw               # what the sound goes through; bw can be wider, for a tab that decodes
         self.volume, self.gain_mode, self.gain = 0.6, "auto", 328
         self.squelch = Squelch()
         self.frames = deque(maxlen=8)
@@ -164,9 +167,15 @@ class Engine(threading.Thread):
             self.dev.cancel()
 
     # ---- controls (any thread) ----
-    def tune(self, freq, mode, bw=None, lo=None):
+    def tune(self, freq, mode, bw=None, lo=None, fresh=False):
+        """fresh: another channel, so the bandwidth goes back to the usual one. bw: a decoder's own, whatever the user chose."""
         with self.lock:
-            self.freq, self.mode, self.bw = float(freq), mode, bw or MODE_BW[mode]
+            if fresh or self.width != "auto" and mode != self.mode:
+                self.width = None
+            self.freq, self.mode = float(freq), mode
+            self.bw = bw or (self.width if self.width != "auto" else None) or MODE_BW[mode]
+            self.filter = min(bw, MODE_BW[mode]) if bw else self.bw
+            self.fitting = self.width == "auto" and not bw
             lim = self.fs * 0.43 - self.bw / 2
             if self.sweep is not None:
                 self.sweep = None
@@ -176,6 +185,13 @@ class Engine(threading.Thread):
                 self._set_lo(freq + self.fs / 8)
             self.demod = None
             self.squelch.open = False
+
+    def set_width(self, to):
+        """None for the usual width of the mode, "auto" to fit it to the signal, or Hz."""
+        with self.lock:
+            self.width, self.fitting = to, to == "auto"
+            self.bw = self.filter = MODE_BW[self.mode] if to in (None, "auto") else to
+            self.demod = None
 
     def _set_lo(self, lo):
         lo = int(round(lo))
@@ -328,7 +344,7 @@ class Engine(threading.Thread):
             self.label = c.name
             s["fresh"] = 0
             s["i"], s["hold"] = i, self.FM_BLOCKS if self.constant(c) else self.HOLD_BLOCKS
-            self.tune(c.freq, c.mode, lo=self.lo)
+            self.tune(c.freq, c.mode, lo=self.lo, fresh=True)
         elif s["seen"] >= 2 and not hot:
             self._scan_next()
 
@@ -443,8 +459,10 @@ class Engine(threading.Thread):
                     self.audio.push(bytes(4096))
                     continue
                 if self.demod is None and not self.data_only:
-                    self.demod = Demod(fs, self.freq - self.lo, self.mode, min(self.bw, MODE_BW[self.mode]),
+                    self.demod = Demod(fs, self.freq - self.lo, self.mode, self.filter,
                                        self.deemph_us)
+                    if self.fitting:
+                        self.demod.follow()
                 demod, freq, mode, bw, watch, scan = (self.demod, self.freq, self.mode, self.bw, self.watch,
                                                       self.scan)
             self.iq.feed(raw, lo, fs)
@@ -485,6 +503,10 @@ class Engine(threading.Thread):
             reach = fs * 0.46
             near = {k: measure(f, w, sd)[1] for k, (f, w, sd) in enumerate(watch) if abs(f - lo) < reach}
             audio, info = demod(iq)
+            if demod.fit and demod.bw != bw:
+                with self.lock:
+                    if demod is self.demod:
+                        self.bw = self.filter = demod.bw
             flat = info.pop("flat")
             if self.audio_tap:
                 self.audio_tap(flat if flat is not None else audio)

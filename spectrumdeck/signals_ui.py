@@ -541,7 +541,7 @@ class SignalsPage(QWidget):
     def point(self, f, mode, bw=None):
         if not self.reachable(f):
             return
-        self.win.engine.tune(f, mode, bw)
+        self.win.engine.tune(f, mode, bw or ch.MODE_BW[mode])        # decoders need the usual width
         self.plot.reset()
 
     def sweep(self, a, b):

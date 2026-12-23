@@ -44,6 +44,22 @@ PICKS = [
 ]
 MODES = ["WFM", "FM", "NFM", "AM", "DSB", "USB", "LSB", "CW"]     # from the widest to the narrowest, as the menus show them
 MODE_BW = {"NFM": 11000, "FM": 16000, "WFM": 180000, "AM": 8000, "DSB": 6000, "USB": 2800, "LSB": 2800, "CW": 500}
+WIDTHS = {"WFM": (200000, 180000, 150000, 120000, 90000), "FM": (25000, 20000, 16000, 12500), "NFM": (16000, 12500, 11000, 8000, 6000),
+          "AM": (15000, 12000, 10000, 8000, 6000, 5000, 4000), "DSB": (10000, 8000, 6000, 5000, 4000), "USB": (4000, 3200, 2800, 2400, 2000, 1500),
+          "LSB": (4000, 3200, 2800, 2400, 2000, 1500), "CW": (1000, 800, 500, 300, 200, 100)}      # to pick from; the first and last are the limits
+WIDTH_STEP = {"WFM": 5000, "FM": 500, "NFM": 500, "AM": 500, "DSB": 200, "USB": 100, "LSB": 100, "CW": 50}      # when dragged
+
+
+def width_for(mode, hz):
+    """The nearest width that this mode can have."""
+    step, all_of = WIDTH_STEP[mode], WIDTHS[mode]
+    return int(min(max(round(hz / step) * step, all_of[-1]), all_of[0]))
+
+
+def width_words(hz):
+    return f"{hz / 1e3:g} kHz" if hz >= 1000 else f"{hz:g} Hz"
+
+
 MODE_USE = {"NFM": "two-way radio", "FM": "older, wider radios", "WFM": "FM stations", "AM": "airband, AM stations", "DSB": "both sidebands", "USB": "sideband", "LSB": "sideband",
             "CW": "Morse code"}
 RANGE = [100e3, 1766e6]                     # what the chosen SDR can tune; the engine updates it

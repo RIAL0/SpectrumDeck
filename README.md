@@ -246,6 +246,8 @@ Click the top half of a digit in the big frequency to raise it, and the bottom h
 
 The Band button, beside the mode, shows the band you are in. Press it (`D`) to pick another: AM and shortwave radio, FM radio, 27 MHz and UHF CB, airband, marine, or an amateur band. It sets the usual mode the first time, and after that it goes back to the frequency and mode you left that band on. Bands your SDR can't receive are grey.
 
+**Bandwidth:** the BW button (`,`), beside the band, picks how wide the filter is. By mode is the usual width for the mode, and picking another channel goes back to it. Auto measures the signal and fits the filter to it: wider at once, narrower after a few seconds. It leaves the width alone when the signal is too weak to measure, and a strong neighbour can fool it. When the yellow band on the spectrum is wide enough to take hold of, you can also drag its edges. Narrower cuts out noise and neighbours, wider lets more of the sound through. A narrow FM station can lose its RDS banner.
+
 **CW** is for Morse code: a 500 Hz filter, with the signal in the middle sounding as a 700 Hz tone. Click near a Morse signal and it goes to the strongest one there. **DSB** takes both sidebands, with or without a carrier. It finds the carrier itself when the tuning is up to 300 Hz off, so the sound doesn't fade in and out.
 
 **The big frequency** can also go from gigahertz to hertz, such as 0.093.200.000. Press `K`, or right-click it, to switch. The hertz are dimmed, and every digit can still be clicked.
@@ -267,8 +269,9 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | Tab, / | next list, search |
 | digits, then Enter, or T | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |
-| [ ] and - =, V | squelch (0 is always open; FM broadcast ignores it), volume, mute (recording carries on) |
+| [ ] and - =, V | squelch (also a menu, on its button; 0 is always open; FM broadcast ignores it), volume, mute (recording carries on) |
 | M, D, Z | menus: mode, band, span |
+| , | bandwidth menu |
 | W | 1.2 / 2.4 MHz |
 | G, A | gain menu, automatic gain |
 | J, * | show favourites or go back, make this channel a favourite |

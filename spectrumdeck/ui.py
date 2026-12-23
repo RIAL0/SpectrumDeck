@@ -39,6 +39,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>- &nbsp; =</b></td><td>volume down / up</td></tr>
 <tr><td><b>V</b></td><td>mute / unmute (recording carries on)</td></tr>
 <tr><td><b>M / D</b></td><td>pick a mode / pick a band</td></tr>
+<tr><td><b>,</b></td><td>pick the bandwidth. Auto fits it to the signal. Or drag an edge of the yellow band on the spectrum. Another channel goes back to the usual one</td></tr>
 <tr><td><b>Z</b></td><td>pick how much the spectrum shows</td></tr>
 <tr><td><b>I</b></td><td>pick how fast the peak trace falls: normal, slow or hold. Or right-click the spectrum</td></tr>
 <tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
@@ -284,12 +285,47 @@ PEAKS = {"normal": (0.12, "Normal", "falls 3 dB a second"), "slow": (0.03, "Slow
 
 class SpectrumPlot(Tunable):
     labels = True               # draw the channel names
+    pull = None                 # the width while an edge of the yellow band is dragged
+    widened = pyqtSignal(float)
     rds = None                  # what an FM station says about itself, see rds.py
 
     def __init__(self, view, win):
         super().__init__(view)
         self.win, self.avg, self.peak, self.floor, self.bw = win, None, None, -90.0, 11000
         self.setMinimumHeight(150)
+        self.setMouseTracking(True)
+
+    def edges(self, bw=None):
+        """Where the yellow band starts and ends, in pixels."""
+        bw, fr, side = bw or self.pull or self.bw, self.view.freq, {"USB": 1, "LSB": -1}.get(self.win.engine.mode, 0)
+        left = fr - bw / 2 if side == 0 else (fr if side > 0 else fr - bw)
+        return self.x_of(left), self.x_of(left + bw)
+
+    def on_edge(self, x):
+        """Is x on an edge that can be dragged? Not when the band is too thin to aim at."""
+        (x0, x1), mode, e = self.edges(), self.win.engine.mode, self.win.engine
+        if not self.labels or e.scan or not e.radio_on or x1 - x0 < 16:
+            return False
+        return abs(x - x0) < 5 and mode != "USB" or abs(x - x1) < 5 and mode != "LSB"
+
+    def mouseMoveEvent(self, e):
+        x = e.position().x()
+        if self.pull is not None:
+            a, b = self.view.range()
+            half = abs(a + (b - a) * x / self.width() - self.view.freq)
+            mode = self.win.engine.mode
+            self.pull = ch.width_for(mode, half if mode in ("USB", "LSB") else 2 * half)
+            self.update()
+        elif self.grab_x is None:
+            self.setCursor(Qt.CursorShape.SplitHCursor if self.on_edge(x) else Qt.CursorShape.CrossCursor)
+        else:
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.pull is None:
+            return super().mouseReleaseEvent(e)
+        bw, self.pull = self.pull, None
+        self.widened.emit(float(bw))
 
     def reset(self):
         self.avg = self.peak = self.rds = None
@@ -297,6 +333,8 @@ class SpectrumPlot(Tunable):
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.RightButton:
             self.win.open_peaks(self)
+        elif self.on_edge(e.position().x()):
+            self.pull = self.bw
         else:
             super().mousePressEvent(e)
 
@@ -380,9 +418,7 @@ class SpectrumPlot(Tunable):
                 p.drawText(QRectF(x - 45, axis + 3, 90, 18), Qt.AlignmentFlag.AlignCenter, f"{f / 1e6:.3f}")
             f += step
         # tuned channel
-        fr, side = self.view.freq, {"USB": 1, "LSB": -1}.get(self.win.engine.mode, 0)
-        left = fr - self.bw / 2 if side == 0 else (fr if side > 0 else fr - self.bw)
-        x0, x1 = self.x_of(left), self.x_of(left + self.bw)
+        x0, x1 = self.edges()
         p.fillRect(QRectF(x0, 0, max(2, x1 - x0), axis), QColor(255, 176, 58, 46))
         if self.avg is not None:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -418,6 +454,14 @@ class SpectrumPlot(Tunable):
                     last = x + tw / 2
         if rds:
             self.banner(p, w, rds)
+        if self.pull:                               # say how wide it is while it is dragged
+            text = ch.width_words(self.pull)
+            p.setFont(font(14, bold=True))
+            tw = p.fontMetrics().horizontalAdvance(text) + 16
+            box = QRectF(min(max((x0 + x1 - tw) / 2, 0), w - tw), axis - 34, tw, 24)
+            p.fillRect(box, QColor(RAISED))
+            p.setPen(QColor(AMBER))
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
 
 class Waterfall(Tunable):
@@ -789,7 +833,7 @@ class MainWindow(QMainWindow):
         engine.squelch.threshold = settings.get("squelch", 6)
         self.vol.setValue(int(engine.volume * 100))
         self.set_vol(self.vol.value())              # Qt says nothing when it was 0 already
-        self.sql.setValue(int(engine.squelch.threshold))
+        self.set_sql(engine.squelch.threshold)
         self.restore(settings.get("freq"), settings.get("mode"))
         self.banner = QPushButton(self)             # over both pages, because it matters on either
         self.banner.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -909,6 +953,9 @@ class MainWindow(QMainWindow):
         self.name_size = 20
         self.name_l.setStyleSheet("font-size:20px; font-weight:bold")
         self.what_l.setStyleSheet("font-size:14px")
+        self.what_l.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.what_l.setToolTip("Click to change the bandwidth (,)")
+        self.what_l.mousePressEvent = lambda _: self.open_widths()
         self.info_l.setStyleSheet(f"font-size:14px; color:{DIM}")
         self.name_l.setFixedHeight(25)              # the bar keeps its height whatever the size of the name
         self.what_l.setFixedHeight(18)
@@ -954,6 +1001,7 @@ class MainWindow(QMainWindow):
         for w in (self.plot, self.fall):
             w.tuned.connect(self.click_tune)
             w.panned.connect(self.pan)
+        self.plot.widened.connect(self.set_width)
         mid.addWidget(self.plot, 5)
         mid.addWidget(self.fall, 6)
         self.msg = QLabel()
@@ -971,15 +1019,18 @@ class MainWindow(QMainWindow):
         self.b_mode = self.button("", self.open_modes)
         self.b_band = self.button("Band (D)", self.open_bands)
         self.b_band.setToolTip("Go to a band. It opens where you left it")
+        self.b_width = self.button("", self.open_widths)
+        self.b_width.setToolTip("Bandwidth. By mode: the usual one. Auto: fits the signal")
         self.b_gain = self.button("", self.open_gains)
         self.b_type = self.button("MHz (T)", self.type_freq)
         self.b_type.setToolTip("Type a frequency")
-        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_gain, self.b_type):
+        self.b_sql = self.button("", self.open_squelch)
+        self.b_sql.setToolTip("How strong a signal must be, in dB, before you hear it ([ and ])")
+        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_width, self.b_gain, self.b_type, self.b_sql):
             b.setFixedWidth(90)                     # all even, and they stay put when the words change
             b.setStyleSheet("QPushButton { padding:6px 2px }")
             ctl.addWidget(b)
         self.b_gain.setToolTip("Gain in dB. Auto: the app sets it")
-        self.sql_l, self.sql = self.slider(ctl, 0, 30, self.set_sql)
         self.vol_l, self.vol = self.slider(ctl, 0, 100, self.set_vol)
         self.b_mute = self.button("", self.toggle_mute)          # only a loudspeaker, to leave room for the sliders
         self.b_mute.setFixedWidth(38)
@@ -1175,7 +1226,7 @@ class MainWindow(QMainWindow):
             return
         self.current = i
         lo = next((lo for lo, group in self.plan if i in group), None)
-        self.engine.tune(c.freq, c.mode, lo=lo)
+        self.engine.tune(c.freq, c.mode, lo=lo, fresh=True)
         self.reveal()
 
     @staticmethod
@@ -1227,7 +1278,7 @@ class MainWindow(QMainWindow):
             i = next(i for i, c in enumerate(self.chans) if c is near)
             self.stop_scan()
             self.current = i
-            self.engine.tune(near.freq, near.mode)
+            self.engine.tune(near.freq, near.mode, fresh=True)
             self.reveal()
             return
         grid = 100e3 if self.engine.mode == "WFM" else (100 if self.engine.mode in ("DSB", "USB", "LSB") else
@@ -1299,10 +1350,32 @@ class MainWindow(QMainWindow):
         m.deleteLater()
 
     def mode_menu(self):
-        return self.choices([(m, f"{ch.MODE_BW[m] / 1e3:g} kHz, {ch.MODE_USE[m]}", m == self.engine.mode, lambda m=m: self.set_mode(m)) for m in ch.MODES])
+        return self.choices([(m, f"{ch.width_words(ch.MODE_BW[m])}, {ch.MODE_USE[m]}", m == self.engine.mode, lambda m=m: self.set_mode(m)) for m in ch.MODES])
 
     def open_modes(self):
         self.pop(self.b_mode, self.mode_menu())
+
+    def width_menu(self):
+        """The usual width, one that follows the signal, or the ones this mode can have and the one you dragged to."""
+        e = self.engine
+        now, usual = e.width, ch.MODE_BW[e.mode]
+        own = {now} if now not in (None, "auto") else set()
+        return self.choices([("By mode", f"{ch.width_words(usual)} for {e.mode}", now is None, lambda: self.set_width(None)),
+                             ("Auto", "fits the signal", now == "auto", lambda: self.set_width("auto")),
+                             *((ch.width_words(hz), "", hz == now, lambda hz=hz: self.set_width(hz))
+                               for hz in sorted({*ch.WIDTHS[e.mode], *own} - {usual}, reverse=True))])
+
+    def open_widths(self):
+        if not self.engine.scan:
+            self.pop(self.b_width, self.width_menu())
+
+    def set_width(self, to):
+        """None: by mode. "auto": as wide as the signal. Or Hz."""
+        if to not in (None, "auto"):
+            to = ch.width_for(self.engine.mode, to)
+            to = None if to == ch.MODE_BW[self.engine.mode] else to
+        self.engine.set_width(to)
+        self.labels(None)
 
     def set_mode(self, m):
         self.stop_scan()
@@ -1409,8 +1482,16 @@ class MainWindow(QMainWindow):
             self.pop(self.b_gain, self.gain_menu())
 
     def set_sql(self, v):
-        self.engine.squelch.threshold = float(v)
-        self.sql_l.setText(f"Squelch {v}" if v else "Squelch off")
+        self.sql = int(min(max(v, 0), 30))
+        self.engine.squelch.threshold = float(self.sql)
+        self.b_sql.setText(f"Squelch {self.sql}" if self.sql else "Squelch off")
+
+    def squelch_menu(self):
+        return self.choices([(f"{v} dB" if v else "Off", {0: "always open", 6: "usual"}.get(v, ""), v == self.sql, lambda v=v: self.set_sql(v))
+                             for v in sorted({0, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, self.sql})])
+
+    def open_squelch(self):
+        self.pop(self.b_sql, self.squelch_menu())
 
     def set_vol(self, v):
         self.engine.volume = v / 100
@@ -1604,7 +1685,7 @@ class MainWindow(QMainWindow):
     def channel_words(self):
         """(mode and band, list and note) for the lines beside the frequency."""
         e, c = self.engine, self.chan()
-        what = [f"{e.mode}, {e.bw / 1e3:g} kHz" + ("" if self.freq_l.full else " wide"), ch.BANDS[ch.band_of(e.freq)][0]]
+        what = [f"{e.mode}, {ch.width_words(e.bw)}" + ("" if self.freq_l.full else " wide"), ch.BANDS[ch.band_of(e.freq)][0]]
         if not c:
             return "   ".join(what), "Not in this list"
         what.append(f"{c.step / 1e3:g} kHz steps")
@@ -1747,6 +1828,7 @@ class MainWindow(QMainWindow):
         self.cut(self.what_l, what)
         self.cut(self.info_l, more)
         self.b_mode.setText(f"{e.mode} (M)")
+        self.b_width.setText(f"BW {'Auto' if e.width == 'auto' else f'{e.bw / 1e3:g}k' if e.bw >= 1000 else f'{e.bw:g}'} (,)")
         self.b_star.setChecked(round(e.freq) in self.favs)
         band = ch.pick_of(e.freq)
         self.b_band.setText(f"{band[1] if band else 'Band'} (D)")
@@ -1755,6 +1837,7 @@ class MainWindow(QMainWindow):
         self.b_gain.setText(f"{'Auto' if e.gain_mode == 'auto' else 'Gain'} {e.gain / 10:.0f} (G)" if not e.dev.hf else "HF input")
         scan = bool(e.scan)
         self.b_zoom.setEnabled(not scan)            # a scan picks its own
+        self.b_width.setEnabled(not scan)
         for b, show in ((self.b_next, scan), (self.b_skip, scan), (self.b_mode, not scan), (self.b_band, not scan)):
             if b.isHidden() == show:
                 b.setVisible(show)
@@ -1845,13 +1928,15 @@ class MainWindow(QMainWindow):
             self.toggle_scan()
             self.b_scan.setChecked(bool(self.engine.scan))
         elif t == "[":
-            self.sql.setValue(self.sql.value() - 1)
+            self.set_sql(self.sql - 1)
         elif t == "]":
-            self.sql.setValue(self.sql.value() + 1)
+            self.set_sql(self.sql + 1)
         elif t in ("-", "_"):
             self.vol.setValue(self.vol.value() - 5)
         elif t in ("=", "+"):
             self.vol.setValue(self.vol.value() + 5)
+        elif t == ",":
+            self.open_widths()
         elif t == "/":
             self.search.setFocus()
             self.search.selectAll()
@@ -1884,5 +1969,5 @@ class MainWindow(QMainWindow):
         self.sig.map.stop()
         self.stop_records()
         self.settings.update(source=e.source, list=self.pick.currentText(), freq=e.freq, mode=e.mode, volume=self.vol.value() / 100,
-                             squelch=self.sql.value(), gain_mode=e.gain_mode, gain=e.gain, rate=e.fs)
+                             squelch=self.sql, gain_mode=e.gain_mode, gain=e.gain, rate=e.fs)
         super().closeEvent(ev)

@@ -25,7 +25,7 @@ def find_fm(engine, progress=lambda pct: None, settle=0.45):
     americas = engine.deemph_us == 75           # stations there sit on odd tenths only
     centre = 87.4e6 + half
     while centre - half < 108.0e6:
-        engine.tune(centre - fs / 8, "WFM", lo=centre)
+        engine.tune(centre - fs / 8, "WFM", 180e3, lo=centre)
         time.sleep(settle)
         got = [fr for fr in list(engine.frames) if fr["lo"] == int(round(centre)) and fr["fs"] == fs][-6:]
         if not got:
