@@ -123,6 +123,7 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 - `00 SpectrumDeck list.csv`: two-way radio, airband, marine, CB and amateur repeaters, in radio CPS format, trimmed for listening. Channels that only carry data are removed, duplicates merged, marine 68, 69, 71 and 74 added.
 - `05 Additional channels.csv`: long wave navigation beacons, AM radio in Victoria and further away, and short wave. Beacons send a slow Morse identifier. Scans pass over the "band start" markers.
 - `10 Melbourne FM.csv`: 33 stations from Wikipedia's Melbourne list. Find FM (in Lists) writes what your antenna actually picks up to its own list.
+- `15 CFA fireground.csv`: 14 analogue fireground channels around Melbourne, from RadioReference. They are short range, only busy at an incident, and may have been retired.
 - `20 More HF channels.csv`: more Melbourne AM, RNZ Pacific, VKS737, HF aircraft, marine distress, time signals, amateur voice. Shortwave users change frequency with the time of day and season. The aircraft entries come from an old list, and those marked "not verified" have no current source.
 - `30 Signals.csv`: LoRa, APRS, sub-GHz, ADS-B, ACARS, AIS, Wi-Fi and Bluetooth frequencies. On one of these, `B` opens the matching decoder. Scans pass over them.
 - `40 Finder.csv`: the frequencies of the Finder tab, for listening by hand. The comment says which ones are not confirmed for Australia or come from hobby sources.

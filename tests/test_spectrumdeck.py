@@ -2016,6 +2016,8 @@ class Window(unittest.TestCase):
         self.w.go(0)
 
     def tearDown(self):
+        self.w.sig.close_page()
+        self.w.sig.map.stop()                                   # as closing the window does: its thread must not outlive the map
         ch.RANGE[:] = self.was
         shutil.rmtree(self.dir)
 
