@@ -50,7 +50,7 @@ def read(found):
         if not name:
             continue
         seen.add(url)
-        s = {"id": str(v["stationuuid"]), "name": name, "url": url, "country": NAMES.get(v.get("countrycode")) or words(v.get("country"), 24),
+        s = {"id": str(v["stationuuid"]), "name": name, "url": url, "code": str(v.get("countrycode") or "").upper(), "country": NAMES.get(v.get("countrycode")) or words(v.get("country"), 24),
              "state": words(v.get("state"), 40), "genre": ", ".join(words(t, 20) for t in str(v.get("tags") or "").split(",")[:2] if t.strip()),
              "sound": " ".join(x for x in (words(v.get("codec"), 10).replace("UNKNOWN", ""), f"{v['bitrate']} kbit/s" if v.get("bitrate") else "") if x),
              "language": words(v.get("language"), 40), "plays": int(v.get("clickcount") or 0), "home": words(v.get("homepage"), 120)}
@@ -75,6 +75,10 @@ class Stations(Source):
 
     def rows(self):
         return [(s["name"], s["country"], s["genre"], s["sound"], str(s["plays"])) for s in self.all]
+
+    def codes(self):
+        """{station: country code}, for the flags."""
+        return {s["id"]: s.get("code", "") for s in self.all}
 
     def points(self):
         return [("", s["lat"], s["lon"], None, 0, s["id"], None) for s in self.all if "lat" in s]

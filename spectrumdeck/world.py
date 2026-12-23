@@ -21,7 +21,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import numpy as np
 
-from . import maps
+from . import borders, maps, names
 from .signals import Source
 
 LIST = "https://www.receiverbook.de/map"
@@ -634,6 +634,7 @@ class World(Source):
 
     def __init__(self, place=lambda: None):
         super().__init__()
+        self.placed = None, {}                      # (the list of receivers, the country of each)
         self.book, self.place, self.region, self.find = Book(), place, "Everywhere", ""
         self.want = self.kiwi = None                    # the receiver you asked for, and the connection to it
         self.state = ""                                 # "", "connecting", "on"
@@ -667,6 +668,21 @@ class World(Source):
     def rows(self):
         return [(r["name"], r["kind"], region(r["lat"], r["lon"]), "" if km is None else f"{km:,.0f} km", self.book.tried.get(r["url"], [""])[0]) for km, r in self.shown()]
 
+    def codes(self):
+        """{receiver: country code}, for the flags. The list doesn't name the country, so it is worked out from the position. That takes
+        half a second for all of them, so it is done on another thread and the flags come a moment later."""
+        every = self.book.all
+        if every is not self.placed[0]:
+            self.placed = every, {}
+
+            def run():
+                got = {r["url"]: borders.country(r["lat"], r["lon"]) for r in every}
+                if self.placed[0] is every:
+                    self.placed = every, got
+                    self.changed += 1
+            threading.Thread(target=run, daemon=True, name="countries").start()
+        return self.placed[1]
+
     def points(self):
         return [("", r["lat"], r["lon"], None, 0, r["url"], None) for _, r in self.shown()]
 
@@ -679,7 +695,7 @@ class World(Source):
             return []
         how, t = self.book.tried.get(url, ("", 0))
         i = self.info if self.info.get("url") == url else {}
-        return [("Receiver", r["name"]), ("Place", r["place"] if r["place"][:20] != r["name"][:20] else ""), ("Region", region(r["lat"], r["lon"])), ("Covers", self.covers(r)),
+        return [("Receiver", r["name"]), ("Place", r["place"] if r["place"][:20] != r["name"][:20] else ""), ("Country", names.country(borders.country(r["lat"], r["lon"]))), ("Region", region(r["lat"], r["lon"])), ("Covers", self.covers(r)),
                 ("Antenna", i.get("antenna", "")), ("Listeners", f"{i['users']} of {i['users_max']}" if i.get("users") and i.get("users_max") else ""),
                 ("Last try", f"{how}, {time.strftime('%d %b %H:%M', time.localtime(t))}" if how else ""), ("Address", url), ("Software", f"{r['kind']} {r['version']}")]
 

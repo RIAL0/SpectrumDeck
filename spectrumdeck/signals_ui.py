@@ -14,7 +14,7 @@ from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .gps import home as gps_home
 from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TripChart
-from .dialogs import CommentBox, PhotoBox, fill, fit, shade, table
+from .dialogs import CommentBox, PhotoBox, fill, fit, paged, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
 ISM = [("433.92 MHz sensors and remotes", 433.92e6), ("915 MHz sensors and meters", 916.0e6),
@@ -24,6 +24,20 @@ ISM = [("433.92 MHz sensors and remotes", 433.92e6), ("915 MHz sensors and meter
 def moved(values, at):
     """The values in the order the rows are shown."""
     return [values[i] if i < len(values) else None for i in at]
+
+
+def kept(scroll, old, new):
+    """Where to scroll to so the rows you were looking at stay put when others come in above them. At the top it stays at the top, to show the newest."""
+    if not 0 < scroll < len(old) or old[scroll] not in new:
+        return scroll
+    before, after = set(old), set(new)
+    same = [k for k in old if k in after] == [k for k in new if k in before]       # not when the list was put in another order
+    return new.index(old[scroll]) if same else scroll
+
+
+def nearest(keys, key, row):
+    """The row with this key. Two signals close together in a sweep share one, so then the one nearest to where you were."""
+    return min((i for i, k in enumerate(keys) if k == key), key=lambda i: abs(i - row), default=None)
 
 
 class WifiChart(QWidget):
@@ -228,6 +242,8 @@ class SignalsPage(QWidget):
         self.holder = QStackedWidget()
         self.tables = {}
         self.logos_at = 0                           # goes up when new logos were downloaded
+        self.codes = {}                             # the countries of what Int.Rdo lists
+        self.listing = {}                           # source: the keys of its rows, as last shown
         self.sorted = {}                            # source: (column, is it from high to low), when you clicked a header
         self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
         self.pictures = {}                          # source: {column: (what decides the picture, from the row and its key; the picture; the column it sorts by)}
@@ -238,6 +254,8 @@ class SignalsPage(QWidget):
             self.voice: (("Type", "Channel", lambda r, k: kinds.channel(r[1], r[2]), logos.device, None),),
             self.sats: (("Flag", "Satellite", lambda r, k: self.sats.home(k), logos.flag, None),),
             self.ais: (("Flag", "Country", lambda r, k: names.ship(r[1])[0], logos.flag, "Country"),),
+            self.world: (("Flag", "Region", lambda r, k: self.codes.get(k, ""), logos.flag, None),),
+            self.stations: (("Flag", "Country", lambda r, k: self.codes.get(k, ""), logos.flag, "Country"),),
             self.gps: (("Flag", "System", lambda r, k: gps_home(*k), logos.flag, None),),
             self.wifi: (("Type", "Network", lambda r, k: kinds.network(r[0], r[9]), logos.device, None),),
             self.monitor: (("Type", "Kind", lambda r, k: kinds.network(r[1], r[7]) if r[0] == "Access point" else kinds.client(r[7]), logos.device, None),),
@@ -265,7 +283,7 @@ class SignalsPage(QWidget):
             self.holder.addWidget(t)
         low = QHBoxLayout()
         low.addWidget(self.holder, 1)
-        self.facts = QTextBrowser()
+        self.facts = paged(QTextBrowser())
         self.facts.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.facts.setStyleSheet("QTextBrowser { background:#1c1f26; border:0; padding:6px; font-size:14px }")
         self.panel, side = QWidget(), QVBoxLayout()             # your comment, then the details
@@ -319,13 +337,13 @@ class SignalsPage(QWidget):
         self.b_more.setToolTip("Other places to listen, in your browser")
         self.b_find, self.b_kind = win.button("Find (/)", self.find_name), win.button("Stations (S)", self.toggle_stations)
         self.b_listen = win.button("Listen (Enter)", self.listen)
-        for b in (self.b_kind, self.b_listen):  # the two main buttons of Int.Rdo stand out
+        self.b_texts = win.button("Show ACARS (A)", self.toggle_texts)
+        for b in (self.b_kind, self.b_listen, self.b_texts):    # the ones that change what a tab is for stand out
             b.setStyleSheet("QPushButton { background:#4d5463; border-color:#626a7b } QPushButton:hover { border-color:#8b929e } QPushButton:pressed { background:#5d6577 }")
         self.b_photo = win.button("Photo (P)", self.show_photo)
         self.b_photo.setToolTip("A photo of the picked aircraft, from Airport-Data.com. Needs internet, and the site sees which aircraft you ask for")
         self.b_route = win.button("Route (M)", self.show_route)
         self.b_route.setToolTip("A map of where the picked flight comes from and goes to")
-        self.b_texts = win.button("ACARS", self.toggle_texts)
         self.b_hide = win.button("Hide place", self.hide_place)
         self.b_hide.setCheckable(True)
         self.b_hide.setToolTip("Keep your position off the screen, for photos and sharing")
@@ -392,7 +410,7 @@ class SignalsPage(QWidget):
         self.column.setStretch(0, {0: 3, 1: 0}.get(i, 17))      # the lower half, with the table, is a little taller
         self.column.setStretch(1, {0: 7, 1: 5}.get(i, 23))
         self.b_texts.setVisible(i == 6)
-        self.b_texts.setText("Show ADS-B" if texts else "Show ACARS")
+        self.b_texts.setText("Show ADS-B (A)" if texts else "Show ACARS (A)")
         self.b_photo.setVisible(i == 6 and not texts)
         self.b_route.setVisible(i == 6 and not texts)
         self.b_routes.setVisible(i == 6 and not texts)
@@ -832,9 +850,10 @@ class SignalsPage(QWidget):
 
     def row_clicked(self, r, _):
         """Show everything known about a row; the same row again closes it."""
-        if self.tab == 9:
-            return
         t = self.current_table()
+        if self.tab == 9:                       # no details here, but the mark stays on this satellite when the list changes
+            self.row_key = self.listed[r] if r < len(self.listed) else None
+            return
         if self.tab == 5:
             if r >= len(self.swept_rows):
                 return
@@ -849,6 +868,8 @@ class SignalsPage(QWidget):
 
     def pick(self, key):
         self.row_key = self.map.pick = key
+        if self.tab == 9:
+            return
         self.map.update()
         self.sats.choose(key if self.tab == 10 else None)
         if self.src is self.monitor:
@@ -858,11 +879,14 @@ class SignalsPage(QWidget):
     def step(self, by):
         """Up and Down: the next row, with its details."""
         t = self.current_table()
-        if self.tab in (5, 9) or not self.listed or not t.rowCount():
+        listed = [history.sweep_key(s["f"]) for s in self.swept_rows] if self.tab == 5 else self.listed
+        if not listed or not t.rowCount():
             return
-        at = self.listed.index(self.row_key) if self.row_key in self.listed else -1 if by > 0 else len(self.listed)
-        to = min(max(0, at + by), min(len(self.listed), t.rowCount()) - 1)
-        self.pick(self.listed[to])
+        at = nearest(listed, self.row_key, t.currentRow())
+        if at is None:
+            at = -1 if by > 0 else len(listed)
+        to = min(max(0, at + by), min(len(listed), t.rowCount()) - 1)
+        self.pick(listed[to])
         t.setCurrentCell(to, 0)
         t.scrollToItem(t.item(to, 0))
 
@@ -949,7 +973,7 @@ class SignalsPage(QWidget):
     def even_buttons(self):
         """The rule for the whole app: the buttons in a row are all one size, whatever they say."""
         self.evened = row = [b for b in self.foot if not b.isHidden()]
-        longest = {self.b_listen: "Disconnect (Enter)", self.b_mon: "Monitor mode: on", self.b_cap: "Record capture (R)", self.b_routes: "Update routes"}
+        longest = {self.b_listen: "Disconnect (Enter)", self.b_mon: "Monitor mode: on", self.b_cap: "Record capture (R)", self.b_routes: "Update routes", self.b_texts: "Show ACARS (A)"}
         for b in row:
             b.ensurePolished()
         wide = max((b.sizeHint().width() - b.need() + max(b.need(), b.need(longest.get(b, ""))) for b in row), default=0)
@@ -988,14 +1012,15 @@ class SignalsPage(QWidget):
             km, way = maps.distance(me, (there["lat"], there["lon"]))
             pairs.insert(next((k for k, (n, _) in enumerate(pairs) if n == "Altitude"), 2), ("From you", f"{km:.1f} km {maps.compass(way)} ({way:.0f}°)"))
         if pairs:
-            bar = self.facts.verticalScrollBar()
-            at = bar.value()
+            bars = self.facts.verticalScrollBar(), self.facts.horizontalScrollBar()
+            at = [b.value() for b in bars]
             self.facts.setHtml("<table cellspacing=0 cellpadding=3>" + "".join(
                 f"<tr><td style='color:#9aa0ab'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>"
                 for k, v in pairs if str(v)) + "</table>")
             self.panel.show()
             self.show_comment()
-            bar.setValue(at)
+            for b, v in zip(bars, at):
+                b.setValue(v)
 
     def tab_name(self, s):
         """What a tab is called in the history."""
@@ -1120,13 +1145,16 @@ class SignalsPage(QWidget):
             return past[k] and past[k][0]
         rows, seen = self.swept.rows(listed, before=before), list(self.swept.seen)
         at = self.places(None, rows)
-        self.swept_rows = [seen[i] for i in at]
+        old, self.swept_rows = self.swept_rows, [seen[i] for i in at]
+        scroll = kept(t.verticalScrollBar().value(), [id(s) for s in old], [id(s) for s in self.swept_rows])
         fill(t, [rows[i] for i in at])
+        t.verticalScrollBar().setValue(scroll)
         shade(t, 1, [s["up"] / 40 if s["on"] else None for s in self.swept_rows])
         if self.row_key is not None:
-            at = next((i for i, s in enumerate(self.swept_rows) if history.sweep_key(s["f"]) == self.row_key), None)
+            at = nearest([history.sweep_key(s["f"]) for s in self.swept_rows], self.row_key, t.currentRow())
             if at is not None:
                 t.setCurrentCell(at, 0)
+                t.verticalScrollBar().setValue(scroll)
                 self.show_facts()
 
     # ---- sorting ----
@@ -1157,6 +1185,8 @@ class SignalsPage(QWidget):
         col, down = self.sorted[s]
         if how := self.pictures.get(s, {}).get(col):                # what the pictures stand for
             return sorting.order("Flag", [how[0](r, k) for r, k in zip(rows, keys)], down)
+        if s in (self.aprs, self.lora) and col < 2 and len(keys) == len(rows):      # by time and date together
+            return sorted(range(len(rows)), key=lambda i: keys[i], reverse=down)
         return sorting.order((s or self.swept).columns[col], [r[col] for r in rows], down)
 
     def gather(self, s):
@@ -1190,15 +1220,21 @@ class SignalsPage(QWidget):
     def show_rows(self, s):
         """Put a source's rows in its table, sorted, coloured, and with the picked one still picked."""
         t = self.tables[s]
+        if s in (self.world, self.stations):
+            self.codes = s.codes()
         at, rows = self.gather(s)
         bar = t.verticalScrollBar()
         scroll, was = bar.value(), t.currentRow()
         seen = was >= 0 and t.item(was, 0) is not None and t.viewport().rect().intersects(t.visualItemRect(t.item(was, 0)))
         fill(t, [rows[i] for i in at])
+        scroll = kept(scroll, self.listing.get(s, ()), self.listed)
+        bar.setValue(scroll)
+        self.listing[s] = self.listed
         if self.tab in DETAILED and self.listed and self.row_key not in self.listed:
             self.pick(self.listed[min(max(was, 0), len(self.listed) - 1)])      # the first row, or the one that took its place
         if self.row_key is not None:
-            self.show_facts()
+            if self.tab != 9:
+                self.show_facts()
             if self.row_key in self.listed:
                 it = self.listed.index(self.row_key)
                 t.setCurrentCell(it, 0)

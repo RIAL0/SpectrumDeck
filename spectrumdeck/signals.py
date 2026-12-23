@@ -494,6 +494,36 @@ class Packets(Source):
             return list(self.log)
 
 
+def on_day(t):
+    """The date for a table, with the year only when it isn't this one."""
+    d = time.localtime(t)
+    return time.strftime("%d %b" if d.tm_year == time.localtime().tm_year else "%d %b %Y", d)
+
+
+class Kept:
+    """Packets that are still in the list after the app was closed: the history gives them back. They have a Date after their Time."""
+    def add(self, row, key=None):
+        super().add((row[0], on_day(time.time()), *row[1:]), key)
+
+    def restore(self, old):
+        """old: [(time, {column: text})], the newest first. They go under what came in already, with keys below 0."""
+        with self.lock:
+            for n, (t, d) in enumerate(old[:self.log.maxlen - len(self.log)]):
+                self.log.append((clock(t), on_day(t), *(d.get(c, "") for c in self.columns[2:])))
+                self.ids.append(-1 - n)
+            self.changed += 1
+
+    def forget(self):
+        """Take the ones from the history out again, when it is cleared."""
+        with self.lock:
+            stay = [(k, r) for k, r in zip(self.ids, self.log) if k > 0]
+            self.ids.clear()
+            self.log.clear()
+            self.ids.extend(k for k, _ in stay)
+            self.log.extend(r for _, r in stay)
+            self.changed += 1
+
+
 class Piped(Packets):
     """Feeds a decoder program through stdin and reads lines from its stdout."""
     tool, package = "", ""
@@ -559,8 +589,8 @@ def aprs_position(info):
     return f"{lat:.4f}, {lon:.4f}"
 
 
-class Aprs(Piped):
-    columns = ("Time", "From", "To", "Path", "Kind", "Position", "Content")
+class Aprs(Kept, Piped):
+    columns = ("Time", "Date", "From", "To", "Path", "Kind", "Position", "Content")
     tool, package, listening = "multimon-ng", "multimon-ng", "Listening for packets on 145.175 MHz"
     RATE = 22050
 
@@ -583,7 +613,7 @@ class Aprs(Piped):
         if m:
             info = m[4]
             self.add((now(), m[1], m[2], m[3].strip(","), APRS_KIND.get(info[:1], "Other"), aprs_position(info), info))
-            self.note = f"{len(self.log)} packets, last from {m[1]}"
+            self.note = f"{self.count} packets, last from {m[1]}"
 
 
 def split_two(v):
@@ -932,9 +962,9 @@ def pin_user():
     return "meshtasticd" if system else "another program"
 
 
-class Lora(Packets):
+class Lora(Kept, Packets):
     """Receive-only SX1262 driver over GPIO, so no SPI overlay or boot change is needed."""
-    columns = ("Time", "From", "To", "Hops", "Kind", "Content", "RSSI", "SNR")
+    columns = ("Time", "Date", "From", "To", "Hops", "Kind", "Content", "RSSI", "SNR")
     CS, MISO, MOSI, CLK, BUSY, RST, IRQ = 18, 19, 20, 21, 24, 25, 26
 
     def __init__(self):
@@ -1046,7 +1076,7 @@ class Lora(Packets):
         elif flags & 0x02:
             decode = core_packet if self.preset.startswith("MeshCore") else mesh_packet
             self.add((now(), *decode(raw), *sig))
-            self.note = f"{len(self.log)} packets, last {sig[0]}"
+            self.note = f"{self.count} packets, last {sig[0]}"
 
 
 # ---------------------------------------------------------------- band sweeps

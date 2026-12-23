@@ -8,8 +8,8 @@ import time
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence, QPixmap, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
-                             QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScroller, QStyle,
-                             QStyleOptionButton, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
+                             QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollBar, QScroller,
+                             QSlider, QStyle, QStyleOptionButton, QStyleOptionSlider, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 from . import channels as ch
 from . import devices, history, photo, record
@@ -18,9 +18,111 @@ YES = QMessageBox.StandardButton.Yes
 MINE = "My channels"
 
 
+class PageBar(QScrollBar):
+    """A scroll bar that moves a page towards a click beside its handle, and on while held. Some desktop themes do something else, or nothing."""
+    WAIT, AGAIN = 400, 90                   # ms before a held click repeats, and between repeats
+
+    def __init__(self, way):
+        super().__init__(way)
+        self.goal, self.toward = None, 0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.page)
+
+    def at(self, p):
+        return p.x() if self.orientation() == Qt.Orientation.Horizontal else p.y()
+
+    def handle(self):
+        """(start, end) of the handle, in pixels along the bar."""
+        o = QStyleOptionSlider()
+        self.initStyleOption(o)
+        r = self.style().subControlRect(QStyle.ComplexControl.CC_ScrollBar, o, QStyle.SubControl.SC_ScrollBarSlider, self)
+        return (r.left(), r.right()) if self.orientation() == Qt.Orientation.Horizontal else (r.top(), r.bottom())
+
+    def side(self):
+        """Where the click is from the handle: -1 before it, 1 after it, 0 on it."""
+        lo, hi = self.handle()
+        return -1 if self.goal < lo else 1 if self.goal > hi else 0
+
+    def mousePressEvent(self, ev):
+        self.goal = self.at(ev.position())
+        self.toward = self.side() if ev.button() == Qt.MouseButton.LeftButton else 0
+        if not self.toward:
+            self.goal = None
+            return super().mousePressEvent(ev)
+        self.page()
+        self.timer.start(self.WAIT)
+
+    def page(self):
+        if self.goal is None or self.side() != self.toward:         # let go, or the handle has reached the pointer
+            return self.timer.stop()
+        self.setValue(self.value() + self.toward * max(1, self.pageStep()))
+        self.timer.setInterval(self.AGAIN)
+
+    def mouseMoveEvent(self, ev):
+        if self.goal is None:
+            return super().mouseMoveEvent(ev)
+        self.goal = self.at(ev.position())
+
+    def mouseReleaseEvent(self, ev):
+        if self.goal is None:
+            return super().mouseReleaseEvent(ev)
+        self.goal = None
+        self.timer.stop()
+
+
+def paged(w):
+    """Give a list or text its own scroll bars."""
+    w.setVerticalScrollBar(PageBar(Qt.Orientation.Vertical))
+    w.setHorizontalScrollBar(PageBar(Qt.Orientation.Horizontal))
+    return w
+
+
+class JumpSlider(QSlider):
+    """A slider that jumps to where you click, and can be dragged on from there."""
+    grip = None                             # how far from the middle of the handle you hold it
+
+    def parts(self):
+        o = QStyleOptionSlider()
+        self.initStyleOption(o)
+        return [self.style().subControlRect(QStyle.ComplexControl.CC_Slider, o, c, self)
+                for c in (QStyle.SubControl.SC_SliderGroove, QStyle.SubControl.SC_SliderHandle)]
+
+    def mousePressEvent(self, ev):
+        if ev.button() != Qt.MouseButton.LeftButton:
+            return ev.ignore()
+        x, h = ev.position().x(), self.parts()[1]
+        self.grip = x - h.center().x() if h.left() <= x <= h.right() else 0
+        self.setSliderDown(True)
+        self.follow(x)
+
+    def follow(self, x):
+        groove, h = self.parts()
+        self.setValue(QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), round(x - self.grip - groove.left() - h.width() / 2), groove.width() - h.width()))
+
+    def mouseMoveEvent(self, ev):
+        if self.grip is not None:
+            self.follow(ev.position().x())
+
+    def mouseReleaseEvent(self, ev):
+        self.grip = None
+        self.setSliderDown(False)
+
+
+class Table(QTableWidget):
+    """Rows are picked whole, so bringing one into sight never moves the list sideways."""
+    def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
+        bar = self.horizontalScrollBar()
+        x = bar.value()
+        super().scrollTo(index, hint)
+        bar.setValue(x)
+
+    def scrollToItem(self, item, hint=QAbstractItemView.ScrollHint.EnsureVisible):
+        self.scrollTo(self.indexFromItem(item), hint)          # Qt's own goes past the one above
+
+
 def table(headers, stretch=0):
     """stretch: the column that takes the spare width. None: every column fits its text."""
-    t = QTableWidget(0, len(headers))
+    t = paged(Table(0, len(headers)))
     t.setHorizontalHeaderLabels(headers)
     t.verticalHeader().hide()
     t.verticalHeader().setDefaultSectionSize(28)
@@ -210,7 +312,7 @@ class KeysBox(Box):
 
     def __init__(self, win, html):
         super().__init__(win, "Keys", 720, 560)
-        t = QTextBrowser()
+        t = paged(QTextBrowser())
         t.setHtml(html)
         t.setStyleSheet("QTextBrowser { border:0; font-size:16px }")
         QScroller.grabGesture(t.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
@@ -665,6 +767,8 @@ class HistoryBox(Box):
     def clear(self):
         if self.ask("Clear history?", "Delete everything in the history, from every tab? This can't be undone. Your comments and the files you exported stay."):
             self.h.clear()
+            self.win.sig.aprs.forget()
+            self.win.sig.lora.forget()
             self.win.heard.clear()
             self.refresh()
 

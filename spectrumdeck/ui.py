@@ -10,7 +10,7 @@ import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMainWindow, QMenu, QPushButton, QSizePolicy, QSlider, QStackedWidget,
+                             QListWidgetItem, QMainWindow, QMenu, QPushButton, QSizePolicy, QStackedWidget,
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
@@ -65,6 +65,7 @@ download maps that work without internet. In the Satellites tab, double-click a 
 <b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. Click a column's name to sort by it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.
 In the Int.Rdo tab, <b>Enter</b> listens or disconnects, <b>S</b> changes between receivers and stations, and <b>/</b> finds one by name.
+In the ADS-B tab, <b>A</b> changes between aircraft and their messages (ACARS), <b>P</b> shows a photo and <b>M</b> the route.
 In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>"""
 
 
@@ -843,6 +844,9 @@ class MainWindow(QMainWindow):
         self.banner.hide()
         self.told = 0, ""
         self.history, self.taken = history.History(on=settings.get("history", True)), time.time()
+        if self.history.on:
+            for tab, s in (("APRS", self.sig.aprs), ("LoRa", self.sig.lora)):
+                s.restore(self.history.last_ones(tab, s.log.maxlen))
         self.history.tidy()
         engine.wav.about = self.about
         self.guard = power.Guard(lambda: (engine.source, engine.radio_on))
@@ -913,7 +917,7 @@ class MainWindow(QMainWindow):
         self.search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.search.textChanged.connect(self.fill)
         self.search.returnPressed.connect(self.search_done)
-        self.list = QListWidget()
+        self.list = dialogs.paged(QListWidget())
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list.setItemDelegate(ChannelDelegate(self))
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -1081,7 +1085,7 @@ class MainWindow(QMainWindow):
         return b
 
     def slider(self, row, lo, hi, slot):
-        lab, s = QLabel(), QSlider(Qt.Orientation.Horizontal)
+        lab, s = QLabel(), dialogs.JumpSlider(Qt.Orientation.Horizontal)
         lab.setMinimumWidth(80)
         lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         s.setRange(lo, hi)
@@ -1931,6 +1935,8 @@ class MainWindow(QMainWindow):
                 self.sig.show_photo()
             elif k == K.Key_M and not self.sig.b_route.isHidden():
                 self.sig.show_route()
+            elif k == K.Key_A and not self.sig.b_texts.isHidden() and not ev.isAutoRepeat():
+                self.sig.toggle_texts()
             return
         if self.search.hasFocus():
             if k == K.Key_Escape:

@@ -536,7 +536,7 @@ class Decoders(unittest.TestCase):
             a.feed(x[k:k + 2048])
         self.until(a, a.rows)
         a.stop()
-        self.assertEqual(a.rows()[0][1:3] + a.rows()[0][4:], ("VK3ABC-9", "APRS", "Position", "-37.8083, 144.9633",
+        self.assertEqual(a.rows()[0][2:4] + a.rows()[0][5:], ("VK3ABC-9", "APRS", "Position", "-37.8083, 144.9633",
                                                               "!3748.50S/14457.80E>testing"))
 
     @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
@@ -2168,7 +2168,10 @@ class Window(unittest.TestCase):
         self.w.go(0)
 
     def tearDown(self):
+        from PyQt6.QtCore import QTimer
         self.w.sig.close_page()
+        for t in self.w.findChildren(QTimer):                   # an old window must not go on during the next test
+            t.stop()
         self.w.sig.map.stop()                                   # as closing the window does: its thread must not outlive the map
         ch.RANGE[:] = self.was
         shutil.rmtree(self.dir)
@@ -3028,11 +3031,11 @@ class Window(unittest.TestCase):
         t = s.current_table()
 
         def names():
-            return [r[1] for r in s.rows()]
+            return [r[2] for r in s.rows()]
         self.assertEqual(names(), ["VK3B-2", "VK3A", "VK3B-10"])        # newest first
         s.row_clicked(1, 0)
-        s.sort_by(1)
-        self.assertEqual((names(), t.horizontalHeaderItem(1).text()), (["VK3A", "VK3B-2", "VK3B-10"], "From \u25b4"))
+        s.sort_by(2)
+        self.assertEqual((names(), t.horizontalHeaderItem(2).text()), (["VK3A", "VK3B-2", "VK3B-10"], "From \u25b4"))
         self.assertEqual((s.whose()[1], t.currentRow()), ("VK3A", 0))   # the picked one is still picked
         s.row_clicked(2, 0)
         self.assertEqual(s.whose()[1], "VK3B-10")
@@ -3041,16 +3044,115 @@ class Window(unittest.TestCase):
         s.tick()
         self.assertEqual(names(), ["VK3A", "VK3AB", "VK3B-2", "VK3B-10"])       # a new one goes where it belongs
         self.assertEqual((s.whose()[1], t.currentRow()), ("VK3B-10", 3))
-        s.sort_by(1)
-        self.assertEqual((names()[0], t.horizontalHeaderItem(1).text()), ("VK3B-10", "From \u25be"))
+        s.sort_by(2)
+        self.assertEqual((names()[0], t.horizontalHeaderItem(2).text()), ("VK3B-10", "From \u25be"))
         with mock.patch.object(record, "HOME", self.dir):
             s.save()
             d = record.folder("Logs")
             with open(os.path.join(d, sorted(os.listdir(d))[-1]), newline="") as f:
                 rows = list(__import__("csv").reader(f))
-        self.assertEqual((rows[0][1], rows[1][1]), ("From", "VK3B-10"))
-        s.sort_by(1)
-        self.assertEqual((names()[0], t.horizontalHeaderItem(1).text()), ("VK3AB", "From"))
+        self.assertEqual((rows[0][2], rows[1][2]), ("From", "VK3B-10"))
+        s.sort_by(2)
+        self.assertEqual((names()[0], t.horizontalHeaderItem(2).text()), ("VK3AB", "From"))
+        s.close_page()
+
+    def test_lists_stay_where_you_scrolled_them(self):
+        from spectrumdeck import signals_ui
+        w, s = self.w, self.w.sig
+        w.go_tab(3)
+        s.halt()
+        s.src = s.aprs
+        with s.aprs.lock:
+            s.aprs.log.clear()
+            s.aprs.ids.clear()
+
+        def add(n):
+            s.aprs.add(("10:00:00", f"VK3AAA-{n}", "APRS", "WIDE1-1,WIDE2-1", "Status", "", f"a long message {n} " * 12))
+            s.tick()
+            self.app.processEvents()
+        for n in range(60):
+            add(n)
+        w.resize(1280, 658)
+        w.show()
+        self.app.processEvents()
+        t = s.current_table()
+        for c in range(6):                          # wider than the window
+            t.setColumnWidth(c, 300)
+        self.app.processEvents()
+        across, down = t.horizontalScrollBar(), t.verticalScrollBar()
+        self.assertGreater(across.maximum(), 0)
+        s.row_clicked(2, 0)
+        t.setCurrentCell(2, 0)
+        across.setValue(across.maximum())
+        x = across.value()
+        add(60)
+        self.assertEqual((across.value(), down.value()), (x, 0))            # sideways it stays, and at the top the newest shows
+        s.step(1)
+        self.assertEqual(across.value(), x)
+        down.setValue(20)
+        top = s.rows()[20][2]
+        add(61)
+        self.assertEqual((s.rows()[down.value()][2], across.value()), (top, x))      # the rows you read don't move
+        self.assertEqual(signals_ui.kept(2, list("abcd"), list("xabcd")), 3)
+        self.assertEqual(signals_ui.kept(2, list("abcd"), list("dcbax")), 2)         # put in another order
+        self.assertEqual(signals_ui.kept(2, list("abcd"), list("ab")), 2)
+        s.close_page()
+
+    def test_click_beside_a_scroll_handle(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import dialogs
+        t = dialogs.table([f"Column {i}" for i in range(20)], None)
+        dialogs.fill(t, [[f"{r} {c}" for c in range(20)] for r in range(200)])
+        t.resize(500, 300)
+        t.show()
+        self.app.processEvents()
+        left = Qt.MouseButton.LeftButton
+        for b in (t.verticalScrollBar(), t.horizontalScrollBar()):
+            end = QPoint(b.width() // 2, b.height() - 3) if b is t.verticalScrollBar() else QPoint(b.width() - 3, b.height() // 2)
+            QTest.mouseClick(b, left, pos=end)
+            self.assertEqual(b.value(), b.pageStep())
+            QTest.mousePress(b, left, pos=end)
+            for _ in range(200):
+                b.page()                                                    # held down
+            QTest.mouseRelease(b, left, pos=end)
+            self.assertGreaterEqual(b.value(), b.maximum() - b.pageStep())
+            self.assertFalse(b.timer.isActive())
+            was = b.value()
+            QTest.mouseClick(b, left, pos=QPoint(3, 3))
+            self.assertEqual(b.value(), was - b.pageStep())
+        t.close()
+
+    def test_click_on_a_volume_bar(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        w, left = self.w, Qt.MouseButton.LeftButton
+        v, was = w.vol, w.vol.value()
+        v.resize(216, 24)
+        QTest.mouseClick(v, left, pos=QPoint(158, 12))
+        self.assertAlmostEqual(v.value(), 75, delta=1)
+        QTest.mouseClick(v, left, pos=QPoint(58, 2))                    # above the thin line counts too
+        self.assertAlmostEqual(v.value(), 25, delta=1)
+        QTest.mousePress(v, left, pos=QPoint(58, 12))
+        QTest.mouseMove(v, QPoint(108, 12))
+        QTest.mouseRelease(v, left, pos=QPoint(108, 12))
+        self.assertAlmostEqual(v.value(), 50, delta=1)
+        QTest.mouseClick(v, left, pos=QPoint(0, 12))
+        self.assertEqual(v.value(), 0)
+        QTest.mouseClick(v, left, pos=QPoint(215, 12))
+        self.assertEqual(v.value(), 100)
+        v.setValue(was)
+
+    def test_acars_key(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s = self.w, self.w.sig
+        w.go_tab(6)
+        self.assertEqual(s.b_texts.text(), "Show ACARS (A)")
+        QTest.keyClick(w, Qt.Key.Key_A)
+        self.assertEqual((s.texting, s.b_texts.text()), (True, "Show ADS-B (A)"))
+        QTest.keyClick(w, Qt.Key.Key_A)
+        self.assertFalse(s.texting)
         s.close_page()
 
     def test_colours_follow_the_sorted_rows(self):
@@ -3092,6 +3194,150 @@ class Window(unittest.TestCase):
         self.assertAlmostEqual(float(s.rows()[0][0]), s.swept_rows[0]["f"] / 1e6, 3)
         s.sorted.clear()
         s.close_facts()
+
+    def test_arrow_keys_in_a_sweep(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s = self.w, self.w.sig
+        w.go_tab(5)
+        s.halt()
+        s.swept = signals.SweepLog(430e6, 440e6)
+        row = np.random.default_rng(1).normal(-90, 1, 2048).astype(np.float32)
+        for k in range(100, 1900, 300):
+            row[k:k + 4] = -50
+        for _ in range(5):
+            s.swept.feed(row)
+        s.fill_sweep()
+        t = s.tables[None]
+        n = t.rowCount()
+        self.assertGreaterEqual(n, 5)
+        for want in (0, 1, 2):
+            QTest.keyClick(w, Qt.Key.Key_Down)
+            s.fill_sweep()                              # a refresh in between changes nothing
+            self.assertEqual((t.currentRow(), s.row_key), (want, history.sweep_key(s.swept_rows[want]["f"])))
+        QTest.keyClick(w, Qt.Key.Key_Up)
+        self.assertEqual(t.currentRow(), 1)
+        s.swept_rows[2]["f"] = s.swept_rows[1]["f"] + 1000      # so close that they share a key
+        for want in (2, 3):
+            QTest.keyClick(w, Qt.Key.Key_Down)
+            self.assertEqual(t.currentRow(), want)
+        for _ in range(n + 3):
+            QTest.keyClick(w, Qt.Key.Key_Down)
+        self.assertEqual(t.currentRow(), n - 1)         # stops at the end
+        s.close_facts()
+
+    def test_country_of_a_place(self):
+        from spectrumdeck import borders
+        for want, lat, lon in (("AU", -37.81, 144.96), ("NZ", -36.85, 174.76), ("LS", -29.6, 28.2), ("ZA", -26.2, 28.0), ("DE", 52.52, 13.4), ("GB", 52.4, 1.2), ("IE", 52.1, -9.9),
+                               ("US", 21.3, -157.86), ("FR", 48.85, 2.35), ("NO", 59.9, 10.75), ("PT", 38.7, -9.4), ("JP", 35.68, 139.69), ("SG", 1.3, 103.8), ("", -45.0, -120.0)):
+            self.assertEqual(borders.country(lat, lon), want, (lat, lon))
+        w, s = self.w, self.w.sig
+        s.world.book.all = [dict(url="http://a.example:8073/", name="A", place="A", lat=52.52, lon=13.4, kind="KiwiSDR", version="1"),
+                            dict(url="http://b.example:8073/", name="B", place="B", lat=-45.0, lon=-120.0, kind="KiwiSDR", version="1")]
+        [time.sleep(0.05) for _ in range(100) if not s.world.codes()]
+        self.assertEqual(s.world.codes(), {"http://a.example:8073/": "DE", "http://b.example:8073/": ""})
+        self.assertIn(("Country", "Germany"), [(k, v.split(" (")[0]) for k, v in s.world.details("http://a.example:8073/")])
+        got = stations.read([{"url": "http://x.example/s", "stationuuid": "1", "name": "X", "countrycode": "AU", "country": "Australia"}])
+        s.stations.all = got
+        self.assertEqual((s.stations.codes(), got[0]["country"]), ({"1": "AU"}, "Australia"))
+
+    def test_arrow_keys_in_gps(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s = self.w, self.w.sig
+        w.go_tab(9)
+        s.halt()
+        s.src = s.gps
+        sats = [dict(system="GPS", n=n, db=50 - n, el=40, az=90, used=True) for n in range(1, 6)]
+        with mock.patch.object(s.gps, "satellites", lambda: sorted(sats, key=lambda v: -v["db"])):
+            s.gps.changed += 1
+            s.tick()
+            t = s.current_table()
+            for want in (0, 1, 2):
+                QTest.keyClick(w, Qt.Key.Key_Down)
+                self.assertEqual((t.currentRow(), s.row_key), (want, ("GPS", want + 1)))
+            sats[2]["db"] = 60                          # now the strongest: the mark goes with it
+            s.gps.changed += 1
+            s.tick()
+            self.assertEqual((t.currentRow(), t.item(0, 1).text()), (0, "3"))
+            QTest.keyClick(w, Qt.Key.Key_Down)
+            self.assertEqual(s.row_key, ("GPS", 1))
+            self.assertTrue(s.panel.isHidden())
+        s.close_page()
+
+    def test_arrow_keys_in_ais(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s = self.w, self.w.sig
+        w.go_tab(8)
+        s.halt()
+        s.src = s.ais
+        t = time.time()
+        ship = lambda n: {"id": f"50300000{n}", "name": f"SHIP {n}", "first": t, "t": t, "n": 3, "lat": -38.0, "lon": 144.9 + n / 100}
+        s.ais.seen.clear()
+        for n in (1, 2, 3):
+            s.ais.seen[f"50300000{n}"] = ship(n)
+        s.ais.changed += 1
+        s.tick()
+        QTest.keyClick(w, Qt.Key.Key_Up)
+        self.assertEqual(s.current_table().currentRow(), 0)             # the first one is picked by itself
+        for want in (1, 2, 2):
+            QTest.keyClick(w, Qt.Key.Key_Down)
+            self.assertEqual((s.current_table().currentRow(), s.row_key), (want, s.listed[want]))
+        picked = s.row_key
+        s.ais.seen["503000004"] = ship(4)
+        s.ais.changed += 1
+        s.tick()
+        self.assertEqual((s.row_key, s.listed[s.current_table().currentRow()]), (picked, picked))
+        s.ais.seen.clear()
+        s.close_page()
+
+    def test_messages_come_back_after_a_restart(self):
+        w, s = self.w, self.w.sig
+        w.history.clear()
+        t = time.time()
+        w.history.save([], [(t - 86400 * k, "APRS", f"VK3AA{k}", {"From": f"VK3AA{k}", "To": "APRS", "Kind": "Status", "Content": f"day {k}"}) for k in (400, 2, 1)])
+        w.history.q.join()
+        new = signals.Aprs()
+        new.add(("10:00:00", "VK3NEW", "APRS", "", "Status", "", "today"))
+        new.restore(w.history.last_ones("APRS", signals.HEARD))
+        rows = new.rows()
+        self.assertEqual([r[2] for r in rows], ["VK3NEW", "VK3AA1", "VK3AA2", "VK3AA400"])      # the newest on top
+        self.assertEqual([r[1] for r in rows[:2]], [time.strftime("%d %b", time.localtime(t - 86400 * k)) if time.localtime(t - 86400 * k).tm_year == time.localtime(t).tm_year
+                                                    else time.strftime("%d %b %Y", time.localtime(t - 86400 * k)) for k in (0, 1)])
+        self.assertRegex(rows[3][1], r"^\d\d \w{3} \d{4}$")
+        self.assertEqual((len(rows[1]), rows[1][7]), (len(new.columns), "day 1"))
+        self.assertEqual(len(new.fresh), 1)                             # the old ones are not saved a second time
+        self.assertEqual(dict(new.details(-1))["From"], "VK3AA1")
+        self.assertEqual(history.packet("APRS", rows[1])[0], "VK3AA1")
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        for tab, x in ((3, s.aprs), (2, s.lora)):               # the arrow keys go from the new ones on into the old ones
+            x.forget()
+            x.log.clear()
+            x.ids.clear()
+            x.add(("10:00:00", "NEW", "All", "", "Status", "", "today", ""))
+            x.restore([(t - 86400 * k, {"From": f"OLD{k}"}) for k in (1, 2, 3)])
+            w.go_tab(tab)
+            s.halt()
+            s.src = x
+            s.tick()
+            for want in ("NEW", "OLD1", "OLD2", "OLD3", "OLD3"):
+                QTest.keyClick(w, Qt.Key.Key_Down)
+                self.assertEqual((dict(x.details(s.row_key))["From"], s.rows()[s.current_table().currentRow()][2]), (want, want))
+            QTest.keyClick(w, Qt.Key.Key_Up)
+            self.assertEqual(dict(x.details(s.row_key))["From"], "OLD2")
+            s.close_page()
+        with mock.patch.object(s, "aprs", new):
+            s.sorted[new] = (0, False)
+            self.assertEqual(s.places(new, rows, new.keys()), [3, 2, 1, 0])     # the oldest first, whatever the time of day
+            s.sorted.pop(new)
+        new.forget()
+        self.assertEqual([r[2] for r in new.rows()], ["VK3NEW"])
+        lora = signals.Lora()
+        lora.add(("10:00:00", "Node", "Everyone", "", "Message", "hi", "-90 dBm", "5 dB"))
+        self.assertEqual(history.packet("LoRa", lora.rows()[0]), ("Node", "Node", "", "-90 dBm"))
+        w.history.clear()
 
     def test_comment_on_a_swept_signal(self):
         w, s = self.w, self.w.sig

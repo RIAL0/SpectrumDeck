@@ -139,8 +139,8 @@ The row at the top switches between the main screen and the tabs below. Each tab
 | Wi-Fi | built-in Wi-Fi, a USB adapter such as the AC1200 card (2.4, 5 and 6 GHz), or both together | access points: channel, width, signal, security, speed, maker |
 | Wi-Fi, Monitor mode | a USB Wi-Fi adapter whose driver supports it | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime. Record capture (`R`) saves what it hears for Wireshark |
 | Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
-| LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts |
-| APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages |
+| LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts. They stay in the list after you close the app |
+| APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages. They stay in the list after you close the app |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Finder | SDR, `rtl_433` | names and decodes weather balloons, distress beacons, pager transmitters, tyre sensors, and power, gas and water meters. See below |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a list that follows each signal: strength now and at best, width, how often it is on air, its pattern (steady, comes and goes), when it was heard, what is normally there in Australia, and its name if it is in your lists. Five or more steady signals at one even spacing are marked as probable interference, because the uConsole's own electronics look like that. Signals that stop stay in the list. Double-click one to listen |
@@ -230,12 +230,14 @@ Small pictures in the lists show at a glance what you hear. They are for the scr
 | AIS | flag of the country the ship is registered in | the first digits of its MMSI number |
 | Satellites | flag of the owner. A globe for what several countries share, and the EU flag for Europe's agencies | CelesTrak's satellite catalogue |
 | GPS | flag of the navigation system | GPS, GLONASS, Galileo and so on |
+| Int.Rdo, stations | flag of the country | the directory of stations |
+| Int.Rdo, receivers | flag of the country | the receiver's position. Close to a border it can be the neighbour's |
 | Wi-Fi | router, printer, TV, phone and others | a guess from the name and maker. A router unless something says otherwise |
 | BT | headphones, watch, tag, computer and others | what the device says it is, or else its name |
 | ATC | tower, radar, weather, pilots among themselves (CTAF), and red for the emergency frequency | the channel's name in your list |
 | Sub-GHz | thermometer, weather, remote, car (tyre sensor), doorbell, alarm, meters and others | the device's name and what it measures |
 
-The flags come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence) and nearly all the icons from [Lucide](https://lucide.dev) (ISC licence). They come with the app. The countries of airlines and ships come from [Wikidata](https://www.wikidata.org) (CC0).
+The flags come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence) and nearly all the icons from [Lucide](https://lucide.dev) (ISC licence). They come with the app. The countries of airlines and ships come from [Wikidata](https://www.wikidata.org) (CC0), and the borders that tell where a receiver is from [Natural Earth](https://www.naturalearthdata.com) (public domain).
 
 The Logo column appears once you have pressed Get routes or Update routes, which also downloads the logos of over 200 airlines from [Soaring Symbols](https://github.com/soaring-symbols/soaring-symbols). They then work without internet. The logos are trademarks of the airlines. They only help you tell flights apart, are not in this repository, and are not covered by its licence. Drawing them needs the package `qt6-svg-plugins`, which most systems with Qt 6 already have.
 
@@ -320,6 +322,8 @@ SpectrumDeck remembers what it hears between sessions: networks, Bluetooth devic
 
 Press Files (`C`), then History, to look through it. "Signals" has one row for each thing heard, "Messages" has every packet, airband transmission and decoded message. You can search it, export the list you see or everything to CSV, switch it off, or clear it. Pager messages are kept as a number, a frequency and a length, never their text.
 
+The APRS and LoRa tabs show their last 500 messages from the history when the app starts, the newest on top, with the date. With the history off they start empty, and clearing it takes the old ones out of the lists.
+
 The history is one file on your computer, `~/.local/share/spectrumdeck-history/history.db`, and it is never sent anywhere. It holds names and addresses of other people's devices, so look through an export before you share it. Your own position isn't written to it. The newest 100,000 signals and 200,000 messages are kept.
 
 ## Power and heat
@@ -366,6 +370,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | K, I | the big frequency in MHz or down to the hertz, how fast the peak trace falls |
 | T, in a tab | your comment on the picked signal |
+| A, in ADS-B | show ACARS, or go back to ADS-B |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |

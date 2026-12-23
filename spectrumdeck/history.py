@@ -15,7 +15,7 @@ FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.
 AWAY = 600                                  # silent for this many seconds, then heard: it came back
 EVERY = 5                                   # seconds between looks at the tabs
 MOST_SIGNALS, MOST_MESSAGES = 100_000, 200_000      # the oldest go first
-TIMES = {"Time", "First seen", "Last seen", "First heard", "Last heard"}        # kept as real dates instead
+TIMES = {"Time", "Date", "First seen", "Last seen", "First heard", "Last heard"}        # kept as real dates instead
 
 
 def day(t):
@@ -44,8 +44,8 @@ def packet(tab, row):
     if tab == "Sub-GHz":
         return ("|".join((row[1], row[3], row[4])) if row[3] else f"{row[1]}|{float(row[2] or 0):.2f}"), f"{row[1]} {row[3]}".strip(), row[2], row[7]
     if tab == "LoRa":
-        return None if row[1] in ("", "?") else (row[1], row[1], "", row[6])
-    return row[1], row[1], "", ""           # APRS
+        return None if row[2] in ("", "?") else (row[2], row[2], "", row[7])
+    return row[2], row[2], "", ""           # APRS
 
 
 def finder_key(key):
@@ -131,6 +131,7 @@ class History:
             create index if not exists by_last on signals (last);
             create table if not exists messages (t real, tab text, name text, details text);
             create index if not exists by_t on messages (t);
+            create index if not exists by_tab on messages (tab, t);
             create table if not exists comments (tab text, key text, name text, text text, changed real, primary key (tab, key)) without rowid;""")
         if "prev" not in [r[1] for r in db.execute("pragma table_info(signals)")]:        # made by version 2.2 or older
             db.execute("alter table signals add column prev real")
@@ -272,6 +273,10 @@ class History:
             return self.db.execute(sql, args).fetchall()
         except sqlite3.Error:
             return []
+
+    def last_ones(self, tab, most):
+        """[(time, {column: text})] of a tab's last messages, the newest first."""
+        return [(t, json.loads(d)) for t, d in self.read("select t, details from messages where tab=? order by t desc, rowid desc limit ?", (tab, most))]
 
     def known(self, tab, key):
         """(first, last, visits, days) or None."""
