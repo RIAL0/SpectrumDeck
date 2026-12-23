@@ -669,8 +669,8 @@ class RouteBox(Box):
         self.stops, self.shown = routes.spots(call), os.path.getmtime(routes.path()) if os.path.exists(routes.path()) else 0
         if not self.stops:
             self.head.setText(self.name)
-            self.info.setText("Press Get routes to download the list of flights, about 6 MB. It then works without internet." if not self.shown else
-                              "Your saved list has no airport positions yet. Press Update routes once, about 6 MB." if self.stops is None else
+            self.info.setText("Press Get routes to download the list of flights, about 9 MB with the airline logos. It then works without internet." if not self.shown else
+                              "Your saved list has no airport positions yet. Press Update routes once, about 9 MB with the airline logos." if self.stops is None else
                               "This flight isn't in the list. Private and charter flights usually aren't." if call else "This aircraft hasn't sent its flight name yet.")
         else:
             self.head.setText(f"{self.name}:  " + " → ".join(f"{city} ({code})" for city, code, *_ in self.stops))

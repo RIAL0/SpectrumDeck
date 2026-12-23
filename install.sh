@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" != 0 ] || { echo "Run as your normal user, not with sudo."; exit 1; }
 python3 -c 'import numpy, scipy, PyQt6.QtWidgets, ctypes; ctypes.CDLL("librtlsdr.so.0"); ctypes.CDLL("libpulse-simple.so.0")' || {
-  echo "Missing packages. Run: sudo apt install python3-numpy python3-scipy python3-pyqt6 librtlsdr0 libpulse0"; exit 1; }
+  echo "Missing packages. Run: sudo apt install python3-numpy python3-scipy python3-pyqt6 qt6-svg-plugins librtlsdr0 libpulse0"; exit 1; }
 
 APP="$HOME/.local/share/spectrumdeck"
 LISTS="${XDG_CONFIG_HOME:-$HOME/.config}/spectrumdeck/channels"

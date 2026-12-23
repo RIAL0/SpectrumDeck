@@ -127,11 +127,14 @@ class History:
         os.chmod(path, 0o600)
         db.executescript("""pragma journal_mode=wal; pragma synchronous=normal;
             create table if not exists signals (tab text, key text, name text, mhz text, first real, last real, visits int, days int,
-                best real, unit text, details text, primary key (tab, key)) without rowid;
+                best real, unit text, details text, prev real, primary key (tab, key)) without rowid;
             create index if not exists by_last on signals (last);
             create table if not exists messages (t real, tab text, name text, details text);
             create index if not exists by_t on messages (t);
             create table if not exists comments (tab text, key text, name text, text text, changed real, primary key (tab, key)) without rowid;""")
+        if "prev" not in [r[1] for r in db.execute("pragma table_info(signals)")]:        # made by version 2.2 or older
+            db.execute("alter table signals add column prev real")
+            db.commit()
         return db
 
     # ---- writing, on its own thread, so a slow SSD never holds up the screen ----
@@ -162,16 +165,18 @@ class History:
         def job(db):
             for tab, key, name, mhz, first, last, best, details in signals:
                 top, unit = number(best)
-                old = db.execute("select first, last, visits, days, best, details, name from signals where tab=? and key=?", (tab, key)).fetchone()
+                old = db.execute("select first, last, visits, days, best, details, name, prev from signals where tab=? and key=?", (tab, key)).fetchone()
+                before = None                                   # when the visit before this one ended
                 if old:
+                    before = old[1] if last - old[1] > AWAY else old[7]
                     visits, days = old[2] + (last - old[1] > AWAY), old[3] + (day(last) > day(old[1]))
                     details = {**json.loads(old[5]), **details}
                     top = max((x for x in (top, old[4]) if x is not None), default=None)
                     first, last, name = min(first, old[0]), max(last, old[1]), name or old[6]
                 else:
                     visits = days = 1
-                db.execute("insert or replace into signals values (?,?,?,?,?,?,?,?,?,?,?)", (
-                    tab, key, str(name), str(mhz), first, last, visits, days, top, unit, json.dumps(details, ensure_ascii=False)))
+                db.execute("insert or replace into signals values (?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    tab, key, str(name), str(mhz), first, last, visits, days, top, unit, json.dumps(details, ensure_ascii=False), before))
             db.executemany("insert into messages values (?,?,?,?)", ((t, tab, str(n), json.dumps(d, ensure_ascii=False)) for t, tab, n, d in messages))
         if signals or messages:
             self.q.put(job)
@@ -274,7 +279,15 @@ class History:
 
     def pairs(self, tab, key):
         k = self.known(tab, key)
-        return [("First heard ever", date(k[0])), ("Came back", f"{'once' if k[2] == 2 else f'{k[2] - 1} times'}, heard on {k[3]} day{'s' * (k[3] > 1)}" if k[2] > 1 else "not yet")] if k else []
+        if not k:
+            return []
+        # Not saved yet since the app started: then the last time it was heard belongs to the visit before
+        before = k[1] if (tab, key) not in self.sent and time.time() - k[1] > AWAY else self.before(tab, key)
+        return [("First heard ever", date(k[0])), *([("Previous visit", date(before))] if before else []), ("Came back", f"{'once' if k[2] == 2 else f'{k[2] - 1} times'}, heard on {k[3]} day{'s' * (k[3] > 1)}" if k[2] > 1 else "not yet")]
+
+    def before(self, tab, key):
+        """When it was last heard on its visit before this one, or None. An older history has no such column until something is saved."""
+        return next(iter(self.read("select prev from signals where tab=? and key=?", (tab, key))), (None,))[0]
 
     def where(self, tab, text, also="details"):
         sql, args = [], []

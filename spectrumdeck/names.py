@@ -111,10 +111,10 @@ def bluetooth(makers, services, icon):
 # ---------------------------------------------------------------- aircraft
 @functools.lru_cache(1)
 def _airlines():
-    """{ICAO designator: (IATA designator, name)}. The table comes from Wikidata, which is free to reuse."""
+    """{ICAO designator: (IATA designator, name, country code)}. The table comes from Wikidata, which is free to reuse."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "airlines.csv"), encoding="utf-8", newline="") as f:
-            return {r[0]: (r[1], r[2]) for r in csv.reader(f) if len(r) == 3}
+            return {r[0]: (r[1], r[2], r[3]) for r in csv.reader(f) if len(r) == 4}
     except OSError:
         return {}
 
@@ -123,12 +123,19 @@ def _airlines():
 def airline(call):
     """(airline, usual flight number) from the callsign an aircraft sends, such as QFA9 for Qantas QF9. Blank when unknown."""
     m = re.fullmatch(r"([A-Z]{3})(\d[0-9A-Z]{0,4})", call or "")
-    if m:
-        short, name = _airlines().get(m[1], ("", ""))
+    if m and m[1] in _airlines():
+        short, name, _ = _airlines()[m[1]]
         return name, f"{short}{int(m[2])}" if short and m[2].isdigit() else ""
     if re.fullmatch(r"FD\d+[A-Z]?", call or ""):
         return "Royal Flying Doctor Service", ""
     return "Police" if re.fullmatch(r"POL\d+", call or "") else "", ""
+
+
+def home(call):
+    """The country code, such as AU, of the airline a callsign belongs to. Blank when unknown."""
+    if (call or "")[:3] in _airlines() and airline(call)[0]:
+        return _airlines()[call[:3]][2]
+    return "AU" if airline(call)[0] else ""         # the Flying Doctors and the police
 
 
 def registration(key):

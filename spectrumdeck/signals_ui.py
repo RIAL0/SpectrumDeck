@@ -6,10 +6,10 @@ from collections import deque
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
+from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, history, maps, names, record, routes, sats, signals, sorting, stations, world
+from . import airsea, devices, finder, history, logos, maps, names, record, routes, sats, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TripChart
@@ -226,6 +226,7 @@ class SignalsPage(QWidget):
         self.map.wide = lambda on: self.charts.setVisible(not (on and self.tab in MAPPED))
         self.holder = QStackedWidget()
         self.tables = {}
+        self.logos_at = 0                           # goes up when new logos were downloaded
         self.sorted = {}                            # source: (column, is it from high to low), when you clicked a header
         self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
         for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder, self.world, self.stations):
@@ -237,6 +238,18 @@ class SignalsPage(QWidget):
             h.setSectionsClickable(True)
             h.setCursor(Qt.CursorShape.PointingHandCursor)
             h.sectionClicked.connect(self.sort_by)
+            if src is self.adsb:                    # flags and logos: columns of the table only, so saved files and the history stay text
+                self.pictures = {}
+                for name, get in (("Flag", logos.flag_of), ("Logo", logos.of)):
+                    c = t.columnCount()
+                    self.pictures[c] = get
+                    t.insertColumn(c)
+                    t.setHorizontalHeaderItem(c, QTableWidgetItem(name))
+                    h.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
+                    h.resizeSection(c, logos.WIDE + 14)
+                    h.moveSection(c, h.visualIndex(src.columns.index("Airline")))
+                self.logo = c
+                t.setIconSize(QSize(logos.WIDE, logos.HIGH))
             self.tables[src] = t
             self.holder.addWidget(t)
         low = QHBoxLayout()
@@ -290,7 +303,7 @@ class SignalsPage(QWidget):
         self.b_place, self.b_orbits = win.button("Set place", self.set_place), win.button("Update orbits", self.update_orbits)
         self.b_track, self.b_reset = win.button("Save track", self.save_track), win.button("Reset trip", self.reset_trip)
         self.b_routes = win.button("Get routes", self.get_routes)
-        self.b_routes.setToolTip("Download the list that says where flights come from and go to, about 6 MB. It then works without internet")
+        self.b_routes.setToolTip("Download the list that says where flights come from and go to, and the airline logos, about 9 MB. They then work without internet")
         self.b_more = win.button("More", self.open_more)
         self.b_more.setToolTip("Other places to listen, in your browser")
         self.b_find, self.b_kind = win.button("Find (/)", self.find_name), win.button("Stations (S)", self.toggle_stations)
@@ -1109,6 +1122,8 @@ class SignalsPage(QWidget):
     def sort_by(self, col):
         """A click on a header: low to high, then high to low, then back to the tab's own order."""
         s = self.table_source()
+        if s is self.adsb and col in self.pictures:
+            col = s.columns.index("Airline")
         was = self.sorted.pop(s, None)
         if was is None or was[0] != col:
             self.sorted[s] = (col, False)
@@ -1143,7 +1158,8 @@ class SignalsPage(QWidget):
 
     def rows(self):
         t = self.current_table()
-        return [[t.item(r, c).text() for c in range(t.columnCount())] for r in range(t.rowCount())]
+        n = len((self.table_source() or self.swept).columns)          # not the pictures
+        return [[t.item(r, c).text() for c in range(n)] for r in range(t.rowCount())]
 
     def save(self):
         rows = self.rows()
@@ -1176,6 +1192,18 @@ class SignalsPage(QWidget):
                 bar.setValue(scroll)            # it may move in the list, but the list only scrolls to keep it in sight
                 if seen and it != was and t.item(it, 0):
                     t.scrollToItem(t.item(it, 0))
+        if s is self.adsb:
+            t.setColumnHidden(self.logo, not os.path.exists(logos.path()))
+            for r, i in enumerate(at):
+                for c, get in self.pictures.items():
+                    it = t.item(r, c)
+                    if it is None:
+                        it = QTableWidgetItem()
+                        t.setItem(r, c, it)
+                    code = rows[i][0]
+                    if it.data(Qt.ItemDataRole.UserRole) != (code, self.logos_at):
+                        it.setData(Qt.ItemDataRole.UserRole, (code, self.logos_at))
+                        it.setIcon(get(code) or QIcon())
         if s is self.wifi:
             shade(t, 4, moved([v["signal"] / 100 for v in s.networks()], at))
         elif s is self.monitor:
@@ -1222,6 +1250,7 @@ class SignalsPage(QWidget):
             self.message, self.message_until = self.routes.note, time.time() + 6
             if self.routes.fresh:
                 self.routes.fresh, self.shown = False, -1       # fill the From and To columns
+                self.logos_at += 1
                 self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
         if s and s is self.finds and s.running:
             if e.radio_on and s.due():

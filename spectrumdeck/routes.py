@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.request
 
-from . import maps
+from . import logos, maps
 
 URL = "https://codeload.github.com/vradarserver/standing-data/tar.gz/refs/heads/main"
 FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "spectrumdeck-routes")
@@ -193,24 +193,29 @@ def ends(call):
 
 
 class Updater:
-    """Downloads the list on its own thread. `note` says how it is going."""
+    """Downloads the list, and the airline logos, on its own thread. `note` says how it is going."""
 
     def __init__(self):
         self.running, self.note, self.fresh = False, "", False
 
-    def go(self, get=download):
+    def go(self, get=download, art=logos.download):
         if self.running:
             return
-        self.running, self.note = True, "Downloading the flight route list, about 6 MB"
-        threading.Thread(target=self.run, args=(get,), daemon=True).start()
+        self.running, self.note = True, "Downloading the flight route list and airline logos, about 9 MB"
+        threading.Thread(target=self.run, args=(get, art), daemon=True).start()
 
-    def run(self, get):
+    def run(self, get, art=None):
         try:
             n = build(get(), path())
             route.cache_clear()
-            self.note = f"{n:,} flight routes saved. They now work without internet"
+            self.note = f"{n:,} flight routes saved for use without internet"
         except (OSError, tarfile.TarError, sqlite3.Error, KeyError, ValueError, EOFError) as e:
             self.note = f"No new route list: {getattr(e, 'reason', None) or e}"
+        if art:
+            try:
+                self.note += f", and {logos.build(art(), logos.path())} airline logos" if not self.note.startswith("No new") else f". {logos.build(art(), logos.path())} airline logos saved"
+            except (OSError, tarfile.TarError, KeyError, TypeError, ValueError, EOFError) as e:
+                self.note += f". No new airline logos: {getattr(e, 'reason', None) or e}"
         self.running, self.fresh = False, True
 
     @staticmethod

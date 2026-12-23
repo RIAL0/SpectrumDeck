@@ -7,15 +7,18 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import wave
+import zipfile
 from unittest import mock
 
 import numpy as np
@@ -1022,7 +1025,6 @@ class Finds(unittest.TestCase):
 
 class Flights(unittest.TestCase):
     def test_routes(self):
-        import tarfile
         from spectrumdeck import routes
         files = {"x-main/routes/schema-01/Q/QFA-all.csv": "\ufeffCallsign,Code,Number,AirlineCode,AirportCodes\nQFA1,QFA,1,QFA,YSSY-WSSS-EGLL\n",
                  "x-main/airports/schema-01/Y/YS.csv": "\ufeffCode,Name,ICAO,IATA,Location,CountryISO2,Latitude,Longitude,AltitudeFeet\nYSSY,Kingsford Smith,YSSY,SYD,Sydney,AU,-33.946,151.177,21\n",
@@ -1076,8 +1078,20 @@ class Flights(unittest.TestCase):
         self.assertTrue(all(abs(a[1] - b[1]) < 20 for a, b in zip(line, line[1:])))
         self.assertAlmostEqual(line[-1][1], 360 + lax[1], places=6)
 
+    def test_home_countries_and_flags(self):
+        from spectrumdeck import logos
+        for call, want in (("QFA401", "AU"), ("QLK14D", "AU"), ("SIA221", "SG"), ("UAE405", "AE"), ("CPA105", "HK"), ("KLC12", "NL"), ("FD421", "AU"), ("POL30", "AU"),
+                           ("VHABC", ""), ("", ""), (None, "")):
+            self.assertEqual(names.home(call), want, call)
+        with zipfile.ZipFile(os.path.join(os.path.dirname(logos.__file__), "flags.zip")) as z:
+            there = set(z.namelist())
+            self.assertIn(b"MIT", z.read("LICENSE.txt"))
+        self.assertFalse({c for *_, c in names._airlines().values() if c and c + ".png" not in there})
+        self.assertGreater(sum(bool(c) for *_, c in names._airlines().values()), 2900)
+
     def test_names(self):
         self.assertEqual(names.airline("QFA009"), ("Qantas Airways", "QF9"))
+        self.assertEqual(names.airline("POL30"), ("Police", ""))
         self.assertEqual(names.airline("JST51K"), ("Jetstar Airways", ""))      # letters: not the number on the ticket
         self.assertEqual(names.airline("FD421")[0], "Royal Flying Doctor Service")
         for odd in ("", None, "OQA", "ZZZ", "N123AB", "1234"):
@@ -1632,6 +1646,39 @@ class HistoryTest(unittest.TestCase):
         row = self.h.signals()[0]
         self.assertEqual((row[1], row[7]), ("Tower", "20 dB"))          # the name and the best signal are kept
         self.assertIn(("Came back", "2 times, heard on 2 days"), self.h.pairs("ATC", "120.5"))
+
+    def test_previous_visit(self):
+        before = lambda h: dict(h.pairs("ATC", "120.5")).get("Previous visit")
+        now = time.time()
+        self.signal(now - 90000)
+        self.assertEqual(before(self.h), history.date(now - 90000))     # an app just started has not saved it yet
+        self.h.sent["ATC", "120.5"] = now
+        self.assertIsNone(before(self.h))                               # the first visit ever
+        self.signal(now - 7200)
+        self.signal(now - 7100)
+        self.assertEqual(before(self.h), history.date(now - 90000))     # stays the same during a visit
+        self.signal(now)
+        self.assertEqual(before(self.h), history.date(now - 7100))
+        self.assertEqual([k for k, _ in self.h.pairs("ATC", "120.5")], ["First heard ever", "Previous visit", "Came back"])
+
+    def test_previous_visit_in_an_older_history(self):
+        self.h.close()
+        path, t = os.path.join(self.d, "old", "history.db"), time.time() - 90000
+        os.makedirs(os.path.dirname(path))
+        db = sqlite3.connect(path)
+        db.execute("create table signals (tab text, key text, name text, mhz text, first real, last real, visits int, days int, best real, unit text, details text, primary key (tab, key)) without rowid")
+        db.execute("insert into signals values ('ATC','120.5','Tower','120.500',?,?,4,2,20,'dB','{}')", (t - 5, t))
+        db.commit()
+        db.close()
+        self.h = history.History(os.path.dirname(path))
+        self.assertEqual(self.h.known("ATC", "120.5"), (t - 5, t, 4, 2))
+        self.assertTrue(self.h.pairs("ATC", "120.5"))
+        self.signal(time.time())
+        self.assertFalse(self.h.note)
+        self.h.sent["ATC", "120.5"] = time.time()
+        self.assertIn(("Previous visit", history.date(t)), self.h.pairs("ATC", "120.5"))
+        self.assertEqual(self.h.known("ATC", "120.5")[2], 5)
+        self.assertEqual(self.h.signals()[0][1], "Tower")
 
     def test_packets_become_messages_and_senders(self):
         s = signals.Aprs()
@@ -2733,6 +2780,88 @@ class Window(unittest.TestCase):
                     b = mapview.RouteBox(w, "7C004D", "QFA401")
                     self.assertTrue(b.info.text() and not b.map.points)
                     b.done(0)
+
+    @staticmethod
+    def logo_pack(marks, airlines):
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as tar:
+            for n, text in [("package/dist/airlines.json", json.dumps(airlines)), *((f"package/dist/airlines/{n}.svg", x) for n, x in marks.items())]:
+                m = tarfile.TarInfo(n)
+                m.size = len(text.encode())
+                tar.addfile(m, io.BytesIO(text.encode()))
+        return b.getvalue()
+
+    def test_airline_logos(self):
+        import base64
+        import hashlib
+        from spectrumdeck import logos, routes
+        svg = lambda c: f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path fill="{c}" d="M0 0h10v10H0z"/></svg>'
+        names_ = [{"slug": f"a{k}", "icao": "Z" + chr(65 + k) + "Z"} for k in range(20)]
+        marks = {f"a{k}/icon": svg("#0000ff") for k in range(20)}
+        names_ += [{"slug": "q-cargo", "icao": "QFA", "cargo": True}, {"slug": "q", "icao": "QFA"}, {"slug": "bad", "icao": "BAD"}, {"slug": "credit", "icao": "CRE", "attribution": {"x": 1}}, {"slug": "none", "icao": "NON"}]
+        marks.update({"q-cargo/icon": svg("#00ff00"), "q/icon": svg("#ff0000"), "credit/icon": svg("#ff0000"),
+                      "a0/icon": svg("#001a4d"), "a0/icon-dark": svg("#ffffff"), "q/icon-dark": svg("#ffffff"), "a1/icon-dark": "<svg><image/></svg>",
+                      "bad/icon": '<svg xmlns="http://www.w3.org/2000/svg"><image href="file:///etc/passwd"/></svg>'})
+        pack = self.logo_pack(marks, names_)
+        for ok, x in ((True, svg("#fff")), (True, '<svg><use href="#a"/><path fill="url(#b)"/></svg>'), (False, '<svg><use href="http://x/"/></svg>'),
+                      (False, "<!DOCTYPE svg><svg></svg>"), (False, '<svg><path fill="url(http://x)"/></svg>'), (False, "no drawing")):
+            self.assertEqual(logos.harmless(x.encode()), ok, x)
+        good = "sha512-" + base64.b64encode(hashlib.sha512(pack).digest()).decode()
+        answer = lambda sum_, at=logos.SITE + "-/x.tgz": lambda url: json.dumps({"dist": {"tarball": at, "integrity": sum_}}).encode() if url.endswith("latest") else pack
+        self.assertEqual(logos.download(answer(good)), pack)
+        for bad in (answer("sha512-AAAA"), answer(good, "https://example.com/x.tgz")):
+            with self.assertRaises(OSError):
+                logos.download(bad)
+        w, s, t = self.w, self.w.sig, time.time()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(logos, "FOLDER", os.path.join(d, "l")), mock.patch.object(routes, "FOLDER", os.path.join(d, "r")):
+            logos.picture.cache_clear()
+            w.go_tab(6)
+            s.halt()
+            s.src = s.adsb
+            for k, n in (("7C004D", "QFA401"), ("7C0562", "ZAZ12"), ("7C0A77", "VHABC"), ("7C0F8C", "NON5")):
+                s.adsb.seen[k] = {"id": k, "first": t, "t": t + 30, "n": 5, "cpr": {}, "name": n, "level": -20.0}
+            s.adsb.changed += 1
+            s.tick()
+            table_ = s.tables[s.adsb]
+            self.assertTrue(table_.isColumnHidden(s.logo))                  # nothing downloaded yet
+            u = s.routes
+            u.run(lambda: b"not an archive", lambda: pack)                   # one can fail without the other
+            self.assertIn("No new route list", u.note)
+            self.assertIn("21 airline logos saved", u.note)
+            with zipfile.ZipFile(logos.path()) as z:
+                self.assertIn(b"#ff0000", z.read("QFA.svg"))                # the airline, not its cargo side
+                self.assertFalse({"BAD.svg", "CRE.svg", "NON.svg"} & set(z.namelist()))
+            s.tick()
+            s.tick()
+            self.assertFalse(table_.isColumnHidden(s.logo))
+            row = {table_.item(r, 0).text(): r for r in range(table_.rowCount())}
+            has = {n: not table_.item(r, s.logo).icon().isNull() for n, r in row.items()}
+            self.assertEqual(has, {"QFA401": True, "ZAZ12": True, "VHABC": False, "NON5": False})
+            c = table_.item(row["QFA401"], s.logo).icon().pixmap(logos.WIDE, logos.HIGH).toImage()
+            self.assertEqual(c.pixelColor(c.width() // 2, c.height() // 2).name(), "#ff0000")
+            for code, colour in (("ZAZ", "#ffffff"), ("ZBZ", "#0000ff")):   # dark blue would be lost on the table, so the light version
+                c = logos.picture(code).pixmap(logos.WIDE, logos.HIGH).toImage()
+                self.assertEqual((c.pixelColor(c.width() // 2, c.height() // 2).name(), c.pixelColor(0, 0).alpha()), (colour, 0), code)
+            h, flag = table_.horizontalHeader(), next(iter(s.pictures))
+            self.assertEqual([h.logicalIndex(h.visualIndex(s.adsb.columns.index("Airline")) - k) for k in (1, 2)], [s.logo, flag])
+            self.assertEqual(h.sectionSize(flag), h.sectionSize(s.logo))
+            self.assertEqual({n: not table_.item(r, flag).icon().isNull() for n, r in row.items()}, {"QFA401": True, "ZAZ12": False, "VHABC": False, "NON5": bool(names.home("NON5"))})
+            self.assertTrue(all(len(r) == len(s.adsb.columns) for r in s.rows()))        # saved files stay text only
+            s.sort_by(s.logo)                                               # sorts by airline, and the logos move along
+            self.assertEqual(s.sorted[s.adsb], (s.adsb.columns.index("Airline"), False))
+            row = {table_.item(r, 0).text(): r for r in range(table_.rowCount())}
+            self.assertEqual({n: not table_.item(r, s.logo).icon().isNull() for n, r in row.items()}, has)
+            s.sorted.clear()
+            was = open(logos.path(), "rb").read()
+            with self.assertRaises((OSError, tarfile.TarError)):
+                logos.build(b"broken", logos.path())
+            with self.assertRaises(OSError):
+                logos.build(self.logo_pack({}, []), logos.path())
+            self.assertEqual(open(logos.path(), "rb").read(), was)
+            logos.picture.cache_clear()
+            self.assertIsNotNone(logos.of("QLK14D"))                        # QantasLink flies under the Qantas brand
+            self.assertIsNone(logos.of("VHABC"))
+        logos.picture.cache_clear()
 
     def test_aircraft_photo(self):
         from PyQt6.QtCore import QBuffer, Qt
