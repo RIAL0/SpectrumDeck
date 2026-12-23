@@ -155,15 +155,38 @@ The row at the top switches between the main screen and the tabs below. Each tab
 
 Click one to see it full size. The networks, devices, signals, aircraft, ships, positions and messages in them are made up. The satellites are real.
 
-| | |
-|---|---|
-| **Wi-Fi**<br>[![Wi-Fi](screenshot-wifi.png)](screenshot-wifi.png) | **Wi-Fi, monitor mode**<br>[![Wi-Fi, monitor mode](screenshot-monitor.png)](screenshot-monitor.png) |
-| **BT: Bluetooth**<br>[![BT: Bluetooth](screenshot-bt.png)](screenshot-bt.png) | **ADS-B: aircraft on an offline map**<br>[![ADS-B: aircraft on an offline map](screenshot-map.png)](screenshot-map.png) |
-| **ADS-B, showing ACARS messages**<br>[![ADS-B, showing ACARS messages](screenshot-acars.png)](screenshot-acars.png) | **ATC: airband voice**<br>[![ATC: airband voice](screenshot-atc.png)](screenshot-atc.png) |
-| **AIS: ships**<br>[![AIS: ships](screenshot-ais.png)](screenshot-ais.png) | **Satellites, seen from the middle of Sydney**<br>[![Satellites, seen from the middle of Sydney](screenshot-satellites.png)](screenshot-satellites.png) |
-| **GPS**<br>[![GPS](screenshot-gps.png)](screenshot-gps.png) | **Sub-GHz: sensors and remotes**<br>[![Sub-GHz: sensors and remotes](screenshot-subghz.png)](screenshot-subghz.png) |
-| **Band sweep**<br>[![Band sweep](screenshot-sweep.png)](screenshot-sweep.png) | **APRS**<br>[![APRS](screenshot-aprs.png)](screenshot-aprs.png) |
-| **LoRa mesh**<br>[![LoRa mesh](screenshot-lora.png)](screenshot-lora.png) | Int.Rdo and Finder have their pictures further down |
+<table>
+<tr>
+<td width="50%"><b>Wi-Fi</b><br><a href="screenshot-wifi.png"><img src="screenshot-wifi.png" alt="Wi-Fi" width="400"></a></td>
+<td width="50%"><b>Wi-Fi, monitor mode</b><br><a href="screenshot-monitor.png"><img src="screenshot-monitor.png" alt="Wi-Fi, monitor mode" width="400"></a></td>
+</tr>
+<tr>
+<td width="50%"><b>BT: Bluetooth</b><br><a href="screenshot-bt.png"><img src="screenshot-bt.png" alt="BT: Bluetooth" width="400"></a></td>
+<td width="50%"><b>ADS-B: aircraft on an offline map</b><br><a href="screenshot-map.png"><img src="screenshot-map.png" alt="ADS-B: aircraft on an offline map" width="400"></a></td>
+</tr>
+<tr>
+<td width="50%"><b>ADS-B, showing ACARS messages</b><br><a href="screenshot-acars.png"><img src="screenshot-acars.png" alt="ADS-B, showing ACARS messages" width="400"></a></td>
+<td width="50%"><b>ATC: airband voice</b><br><a href="screenshot-atc.png"><img src="screenshot-atc.png" alt="ATC: airband voice" width="400"></a></td>
+</tr>
+<tr>
+<td width="50%"><b>AIS: ships</b><br><a href="screenshot-ais.png"><img src="screenshot-ais.png" alt="AIS: ships" width="400"></a></td>
+<td width="50%"><b>Satellites, seen from the middle of Sydney</b><br><a href="screenshot-satellites.png"><img src="screenshot-satellites.png" alt="Satellites, seen from the middle of Sydney" width="400"></a></td>
+</tr>
+<tr>
+<td width="50%"><b>GPS</b><br><a href="screenshot-gps.png"><img src="screenshot-gps.png" alt="GPS" width="400"></a></td>
+<td width="50%"><b>Sub-GHz: sensors and remotes</b><br><a href="screenshot-subghz.png"><img src="screenshot-subghz.png" alt="Sub-GHz: sensors and remotes" width="400"></a></td>
+</tr>
+<tr>
+<td width="50%"><b>Band sweep</b><br><a href="screenshot-sweep.png"><img src="screenshot-sweep.png" alt="Band sweep" width="400"></a></td>
+<td width="50%"><b>APRS</b><br><a href="screenshot-aprs.png"><img src="screenshot-aprs.png" alt="APRS" width="400"></a></td>
+</tr>
+<tr>
+<td width="50%"><b>LoRa mesh</b><br><a href="screenshot-lora.png"><img src="screenshot-lora.png" alt="LoRa mesh" width="400"></a></td>
+<td width="50%"><b>ADS-B: the route of a flight</b><br><a href="screenshot-route.png"><img src="screenshot-route.png" alt="ADS-B: the route of a flight" width="400"></a></td>
+</tr>
+</table>
+
+The Int.Rdo and Finder tabs have their pictures further down.
 
 ### Finder
 
