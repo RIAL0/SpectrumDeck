@@ -151,13 +151,19 @@ The row at the top switches between the main screen and the tabs below. Each tab
 | GPS | the AIO v2's GPS receiver, on `/dev/ttyAMA0` (CM5) or `/dev/serial0` (CM4) | position, altitude, speed, accuracy, grid square, a map, every satellite it hears with its signal, height and speed over time, distance travelled, sunrise and sunset |
 | Satellites | your position, and orbits from the internet | what is overhead now, moving along its track, on a sky view and a map: height, direction, next pass, distance, whether it is sunlit, and its radio frequencies |
 
-![Band sweep](screenshot-sweep.png)
+### Pictures
 
-![Aircraft on an offline map](screenshot-map.png)
+Click one to see it full size. The networks, devices, signals, aircraft, ships, positions and messages in them are made up. The satellites are real.
 
-![Satellites overhead, seen from the middle of Sydney](screenshot-satellites.png)
-
-The signals and aircraft in these pictures are made up. The satellites are real.
+| | |
+|---|---|
+| **Wi-Fi**<br>[![Wi-Fi](screenshot-wifi.png)](screenshot-wifi.png) | **Wi-Fi, monitor mode**<br>[![Wi-Fi, monitor mode](screenshot-monitor.png)](screenshot-monitor.png) |
+| **BT: Bluetooth**<br>[![BT: Bluetooth](screenshot-bt.png)](screenshot-bt.png) | **ADS-B: aircraft on an offline map**<br>[![ADS-B: aircraft on an offline map](screenshot-map.png)](screenshot-map.png) |
+| **ADS-B, showing ACARS messages**<br>[![ADS-B, showing ACARS messages](screenshot-acars.png)](screenshot-acars.png) | **ATC: airband voice**<br>[![ATC: airband voice](screenshot-atc.png)](screenshot-atc.png) |
+| **AIS: ships**<br>[![AIS: ships](screenshot-ais.png)](screenshot-ais.png) | **Satellites, seen from the middle of Sydney**<br>[![Satellites, seen from the middle of Sydney](screenshot-satellites.png)](screenshot-satellites.png) |
+| **GPS**<br>[![GPS](screenshot-gps.png)](screenshot-gps.png) | **Sub-GHz: sensors and remotes**<br>[![Sub-GHz: sensors and remotes](screenshot-subghz.png)](screenshot-subghz.png) |
+| **Band sweep**<br>[![Band sweep](screenshot-sweep.png)](screenshot-sweep.png) | **APRS**<br>[![APRS](screenshot-aprs.png)](screenshot-aprs.png) |
+| **LoRa mesh**<br>[![LoRa mesh](screenshot-lora.png)](screenshot-lora.png) | Int.Rdo and Finder have their pictures further down |
 
 ### Finder
 
@@ -188,6 +194,8 @@ There is no official public list of these frequencies for Australia. The balloon
 Aircraft don't send where they come from or go to. Get routes, in the ADS-B tab, downloads a list of over 600,000 flights (about 6 MB, from [Virtual Radar Server's standing data](https://github.com/vradarserver/standing-data), public domain). After that it works without internet, and nobody learns which aircraft you hear. Hobbyists collect the list, so some flights are missing or out of date. A flight with stops shows its first and last airport in the table, and the stops in the details. Flight names that end in letters often aren't the ticket number, and many of those are not in the list.
 
 ### Int.Rdo: internet radio
+
+![The Int.Rdo tab, with made-up receivers](screenshot-int-rdo.png)
 
 This tab needs an internet connection, but no SDR and no antenna. `S` changes between its two lists. In both, double-click a row, or pick it and press Enter, to listen. `/` finds one by name, and `R` records what you hear.
 
