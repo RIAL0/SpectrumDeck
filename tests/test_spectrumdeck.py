@@ -22,7 +22,7 @@ from scipy import signal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
-from spectrumdeck import airsea, devices, dsp, gps, history, maps, monitor, names, power, record, sats, signals
+from spectrumdeck import airsea, devices, dsp, gps, history, maps, monitor, names, power, rds, record, sats, signals
 
 RNG = np.random.default_rng(1)
 
@@ -136,6 +136,104 @@ class Demods(unittest.TestCase):
     def test_audio_is_continuous_between_blocks(self):
         a, _ = self.run_demod(1200000, 212500, "NFM", lambda t: fm(t, 212500, 1500 * np.sin(6283.185 * t)))
         self.assertLess(np.abs(np.diff(a)).max(), 1.3 * 2 * np.pi * 1000 / 48000 * np.abs(a).max())
+
+
+def rds_letter(c):
+    return 128 + rds.HIGH.index(c) if c in rds.HIGH[:-1] else ord(c)
+
+
+class RdsText(unittest.TestCase):
+    """A made-up FM station, built here from the published format."""
+
+    @staticmethod
+    def groups(name, text, traffic=False, flag=0, kind=10):
+        head = kind << 5
+        out = [(0x1234, head | (0x0410 if traffic else 0) | k, 0xE0E0, ord(name[2 * k]) << 8 | ord(name[2 * k + 1])) for k in range(4)]
+        text = (text + "\r").ljust(-(-len(text + "\r") // 4) * 4)
+        for k in range(len(text) // 4):
+            a, b, c, d = (rds_letter(x) for x in text[4 * k:4 * k + 4])
+            out.append((0x1234, 0x2000 | head | flag << 4 | k, a << 8 | b, c << 8 | d))
+        return out
+
+    @staticmethod
+    def bits(groups):
+        for g in groups:
+            for k, v in enumerate(g):
+                word = v << 10
+                word |= rds.check(word) ^ rds.OFFSETS[k]
+                yield from ((word >> i) & 1 for i in range(25, -1, -1))
+
+    def station(self, groups, off=0.0, clock=1.0, dev=2500.0):
+        """The FM demodulator's output in Hz at 240 kHz, with music, the pilot and the RDS signal."""
+        d, line = 0, []
+        for b in self.bits(groups):
+            d ^= b
+            line.append(2 * d - 1)
+        fs, half = 240000, 240000 / 1187.5 / 2 * clock
+        x = np.zeros(int((len(line) + 4) * 2 * half))
+        for i, v in enumerate(line):
+            for k, s in ((0, 1), (1, -1)):
+                x[int(round((2 * i + 1 + k) * half))] += v * s
+        t = np.arange(-600, 601) / fs
+        f = np.linspace(0, 2375, 300)
+        shape = (np.cos(np.pi * f / 4750) * np.cos(2 * np.pi * f * t[:, None])).sum(axis=1)
+        x = signal.fftconvolve(x, shape, "same")
+        t = np.arange(len(x)) / fs
+        return (dev * x / np.abs(x).max() * np.cos(2 * np.pi * (57000 + off) * t + 0.7) + 6750 * np.sin(2 * np.pi * 19000 * t)
+                + 30000 * np.sin(2 * np.pi * 1000 * t) + 12000 * np.sin(2 * np.pi * 5000 * t) * np.sin(2 * np.pi * 38000 * t))
+
+    def hear(self, hz, block=10240):
+        r, out = rds.Rds(), None
+        for k in range(len(hz) // block):
+            out = r(hz[k * block:(k + 1) * block])
+        return out, r
+
+    def test_name_text_and_type(self):
+        text = "Now playing: Café del Mar by The Examples"
+        g = self.groups("DEMO FM ", text) * 3
+        for off, clock in ((0, 1.0), (3, 1.0001), (-3, 0.9999)):        # an SDR's clock is a little off
+            out, r = self.hear(self.station(g, off, clock))
+            self.assertEqual(out, {"name": "DEMO FM", "text": text, "type": "Pop music", "traffic": False, "pi": 0x1234})
+            self.assertLess(sum(r.groups.wrong), 2)
+
+    def test_weak_station(self):
+        hz = self.station(self.groups("DEMO FM ", "Weak but there") * 8)
+        rng = np.random.default_rng(4)
+        out, r = self.hear(hz + rng.normal(0, 2200, len(hz)))
+        self.assertEqual((out["name"], out["text"]), ("DEMO FM", "Weak but there"))
+
+    def test_nothing_is_made_up_from_noise(self):
+        rng = np.random.default_rng(5)
+        self.assertIsNone(self.hear(rng.normal(0, 40000, 240000 * 20))[0])
+        t = np.arange(240000 * 5) / 240000                              # a station without RDS
+        self.assertIsNone(self.hear(50000 * np.sin(2 * np.pi * 900 * t) + 6750 * np.sin(2 * np.pi * 19000 * t) + rng.normal(0, 500, len(t)))[0])
+
+    def test_changes_and_repairs(self):
+        g = rds.Groups()
+
+        def send(groups, spoil=()):
+            for i, b in enumerate(self.bits(groups)):
+                g.bit(b ^ (i in spoil))
+        send(self.groups("DEMO FM ", "First text") * 2)
+        self.assertEqual((g.name, g.text), ("DEMO FM", "First text"))
+        send(self.groups("NEWS NOW", "Second, longer text here", True, 1), spoil=(150, 151, 400))       # up to two wrong bits in a row are put right
+        self.assertEqual((g.name, g.text, g.traffic), ("NEWS NOW", "Second, longer text here", True))
+        part = self.groups("NEWS NOW", "Third text, not whole yet", False, 0)
+        send(part[:7])
+        self.assertEqual(g.text, "Second, longer text here")            # the old text stays until the new one is complete
+        for b in np.random.default_rng(6).integers(0, 2, 26 * 60).tolist():
+            g.bit(b)
+        self.assertIsNone(g.at)                                         # it lets go of a station that is gone
+        self.assertEqual(len(rds.HIGH), 128)
+
+    def test_through_the_receiver(self):
+        hz = self.station(self.groups("DEMO FM ", "Hello") * 4)
+        up = signal.resample_poly(hz, 5, 1)
+        iq = (0.2 * np.exp(2j * np.pi * np.cumsum(up + 150000) / 1200000)).astype(np.complex64)
+        d = dsp.Demod(1200000, 150000, "WFM")
+        for k in range(len(iq) // 51200):
+            audio, info = d(iq[k * 51200:(k + 1) * 51200])
+        self.assertEqual((info["rds"]["name"], info["rds"]["text"]), ("DEMO FM", "Hello"))
 
 
 class Measures(unittest.TestCase):
@@ -1669,6 +1767,23 @@ class Window(unittest.TestCase):
         self.assertAlmostEqual(p.strongest(f + 3000, 5000), f, delta=1)
         self.assertEqual(p.strongest(f + 90000, 5000), f + 90000)       # only noise there
         p.avg, p.floor = was
+
+    def test_banner_shows_what_the_station_says(self):
+        w, e = self.w, self.w.engine
+        w.go_tab(None)
+        fr = dict(freq=104.3e6, psd=np.full(dsp.FFT_N, -90, np.float32), lo=e.lo, fs=e.fs, floor=-90.0, level=-60.0, snr=20.0, open=True, clip=0.0,
+                  adc=-30.0, near={}, tone=None, dev=6e4, ferr=0.0, audio=np.zeros(2048))
+        for said in ({"name": "DEMO FM", "text": "Now playing: " + "W" * 51, "type": "Pop music", "traffic": False, "pi": 1},
+                     {"name": "", "text": "Only a text", "type": "", "traffic": True, "pi": None}, None):
+            e.frames.clear()
+            e.frames.append({**fr, "rds": said})
+            w.tick()
+            self.assertEqual(w.plot.rds, said)
+            w.plot.rds = said
+            self.assertEqual(w.plot.grab().toImage().pixelColor(1, 10).name() == "#ffb03a", said is not None)
+        w.plot.rds = {"name": "X"}
+        w.plot.reset()                                  # tuned away
+        self.assertIsNone(w.plot.rds)
 
     def test_the_peak_trace_falls_as_fast_as_you_choose(self):
         from PyQt6.QtCore import QPoint, Qt, QTimer

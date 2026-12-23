@@ -6,6 +6,7 @@ from scipy import fft as sfft
 from scipy import signal
 
 from .channels import MODE_BW
+from .rds import Rds
 
 AUDIO_RATE = 48000
 CW_PITCH = 700              # Hz: what a Morse signal in the middle of its channel sounds like
@@ -68,6 +69,7 @@ class Demod:
             self.audio_fir = Fir(signal.firwin(121, 15e3, fs=IF_RATE), 5, np.float64)
             self.deemph = one_pole(1e6 / (2 * np.pi * deemph_us), AUDIO_RATE)
             self.hp = Iir(*signal.butter(1, 30, "high", fs=AUDIO_RATE))
+            self.rds = Rds(IF_RATE)
         else:
             self.stage2 = Fir(signal.firwin(101, 20e3, fs=IF_RATE), 5)
             if mode in ("USB", "LSB"):
@@ -104,6 +106,7 @@ class Demod:
         if self.wide:
             hz = self._disc(self.chan(x), IF_RATE)
             info["ferr"] = float(hz.mean())
+            info["rds"] = self.rds(hz)
             info["dev"] = float(np.percentile(np.abs(hz - hz.mean()), 99))
             audio = self.deemph(self.hp(self.audio_fir(hz))) / 75e3 * 0.8
             return audio, info

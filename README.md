@@ -250,6 +250,8 @@ The Band button, beside the mode, shows the band you are in. Press it (`D`) to p
 
 **The big frequency** can also go from gigahertz to hertz, such as 0.093.200.000. Press `K`, or right-click it, to switch. The hertz are dimmed, and every digit can still be clicked.
 
+**RDS:** many FM stations send their name, a line of text such as the song that is playing, and the type of programme. When the signal is good enough to read them, they appear in a banner across the top of the spectrum. The banner is only there while there is something to show, and a weak station can take several seconds. Letters that arrive damaged are left out, not guessed.
+
 **The peak trace** is the thin line above the spectrum. Press `I`, or right-click the spectrum, to choose how fast it falls: normal, slow or hold. In slow and hold it is yellow.
 
 ## Favourites

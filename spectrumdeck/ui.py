@@ -284,6 +284,7 @@ PEAKS = {"normal": (0.12, "Normal", "falls 3 dB a second"), "slow": (0.03, "Slow
 
 class SpectrumPlot(Tunable):
     labels = True               # draw the channel names
+    rds = None                  # what an FM station says about itself, see rds.py
 
     def __init__(self, view, win):
         super().__init__(view)
@@ -291,7 +292,7 @@ class SpectrumPlot(Tunable):
         self.setMinimumHeight(150)
 
     def reset(self):
-        self.avg = self.peak = None
+        self.avg = self.peak = self.rds = None
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.RightButton:
@@ -324,15 +325,43 @@ class SpectrumPlot(Tunable):
         self.peak = np.maximum(self.peak - PEAKS[self.falls()][0], psd)
         self.floor += (floor - self.floor) * 0.1
 
+    BANNER = 28                 # height of the strip with a station's own name and text
+
+    def banner(self, p, w, rds):
+        p.fillRect(QRectF(0, 0, w, self.BANNER), QColor(RAISED))
+        p.fillRect(QRectF(0, 0, 3, self.BANNER), QColor(AMBER))
+        x, line = 12, QRectF(0, 0, w, self.BANNER)
+
+        def put(text, f, colour, room):
+            nonlocal x
+            p.setFont(f)
+            text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(room))
+            p.setPen(QColor(colour))
+            line.setLeft(x)
+            p.drawText(line, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+            x += p.fontMetrics().horizontalAdvance(text) + 14
+        right = "Traffic news" if rds["traffic"] else rds["type"]
+        p.setFont(font(12))
+        side = p.fontMetrics().horizontalAdvance(right) + 12 if right else 0
+        if right:
+            p.setPen(QColor(AMBER if rds["traffic"] else DIM))
+            p.drawText(QRectF(0, 0, w - 10, self.BANNER), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, right)
+        if rds["name"]:
+            put(rds["name"], font(15, bold=True), AMBER, w - side - x)
+        if rds["text"] and w - side - x > 60:
+            put(rds["text"], font(14), TEXT, w - side - x)
+
     def paintEvent(self, _):
         p = QPainter(self)
         w, h = self.width(), self.height()
         axis = h - 22
+        rds = self.rds if self.labels else None
+        head = self.BANNER if rds else 0            # everything else moves down to make room for it
         p.fillRect(self.rect(), QColor(PANEL))
         top_db, bot_db = self.floor + 55, self.floor - 8
 
         def y(v):
-            return 4 + (top_db - v) / (top_db - bot_db) * (axis - 4)
+            return head + 4 + (top_db - v) / (top_db - bot_db) * (axis - 4 - head)
         p.setFont(font(12))
         for v in range(int(bot_db // 10 * 10) + 10, int(top_db), 10):
             p.setPen(QColor("#2a2e36"))
@@ -382,11 +411,13 @@ class SpectrumPlot(Tunable):
             if a < c.freq < b:
                 x = self.x_of(c.freq)
                 p.setPen(QColor(DIM))
-                p.drawLine(QPointF(x, 0), QPointF(x, 6))
+                p.drawLine(QPointF(x, head), QPointF(x, head + 6))
                 tw = p.fontMetrics().horizontalAdvance(c.name)
                 if x - tw / 2 > last + 8 and x - tw / 2 > 34 and x + tw / 2 < w:
-                    p.drawText(QPointF(x - tw / 2, 19), c.name)
+                    p.drawText(QPointF(x - tw / 2, head + 19), c.name)
                     last = x + tw / 2
+        if rds:
+            self.banner(p, w, rds)
 
 
 class Waterfall(Tunable):
@@ -1662,6 +1693,7 @@ class MainWindow(QMainWindow):
                 self.level = (e.dev.name, last["fs"]), flatten(last["fs"] if isinstance(e.dev, RtlSdr) else 0)
             psd = last["psd"] + self.level[1]           # for the picture only
             plot.feed(psd, last["floor"])
+            plot.rds = last.get("rds")
             fall.feed(psd, last["lo"], last["fs"], last["floor"])
             self.inst.feed(last)
             self.sig.voice_frame(last)
