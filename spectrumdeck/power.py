@@ -8,7 +8,9 @@ import time
 BATTERY = "/sys/class/power_supply/axp20x-battery"
 CPU_WARN, CPU_STOP = 75, 82             # degrees C. The processor slows itself down from 80 and is off at 110
 CHIP_WARN, CHIP_STOP = 60, 70           # the power chip on the main board
-VOLT_WARN, VOLT_STOP = 3.5, 3.35        # while running on the battery
+INSIDE = 0.1                            # ohms. The voltage drops this much for every ampere drawn, however full the battery is
+REST_WARN, REST_USB = 3.6, 3.65         # volts the battery would have without a load: nearly empty, and too low for a second SDR
+VOLT_WARN, VOLT_STOP = 3.3, 3.2         # what really arrives. The uConsole gives up at about 2.9
 LOG = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "spectrumdeck", "power.log")
 
 
@@ -46,6 +48,7 @@ def read():
 def judge(r, external):
     """(0 fine, 1 warn or 2 radio off; what to tell). external: an SDR on the USB socket is in use."""
     cpu, board, volts = r["cpu"] or 0, r["board"] or 0, r["volts"] or 9
+    rest = volts + INSIDE * max(0, -(r["amps"] or 0))       # the percentage isn't used: it can be tens of percent off
     if r["chip"] is False:
         return 2, "The uConsole's main board has stopped answering. Save your work, shut down, and check that the compute module (CM4 or CM5) sits firmly in its connectors."
     if cpu >= CPU_STOP or board >= CHIP_STOP:
@@ -54,8 +57,8 @@ def judge(r, external):
         return 2, f"The battery is nearly empty ({volts:.2f} V). Plug in the charger."
     if cpu >= CPU_WARN or board >= CHIP_WARN:
         return 1, f"Getting hot: processor {cpu:.0f} °C, power chip {board:.0f} °C."
-    if r["charging"] is False and (volts <= VOLT_WARN or external and (r["percent"] or 100) <= 30):
-        return 1, f"The battery is low ({r['percent']:.0f} %, {volts:.2f} V). Plug in the charger" + (", or unplug the USB SDR." if external else ".")
+    if r["charging"] is False and (volts <= VOLT_WARN or rest <= (REST_USB if external else REST_WARN)):
+        return 1, f"The battery is low ({volts:.2f} V), whatever percentage it shows. Plug in the charger" + (", or unplug the USB SDR." if external else ".")
     return 0, ""
 
 

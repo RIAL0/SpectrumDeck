@@ -169,6 +169,12 @@ def country(code):
     return next((n for c, n in _ships().values() if c == code), "") if code else ""
 
 
+@functools.lru_cache(300)
+def code(name):
+    """The code, such as AU, of a country's name. Blank when unknown."""
+    return next((c for c, n in _ships().values() if n == name), "") if name else ""
+
+
 def registration(key):
     """An Australian aircraft's registration, which its ICAO address spells out. Blank for other countries."""
     n = int(key, 16) - 0x7C0000

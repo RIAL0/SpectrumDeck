@@ -1937,6 +1937,8 @@ class MainWindow(QMainWindow):
                 self.sig.show_route()
             elif k == K.Key_A and not self.sig.b_texts.isHidden() and not ev.isAutoRepeat():
                 self.sig.toggle_texts()
+            elif k == K.Key_A and not self.sig.b_iss.isHidden() and not ev.isAutoRepeat():
+                self.sig.toggle_iss()
             return
         if self.search.hasFocus():
             if k == K.Key_Escape:

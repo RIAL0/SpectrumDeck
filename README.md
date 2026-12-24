@@ -140,13 +140,13 @@ The row at the top switches between the main screen and the tabs below. Each tab
 | Wi-Fi, Monitor mode | a USB Wi-Fi adapter whose driver supports it | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime. Record capture (`R`) saves what it hears for Wireshark |
 | Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts. They stay in the list after you close the app |
-| APRS | SDR and `multimon-ng` | packets on 145.175 MHz, with positions and messages. They stay in the list after you close the app |
+| APRS | SDR and `multimon-ng` | packets on 145.175 MHz, or from the space station on 145.825 MHz while it passes over, with positions and messages. They stay in the list after you close the app |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Finder | SDR, `rtl_433` | names and decodes weather balloons, distress beacons, pager transmitters, tyre sensors, and power, gas and water meters. See below |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a list that follows each signal: strength now and at best, width, how often it is on air, its pattern (steady, comes and goes), when it was heard, what is normally there in Australia, and its name if it is in your lists. Five or more steady signals at one even spacing are marked as probable interference, because the uConsole's own electronics look like that. Signals that stop stay in the list. Double-click one to listen |
-| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, the flag of the airline's country, its logo, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `P` shows a photo of the picked aircraft, and `M` its route on a map. See Flight routes and Aircraft photos below |
+| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, the flag of the airline's country (or of the country the aircraft is registered in, when it has no known airline), the airline's logo, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `P` shows a photo of the picked aircraft, and `M` its route on a map. See Flight routes and Aircraft photos below |
 | ADS-B, Show ACARS | SDR around 131.6 and 137 MHz, `acarsdec`, `dumpvdl2` | text messages between aircraft and their companies. One SDR can't hear these and 1090 MHz at once, so the button switches between them |
-| ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. |
+| ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. A green speaker marks the transmission you are hearing. Each row also shows the place, what the channel is used for, how many times it was heard, and the pause before the transmission. |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
 | GPS | the AIO v2's GPS receiver, on `/dev/ttyAMA0` (CM5) or `/dev/serial0` (CM4) | position, altitude, speed, accuracy, grid square, a map, every satellite it hears with its signal, height and speed over time, distance travelled, sunrise and sunset |
 | Satellites | your position, and orbits from the internet | what is overhead now, moving along its track, on a sky view and a map: height, direction, next pass, distance, whether it is sunlit, and its radio frequencies |
@@ -226,7 +226,7 @@ Small pictures in the lists show at a glance what you hear. They are for the scr
 
 | Tab | Picture | What it is based on |
 |---|---|---|
-| ADS-B, ACARS | flag and logo of the airline | the callsign, or the flight number in the message. The aircraft itself can be registered elsewhere |
+| ADS-B, ACARS | flag and logo of the airline | the callsign, or the flight number in the message. The aircraft itself can be registered elsewhere. In ADS-B, one without a known airline has the flag of the country it is registered in, which its ICAO address tells |
 | ADS-B | type of aircraft: big (wide body), medium (small jets to a 737), small, helicopter, glider, balloon or drone | the Australian register for Australian aircraft, otherwise what the aircraft sends. Not all do |
 | AIS | flag of the country the ship is registered in | the first digits of its MMSI number |
 | AIS | kind of ship: cargo, tanker, passenger, sailing, fishing, tug or work boat, motorboat, rescue or police, navy | the type the ship sends |
@@ -332,7 +332,7 @@ The history is one file on your computer, `~/.local/share/spectrumdeck-history/h
 
 ## Power and heat
 
-SpectrumDeck checks the battery, the power chip and the temperatures every 5 seconds. An orange bar warns you. A red one means it has switched the radio off, because the uConsole is too hot (processor 82 °C, power chip 70 °C), the battery is down to 3.35 V, or the main board has stopped answering, which can mean that the compute module has come loose. It also writes a line every 30 seconds to `~/.cache/spectrumdeck/power.log`, so there is something to read after a crash.
+SpectrumDeck checks the battery, the power chip and the temperatures every 5 seconds. An orange bar warns you. A red one means it has switched the radio off, because the uConsole is too hot (processor 82 °C, power chip 70 °C), the battery is down to 3.2 V, or the main board has stopped answering, which can mean that the compute module has come loose. It also writes a line every 30 seconds to `~/.cache/spectrumdeck/power.log`, so there is something to read after a crash. The battery warning goes by the voltage and the current, because the percentage the uConsole reports can be far too high.
 
 The HackRF's amplifier and antenna power are always off. Its gain is set for you, first stage first.
 
@@ -375,6 +375,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | K, I | the big frequency in MHz or down to the hertz, how fast the peak trace falls |
 | T, in a tab | your comment on the picked signal |
 | A, in ADS-B | show ACARS, or go back to ADS-B |
+| A, in APRS | listen for the space station (ISS), or go back to stations on the ground |
 | P, O | radio on / off, choose the SDR |
 | R, Q, C | record audio, record the raw signal, recordings |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |

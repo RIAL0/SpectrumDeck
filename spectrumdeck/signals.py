@@ -211,7 +211,7 @@ class Wifi(Source):
         return [("Network", v["ssid"]), ("Access point", v["bssid"]), ("Maker", names.maker(v["bssid"])),
                 ("Channel", f"{v['chan']} at {v['freq']} MHz, {v['width']} MHz wide"), ("Signal", f"{v['signal']} %, best {v['best']} %"),
                 ("Top speed", v["rate"]), ("Security", v["security"]), ("WPA settings", v["wpa"].replace("_", " ")),
-                ("WPA2/3 settings", v["rsn"].replace("_", " ")), ("Looks like", kinds.guess(kinds.network(v["ssid"], names.maker(v["bssid"])))), ("Mode", v["mode"]), ("Connected", "yes" if v["active"] else "no"),
+                ("WPA2/3 settings", v["rsn"].replace("_", " ")), ("Mode", v["mode"]), ("Connected", "yes" if v["active"] else "no"),
                 ("Same name on channels", ", ".join(same) if len(same) > 1 else ""), ("Heard by", v["adapter"]),
                 ("First seen", clock(v["first"])), ("Last seen", clock(v["t"]))]
 
@@ -591,8 +591,13 @@ def aprs_position(info):
 
 class Aprs(Kept, Piped):
     columns = ("Time", "Date", "From", "To", "Path", "Kind", "Position", "Content")
-    tool, package, listening = "multimon-ng", "multimon-ng", "Listening for packets on 145.175 MHz"
-    RATE = 22050
+    tool, package = "multimon-ng", "multimon-ng"
+    RATE, NORMAL, ISS = 22050, 145.175e6, 145.825e6     # the Australian channel, and the one of the space station and other satellites
+    freq = NORMAL
+
+    @property
+    def listening(self):
+        return f"Listening for packets on {self.freq / 1e6:.3f} MHz" + (". The ISS is only heard while it passes over" if self.freq == self.ISS else "")
 
     def command(self):
         return ["multimon-ng", "-q", "-t", "raw", "-c", "-a", "AFSK1200", "-A", "-"]
@@ -613,7 +618,45 @@ class Aprs(Kept, Piped):
         if m:
             info = m[4]
             self.add((now(), m[1], m[2], m[3].strip(","), APRS_KIND.get(info[:1], "Other"), aprs_position(info), info))
-            self.note = f"{self.count} packets, last from {m[1]}"
+            self.note = f"{self.count} packets, last from {m[1]}. Listening on {self.freq / 1e6:.3f} MHz"
+
+
+class Unread:
+    """Notices signals around the APRS channel that brought no message, and says why that may be."""
+    RISE, NEAR = 20, 12e3           # dB above what is usually there; Hz from the channel that still count as on it
+
+    def __init__(self, channel):
+        self.channel, self.usual, self.on, self.off, self.f, self.count = channel, None, 0, 0, [], 0
+
+    def feed(self, psd, lo, fs, count):
+        """One line of the spectrum in dB, and how many messages there are so far. Returns something to tell, or None."""
+        if self.usual is None or len(psd) != len(self.usual[1]) or self.usual[0] != (lo, fs):
+            self.usual, self.on = ((lo, fs), np.array(psd, float)), 0
+            return None
+        rise = psd - self.usual[1]
+        rise = rise - np.median(rise)                       # the gain may have changed
+        k = int(np.argmax(rise))
+        if rise[k] >= self.RISE:
+            if not self.on:
+                self.count, self.f = count, []
+            near = np.arange(max(0, k - 30), min(len(psd), k + 31))
+            near = near[rise[near] > rise[k] - 12]
+            self.f.append(lo + (near.mean() / len(psd) - 0.5) * fs)
+            self.on, self.off = self.on + 1, 0
+            if self.on > 400:                               # it stays, so it belongs there
+                self.usual, self.on = None, 0
+            return None
+        self.usual[1][:] += 0.05 * (psd - self.usual[1])
+        self.off += 1
+        if not self.on or self.off < 40:                    # the decoder needs a moment
+            return None
+        long, self.on = self.on, 0
+        if long < 6 or count > self.count:
+            return None
+        f = round(float(np.median(self.f)) / 5e3) * 5e3
+        if abs(f - self.channel) <= self.NEAR:
+            return f"There was a signal at {now()[:5]}, but no APRS message that could be read."
+        return f"There was a signal on about {f / 1e6:.3f} MHz. This tab is reading {self.channel / 1e6:.3f} MHz."
 
 
 def split_two(v):
@@ -776,13 +819,32 @@ class SubGhz(Piped):
 
 class Voice(Packets):
     """Log of airband transmissions the scanner stops on. The signals page fills it in."""
-    columns = ("Time", "Channel", "MHz", "Lasted", "Best signal", "Note")
-    live, beat = None, 0.0
+    columns = ("Time", "Channel", "MHz", "Lasted", "Best signal", "Place", "Used for", "Heard", "Pause before", "Note")
+    live, beat, lit = None, 0.0, False
     steady = {}             # the scanner's list of carriers without a voice
 
     def run(self):
-        self.note, self.live, self.beat = "Scanning the airband", None, 0.0
+        self.note, self.live, self.beat, self.lit = "Scanning the airband", None, 0.0, False
         self.halt.wait()
+        self.heard(None, 0, False)          # stopped halfway through a transmission: it goes in the list as it is
+
+    def __init__(self):
+        super().__init__()
+        self.past = {}          # {Hz: (how many transmissions, when the last one ended)}
+
+    def row(self, v, lasted, note):
+        """One transmission as a row. Heard counts the channel's transmissions since the app started."""
+        c = v["c"]
+        n, end = self.past.get(c.freq, (0, 0))
+        s = max(0, v["t"] - end)
+        pause = "" if not n else f"{s:.0f} s" if s < 60 else f"{s / 60:.0f} min" if s < 5400 else f"{s / 3600:.0f} h"
+        return (clock(v["t"]), c.name, f"{c.freq / 1e6:.3f}", lasted, f"{v['snr']:.0f} dB", *kinds.station(c.name),
+                "1 time" if not n else f"{n + 1} times", pause, note)
+
+    def hearing(self, key):
+        """True for the row of what you hear at this moment."""
+        v = self.live
+        return bool(v and v["id"] == key and time.time() - v["last"] < 0.7)
 
     def heard(self, c, snr, opened):
         """Called for every measured block, with the channel the scanner is holding, or None."""
@@ -790,8 +852,9 @@ class Voice(Packets):
         v = self.live
         if v and (c is not v["c"] or t - v["last"] > 2.5):
             if v["last"] - v["t"] > 0.3:
-                self.add((clock(v["t"]), v["c"].name, f"{v['c'].freq / 1e6:.3f}", f"{v['last'] - v['t']:.1f} s", f"{v['snr']:.0f} dB",
-                          "Steady signal, no voice" if self.steady.get(v["c"].freq, (0, 0))[1] >= v["t"] else v["c"].comment), v["id"])
+                self.add(self.row(v, f"{v['last'] - v['t']:.1f} s", "Steady signal, no voice" if self.steady.get(v["c"].freq, (0, 0))[1] >= v["t"]
+                                  else v["c"].comment), v["id"])
+                self.past[v["c"].freq] = self.past.get(v["c"].freq, (0, 0))[0] + 1, v["last"]
                 self.note = f"{len(self.log)} signals, last on {v['c'].name}"
                 old = sorted(f for f, (_, when) in self.steady.items() if t - when < 300)
                 if old:
@@ -801,8 +864,9 @@ class Voice(Packets):
             if v is None:
                 self.live = v = {"c": c, "t": t, "snr": snr, "last": t, "id": self.number()}
             v["last"], v["snr"] = t, max(v["snr"], snr)
-        if self.live and t - self.beat > 1:
-            self.beat, self.changed = t, self.changed + 1
+        lit = bool(self.live and self.hearing(self.live["id"]))
+        if self.live and t - self.beat > 1 or lit != self.lit:
+            self.beat, self.lit, self.changed = t, lit, self.changed + 1
 
     def held(self):
         """Seconds the present signal has lasted, and its channel."""
@@ -811,8 +875,7 @@ class Voice(Packets):
 
     def rows(self):
         v = self.live
-        now_ = [(clock(v["t"]), v["c"].name, f"{v['c'].freq / 1e6:.3f}", f"{v['last'] - v['t']:.0f} s so far", f"{v['snr']:.0f} dB",
-                 v["c"].comment)] if v else []
+        now_ = [self.row(v, f"{v['last'] - v['t']:.0f} s so far", v["c"].comment)] if v else []
         return now_ + super().rows()
 
     def keys(self):

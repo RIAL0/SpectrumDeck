@@ -248,10 +248,10 @@ class SignalsPage(QWidget):
         self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
         self.pictures = {}                          # source: {column: (what decides the picture, from the row and its key; the picture; the column it sorts by)}
         pictures = {
-            self.adsb: (("Flag", "Airline", lambda r, k: names.home(r[0]), logos.flag, None), ("Logo", "Airline", lambda r, k: r[0], logos.of, "Airline"), ("Type", "From", lambda r, k: self.adsb.shape(k), shapes.icon, None)),
+            self.adsb: (("Flag", "Airline", lambda r, k: names.home(r[0]) or names.code(self.adsb.country(k)), logos.flag, None), ("Logo", "Airline", lambda r, k: r[0], logos.of, "Airline"), ("Type", "From", lambda r, k: self.adsb.shape(k), shapes.icon, None)),
             self.texts: (("Flag", "From", lambda r, k: names.home(names.callsign(k[2])), logos.flag, None), ("Logo", "From", lambda r, k: names.callsign(k[2]), logos.of, None)),
             self.sub: (("Type", "Device", lambda r, k: kinds.radio(r[1], r[5]), logos.device, None),),
-            self.voice: (("Type", "Channel", lambda r, k: kinds.channel(r[1], r[2]), logos.device, None),),
+            self.voice: (("Now", "Time", lambda r, k: "volume-2" if self.voice.hearing(k) else "", logos.device, None), ("Type", "Channel", lambda r, k: kinds.channel(r[1], r[2]), logos.device, None),),
             self.sats: (("Flag", "Satellite", lambda r, k: self.sats.home(k), logos.flag, None),),
             self.ais: (("Ship", "MMSI", lambda r, k: self.ais.shape(k), shapes.icon, None), ("Flag", "Country", lambda r, k: names.ship(r[1])[0], logos.flag, "Country")),
             self.world: (("Flag", "Region", lambda r, k: self.codes.get(k, ""), logos.flag, None),),
@@ -260,6 +260,7 @@ class SignalsPage(QWidget):
             self.wifi: (("Type", "Network", lambda r, k: kinds.network(r[0], r[9]), logos.device, None),),
             self.monitor: (("Type", "Kind", lambda r, k: kinds.network(r[1], r[7]) if r[0] == "Access point" else kinds.client(r[7]), logos.device, None),),
             self.bt: (("Type", "Name", lambda r, k: kinds.bluetooth(r[1], r[0]), logos.device, None),)}
+        self.typed = {src: p[2] for src, ps in pictures.items() for p in ps if p[0] == "Type"}
         self.logo = len(self.adsb.columns) + 1
         for src in (self.wifi, self.bt, self.lora, self.aprs, self.sub, None, self.adsb, self.voice, self.ais, self.monitor, self.texts, self.gps, self.sats, self.finder, self.world, self.stations):
             t = table(src.columns if src else signals.SweepLog.columns, None)
@@ -338,7 +339,9 @@ class SignalsPage(QWidget):
         self.b_find, self.b_kind = win.button("Find (/)", self.find_name), win.button("Stations (S)", self.toggle_stations)
         self.b_listen = win.button("Listen (Enter)", self.listen)
         self.b_texts = win.button("Show ACARS (A)", self.toggle_texts)
-        for b in (self.b_kind, self.b_listen, self.b_texts):    # the ones that change what a tab is for stand out
+        self.b_iss = win.button("Show ISS (A)", self.toggle_iss)
+        self.b_iss.setToolTip("Listen for the space station on 145.825 MHz, or for stations on the ground on 145.175 MHz")
+        for b in (self.b_kind, self.b_listen, self.b_texts, self.b_iss):    # the ones that change what a tab is for stand out
             b.setStyleSheet("QPushButton { background:#4d5463; border-color:#626a7b } QPushButton:hover { border-color:#8b929e } QPushButton:pressed { background:#5d6577 }")
         self.b_photo = win.button("Photo (P)", self.show_photo)
         self.b_photo.setToolTip("A photo of the picked aircraft, from Airport-Data.com. Needs internet, and the site sees which aircraft you ask for")
@@ -359,7 +362,7 @@ class SignalsPage(QWidget):
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_photo, self.b_route, self.b_texts, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
+        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_photo, self.b_route, self.b_texts, self.b_iss, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
         for b in self.foot:
             foot.addWidget(b)
         v.addLayout(foot)
@@ -401,6 +404,10 @@ class SignalsPage(QWidget):
         self.win.mark_tab()
         if i == 6 and freq and self.tab_for(self.win.chan()) == 6:
             self.texting = 130e6 < freq < 138e6
+        if i == 3 and freq:                     # from a channel on the main screen
+            self.aprs.freq = next((f for f in (self.aprs.ISS, self.aprs.NORMAL) if abs(f - freq) < 5e3), self.aprs.freq)
+        self.b_iss.setVisible(i == 3)
+        self.b_iss.setText("Show ground (A)" if self.aprs.freq == self.aprs.ISS else "Show ISS (A)")
         texts = i == 6 and self.texting
         self.charts.setCurrentIndex([0, 0, 1, 1, 1, 2, 1, 1, 1, 3, 4, 1, 6 if self.stationing else 5][i])
         self.map.setVisible(i in MAPPED and not texts)
@@ -471,6 +478,11 @@ class SignalsPage(QWidget):
         """One SDR can't hear 131 and 1090 MHz at once, so the ADS-B tab shows one or the other."""
         self.texting = not self.texting
         self.select(6)
+
+    def toggle_iss(self):
+        """APRS on the ground and from the space station are 650 kHz apart, and the tab reads one of them."""
+        self.aprs.freq = self.aprs.NORMAL if self.aprs.freq == self.aprs.ISS else self.aprs.ISS
+        self.select(3)
 
     def get_routes(self):
         self.routes.go()
@@ -559,7 +571,8 @@ class SignalsPage(QWidget):
             self.lora.preset = self.win.settings["lora"] = self.opts.currentText()
             self.point(signals.PRESETS[self.lora.preset][0], "FM", signals.PRESETS[self.lora.preset][2] * 1e3)
         elif i == 3:
-            self.point(145.175e6, "FM")
+            self.point(self.aprs.freq, "FM")
+            self.unread = signals.Unread(self.aprs.freq)
             e.audio_tap = self.aprs.feed
         elif i == 4:
             f = ISM[self.opts.currentIndex()][1]
@@ -729,7 +742,7 @@ class SignalsPage(QWidget):
             self.message, self.message_until = "This tab chooses where to listen. Pick a signal type in the menu, or press N for the next one.", time.time() + 5
             return
         if self.tab not in (2, 4) or not self.win.engine.radio_on:
-            fixed = {3: "APRS stays on 145.175 MHz", 6: "ADS-B stays on 1090 MHz", 8: "AIS stays on 162 MHz"}.get(self.tab)
+            fixed = {3: f"APRS stays on {self.aprs.freq / 1e6:.3f} MHz", 6: "ADS-B stays on 1090 MHz", 8: "AIS stays on 162 MHz"}.get(self.tab)
             if fixed:
                 self.message, self.message_until = f"{fixed}, where its packets are.", time.time() + 4
             return
@@ -974,7 +987,7 @@ class SignalsPage(QWidget):
     def even_buttons(self):
         """The rule for the whole app: the buttons in a row are all one size, whatever they say."""
         self.evened = row = [b for b in self.foot if not b.isHidden()]
-        longest = {self.b_listen: "Disconnect (Enter)", self.b_mon: "Monitor mode: on", self.b_cap: "Record capture (R)", self.b_routes: "Update routes", self.b_texts: "Show ACARS (A)"}
+        longest = {self.b_listen: "Disconnect (Enter)", self.b_mon: "Monitor mode: on", self.b_cap: "Record capture (R)", self.b_routes: "Update routes", self.b_texts: "Show ACARS (A)", self.b_iss: "Show ground (A)"}
         for b in row:
             b.ensurePolished()
         wide = max((b.sizeHint().width() - b.need() + max(b.need(), b.need(longest.get(b, ""))) for b in row), default=0)
@@ -994,6 +1007,12 @@ class SignalsPage(QWidget):
         for t in self.tables.values():
             t.setCurrentCell(-1, -1)
 
+    def type_words(self, s):
+        """What the Type picture of the picked row stands for."""
+        row = dict(zip(s.keys(), s.rows())).get(self.row_key)
+        icon = self.typed[s](row, self.row_key) if row else ""
+        return kinds.words(icon, s in (self.wifi, self.monitor))
+
     def show_facts(self):
         s = self.table_source()
         if s is None:
@@ -1001,6 +1020,9 @@ class SignalsPage(QWidget):
             pairs = [*zip(self.swept.columns, row), *self.win.history.pairs("Band sweep", self.row_key)] if row else []
         else:
             pairs = s.details(self.row_key) if self.listed else list(zip(s.columns, self.row_key))
+        what = self.type_words(s) if pairs and s in (self.voice, self.sub, self.wifi, self.monitor, self.bt) else ""
+        if what:
+            pairs.insert(next((k + 1 for k, (n, _) in enumerate(pairs) if n in ("Channel", "Device", "Network", "Name")), 0), ("Type", what))
         there = s.seen.get(self.row_key, {}) if s in (self.adsb, self.ais) else {}
         if pairs and self.listed and s is not None:
             tab = self.tab_name(s)
@@ -1108,6 +1130,10 @@ class SignalsPage(QWidget):
         return next(s for s, t in self.tables.items() if t is self.current_table())
 
     def voice_frame(self, fr):
+        if self.src is self.aprs and self.aprs.running:
+            text = self.unread.feed(fr["psd"], fr["lo"], fr["fs"], self.aprs.count)
+            if text:
+                self.tell(text, 30)
         if self.src is self.voice and self.voice.running:
             scan = self.win.engine.scan
             i = scan["i"] if scan else None

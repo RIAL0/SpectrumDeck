@@ -287,9 +287,9 @@ class Adsb(Tracks):
         who, usual = airline(a.get("name"))
         way = [f"{city} ({code})" for city, code in routes.route(a.get("name"))]
         there = [("From", way[0]), ("Via", ", ".join(way[1:-1])), ("To", way[-1]), ("Route", "looked up, not sent by the aircraft")] if len(way) > 1 else []
-        return [("Flight", a.get("name", "not sent yet")), ("Airline", who), *there, ("Ticket number", f"probably {usual}" if usual else ""),
+        return [("Flight", a.get("name", "not sent yet")), ("Airline", who), ("Type", self.what(a)), *there, ("Ticket number", f"probably {usual}" if usual else ""),
                 ("Aircraft", registration(a["id"])), ("ICAO address", a["id"]), ("Registered in", self.country(a["id"])),
-                ("Type of aircraft", self.what(a)), ("Emergency", a.get("emergency", "")), ("Altitude", x["alt"]),
+                ("Emergency", a.get("emergency", "")), ("Altitude", x["alt"]),
                 ("Ground speed", x["speed"] + (f" ({a['speed']:.0f} knots)" if x["speed"] else "")), ("Heading", x["track"]),
                 ("Climb", x["climb"]), ("Position", x["pos"]), ("Squawk", a.get("squawk", "")), ("Signal", f"{a['level']:.0f} dBFS"),
                 ("Messages", a["n"]), ("First seen", clock(a["first"])), ("Last seen", clock(a["t"]))]

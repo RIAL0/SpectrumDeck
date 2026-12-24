@@ -15,7 +15,7 @@ FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.
 AWAY = 600                                  # silent for this many seconds, then heard: it came back
 EVERY = 5                                   # seconds between looks at the tabs
 MOST_SIGNALS, MOST_MESSAGES = 100_000, 200_000      # the oldest go first
-TIMES = {"Time", "Date", "First seen", "Last seen", "First heard", "Last heard"}        # kept as real dates instead
+TIMES = {"Time", "Date", "First seen", "Last seen", "First heard", "Last heard", "Heard", "Pause before"}        # kept as real dates instead
 
 
 def day(t):

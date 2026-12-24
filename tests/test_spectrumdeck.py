@@ -498,6 +498,15 @@ def ax25(frm, to, info):
     return 3000 * np.sin(2 * np.pi * np.cumsum(np.repeat(tones, 40)) / 48000)
 
 
+def spectrum(f=None, up=40):
+    """A made-up line of the spectrum around 145 MHz, 2.4 MHz wide, with a signal at f."""
+    p = RNG.normal(-90, 1, 4096)
+    if f:
+        k = int(((f - 145e6) / 2.4e6 + 0.5) * 4096)
+        p[k - 5:k + 6] += up
+    return p
+
+
 def acars_audio():
     """One ACARS message as 48 kHz audio."""
     def odd(c):
@@ -519,6 +528,19 @@ def acars_audio():
 
 
 class Decoders(unittest.TestCase):
+    def test_signals_without_a_message(self):
+        def told(f, up=40, frames=20, count=0, shift=0):
+            u = signals.Unread(145.175e6)
+            said = [u.feed(spectrum(), 145e6, 2.4e6, 0) for _ in range(30)]
+            said += [u.feed(spectrum(f, up) + shift, 145e6, 2.4e6, 0) for _ in range(frames)]
+            said += [u.feed(spectrum() + shift, 145e6, 2.4e6, count) for _ in range(60)]
+            return [x for x in said if x]
+        self.assertIn("no APRS message", told(145.175e6)[0])
+        self.assertIn("144.800 MHz", told(144.8e6)[0])
+        self.assertIn("145.825 MHz", told(145.825e6)[0])         # the satellite channel, which radios also come set to
+        self.assertEqual(len(told(144.8e6)), 1)
+        self.assertEqual([told(145.175e6, count=1), told(145.175e6, up=8), told(145.175e6, frames=2), told(None, shift=15)], [[], [], [], []])
+
     def until(self, src, ready, seconds=8):
         t = time.time()
         while not ready() and time.time() - t < seconds:
@@ -1108,7 +1130,11 @@ class Flights(unittest.TestCase):
                                 ("ML DEP N", "118.900", "radar"), ("MC 120.0", "120.000", "radar"), ("YMES CTAF", "118.300", "plane"), ("GUARD", "121.500", "triangle-alert"),
                                 ("My list", "121.500", "triangle-alert"), ("EN FUEL", "129.900", ""), ("GLIDE122.5", "122.500", "")):
             self.assertEqual(kinds.channel(name, mhz), want, name)
-        self.assertEqual((kinds.client("Private address"), kinds.client("Espressif"), kinds.guess("router")), ("", "cpu", ""))
+        self.assertEqual((kinds.client("Private address"), kinds.client("Espressif"), kinds.words("router", True)), ("", "cpu", "Router or access point"))
+        self.assertEqual((kinds.words("tv", True), kinds.words("tv"), kinds.words("")), ("TV, a guess from its name or maker", "TV", ""))
+        with zipfile.ZipFile(os.path.join(os.path.dirname(kinds.__file__), "icons.zip")) as z:
+            made = {i for t in (kinds.BLUETOOTH, kinds.MAKERS, kinds.NETWORKS, kinds.CHANNELS, kinds.RADIOS) for _, i in t}
+            self.assertEqual({i for i in made if not kinds.words(i, True) or i + ".png" not in z.namelist()}, set())
         with zipfile.ZipFile(os.path.join(os.path.dirname(logos.__file__), "icons.zip")) as z:
             there = set(z.namelist())
             self.assertIn(b"ISC", z.read("LICENSE.txt"))
@@ -2903,7 +2929,11 @@ class Window(unittest.TestCase):
             h, flag = table_.horizontalHeader(), next(iter(s.pictures[s.adsb]))
             self.assertEqual([h.logicalIndex(h.visualIndex(s.adsb.columns.index("Airline")) - k) for k in (1, 2)], [s.logo, flag])
             self.assertEqual(h.sectionSize(flag), h.sectionSize(s.logo))
-            self.assertEqual({n: not table_.item(r, flag).icon().isNull() for n, r in row.items()}, {"QFA401": True, "ZAZ12": False, "VHABC": False, "NON5": bool(names.home("NON5"))})
+            self.assertEqual({n: not table_.item(r, flag).icon().isNull() for n, r in row.items()}, dict.fromkeys(row, True))      # without an airline: where it is registered
+            from spectrumdeck.airsea import COUNTRY
+            self.assertEqual([n for *_, n in COUNTRY if logos.flag(names.code(n)) is None], [])
+            pick = s.pictures[s.adsb][flag][0]
+            self.assertEqual([pick((n,), k) for n, k in (("VHABC", "7C0A77"), ("", "C80001"), ("QFA401", "C80001"), ("", "000001"))], ["AU", "NZ", "AU", ""])
             self.assertTrue(all(len(r) == len(s.adsb.columns) for r in s.rows()))        # saved files stay text only
             s.sort_by(s.logo)                                               # sorts by airline, and the logos move along
             self.assertEqual(s.sorted[s.adsb], (s.adsb.columns.index("Airline"), False))
@@ -3153,6 +3183,42 @@ class Window(unittest.TestCase):
         self.assertEqual((s.texting, s.b_texts.text()), (True, "Show ADS-B (A)"))
         QTest.keyClick(w, Qt.Key.Key_A)
         self.assertFalse(s.texting)
+        s.close_page()
+
+    def test_type_in_the_details(self):
+        w, s = self.w, self.w.sig
+        w.go_tab(7)
+        s.halt()
+        s.src = v = s.voice
+        c = ch.Channel("ML TWR 118.7", 118.7e6, "AM")
+        with mock.patch.object(v, "keys", lambda: ["k"]), mock.patch.object(v, "rows", lambda: [("10:00:00", c.name, "118.700", "3 s", "20 dB", "Melbourne", "Tower", "1", "", "")]), \
+                mock.patch.object(v, "details", lambda k: [("Time", "10:00:00"), ("Channel", c.name)]):
+            v.changed += 1
+            s.tick()
+            s.row_key = "k"
+            s.show_facts()
+            self.assertIn("Airport tower or ground", s.facts.toPlainText())
+        v.changed += 1
+        s.close_page()
+
+    def test_iss_key(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s = self.w, self.w.sig
+        w.go_tab(3)
+        self.assertEqual((s.b_iss.text(), s.b_texts.isHidden(), w.engine.freq), ("Show ISS (A)", True, 145.175e6))
+        QTest.keyClick(w, Qt.Key.Key_A)
+        self.assertEqual((s.b_iss.text(), w.engine.freq, s.unread.channel), ("Show ground (A)", 145.825e6, 145.825e6))
+        self.assertIn("145.825", s.aprs.listening)
+        QTest.keyClick(w, Qt.Key.Key_A)
+        self.assertEqual((s.b_iss.text(), w.engine.freq), ("Show ISS (A)", 145.175e6))
+        s.select(3, 145.825e6)                                  # from the ISS channel in the list
+        self.assertEqual(w.engine.freq, 145.825e6)
+        s.select(3, 100e6)                                      # any other channel changes nothing
+        self.assertEqual(w.engine.freq, 145.825e6)
+        s.toggle_iss()
+        w.go_tab(6)
+        self.assertTrue(s.b_iss.isHidden())
         s.close_page()
 
     def test_colours_follow_the_sorted_rows(self):
@@ -3481,8 +3547,11 @@ class Power(unittest.TestCase):
 
     def test_when_to_warn_and_when_to_stop(self):
         self.assertEqual([self.level(), self.level(cpu=76), self.level(cpu=83), self.level(board=61), self.level(board=71), self.level(chip=False)], [0, 1, 2, 1, 2, 2])
-        low = {"charging": False, "volts": 3.6, "percent": 25}
-        self.assertEqual([self.level(**low), self.level("usb", **low), self.level(charging=False, volts=3.3), self.level(volts=3.3)], [0, 1, 2, 0])
+        low = {"charging": False, "volts": 3.44, "amps": -2.0}
+        self.assertEqual([self.level(**low), self.level("usb", **low), self.level(charging=False, volts=3.2), self.level(volts=3.2)], [0, 1, 2, 0])
+        # half full, but working hard: the voltage dips, and that is no reason to warn. At rest the same voltage is nearly empty
+        self.assertEqual([self.level(charging=False, volts=3.46, amps=a) for a in (-2.2, -0.2)], [0, 1])
+        self.assertEqual([self.level(charging=False, volts=v, amps=-3.3) for v in (3.33, 3.29, 3.2)], [0, 1, 2])
         self.assertEqual([self.level("usb"), self.level("usb", charging=False)], [0, 0])
         self.assertEqual(self.level(**dict.fromkeys(self.OK)), 0)                       # a computer without any of these sensors
 
@@ -3508,6 +3577,45 @@ class Logs(unittest.TestCase):
         self.assertEqual((len(v.keys()), v.keys()[1], len(v.rows())), (2, first, 2))
         self.assertEqual(dict(v.details(first))["Channel"], "Tower")
         self.assertEqual(v.details(999), [])
+
+    def test_airband_rows(self):
+        from spectrumdeck import kinds
+        v, twr, gnd = signals.Voice(), ch.Channel("ML TWR", 120.5e6, "AM"), ch.Channel("ML GND", 121.7e6, "AM")
+        cell = lambda r, c: v.rows()[r][v.columns.index(c)]
+        v.heard(twr, 12, True)
+        k, = v.keys()
+        self.assertTrue(v.hearing(k))
+        self.assertEqual((cell(0, "Place"), cell(0, "Used for"), cell(0, "Heard"), cell(0, "Pause before")), ("Melbourne", "Tower", "1 time", ""))
+        v.live["last"] -= 1                                     # they stopped talking a second ago
+        was = v.changed
+        v.heard(twr, 0, False)
+        self.assertFalse(v.hearing(k))
+        self.assertGreater(v.changed, was)                      # so the table is drawn again without the mark
+        v.live["t"] -= 5
+        v.heard(gnd, 9, True)
+        self.assertEqual([v.hearing(x) for x in v.keys()], [True, False])
+        v.live["t"] -= 5
+        v.heard(None, 0, False)
+        self.assertEqual([v.hearing(x) for x in v.keys()], [False, False])
+        v.past[twr.freq] = 1, time.time() - 180
+        v.heard(twr, 12, True)
+        self.assertEqual((cell(0, "Heard"), cell(0, "Pause before")), ("2 times", "3 min"))
+        for row in v.rows():
+            self.assertEqual(len(row), len(v.columns))
+        for name, want in (("MC 126.8", ("Melbourne", "En route")), ("YMES CTAF", ("East Sale", "Pilots at the airfield")), ("GUARD", ("", "Emergency")),
+                           ("MB TWR 1", ("Moorabbin", "Tower")), ("EN FUEL", ("Essendon", "Refuelling")), ("ML DEP N", ("Melbourne", "Departures")), ("Something", ("", ""))):
+            self.assertEqual(kinds.station(name), want, name)
+
+    def test_stopping_keeps_the_transmission(self):
+        v = signals.Voice()
+        v.start()
+        time.sleep(0.1)
+        v.heard(ch.Channel("ML TWR", 120.5e6, "AM"), 12, True)
+        v.live["t"] -= 5
+        v.stop()
+        time.sleep(0.2)
+        self.assertIsNone(v.live)
+        self.assertEqual(len(v.log), 1)
 
 
 class Restarting(unittest.TestCase):

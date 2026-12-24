@@ -54,6 +54,17 @@ NAMES = {"printer": "Printer", "tv": "TV", "smartphone": "Phone sharing its inte
          "speaker": "Speaker", "gamepad-2": "Game console", "cctv": "Security camera", "watch": "Watch"}
 
 
+# what each picture stands for, in words
+WORDS = {"monitor-smartphone": "Apple device", "tablet-smartphone": "Phone or tablet", "headphones": "Headphones", "tag": "Finder tag or tracker",
+         "heart-pulse": "Heart rate monitor", "dumbbell": "Fitness equipment", "radio-tower": "Beacon", "house": "Smart home device", "cast": "Plays from other devices",
+         "watch": "Watch or fitness band", "tv": "TV", "speaker": "Speaker or audio device", "gamepad-2": "Game console or controller", "mouse": "Mouse", "keyboard": "Keyboard",
+         "printer": "Printer", "camera": "Camera", "thermometer": "Temperature or humidity sensor", "tablet": "Tablet", "smartphone": "Phone", "laptop": "Computer",
+         "router": "Router or access point", "triangle-alert": "Emergency", "cloud": "Weather or airport information", "plane": "Pilots among themselves",
+         "tower-control": "Airport tower or ground", "radar": "Radar control", "car": "Tyre sensor", "bell": "Doorbell", "flame": "Smoke alarm",
+         "key-round": "Car key", "droplet": "Water meter or leak sensor", "siren": "Alarm or security sensor", "zap": "Power meter", "remote": "Remote control",
+         "sprout": "Soil sensor", "cloud-sun-rain": "Weather station", "circle-gauge": "Meter or tank level"}
+
+
 def first(table, text):
     return next((icon for p, icon in table if p.search(text)), "") if text else ""
 
@@ -72,6 +83,23 @@ def client(maker):
     return first(MAKERS, maker)
 
 
+PLACES = {"ML": "Melbourne", "EN": "Essendon", "MB": "Moorabbin", "AV": "Avalon", "YMAV": "Avalon", "YMES": "East Sale", "YBLA": "Benalla",
+          "YBNS": "Bairnsdale", "YECH": "Echuca", "YHML": "Hamilton", "YHOT": "Mount Hotham", "YHSM": "Horsham", "YLTV": "Latrobe Valley",
+          "YTYA": "Tyabb", "TORQUAY": "Torquay", "KILMORE": "Kilmore"}
+WORK = [(re.compile(p, re.I), what) for p, what in (
+    (r"\bguard\b|emergency", "Emergency"), (r"\batis\b", "Airport information"), (r"\b(awis|aws|volmet)\b", "Weather"), (r"\bctaf\b", "Pilots at the airfield"),
+    (r"\bmulticom\b", "Pilots, small airfields"), (r"\bair.air\b", "Pilot to pilot"), (r"\bunic(om)?\b", "Airfield radio"), (r"\b(twr|tower)\b", "Tower"),
+    (r"\b(gnd|ground|smc)\b", "Ground"), (r"\b(del|delivery|acd)\b", "Clearances"), (r"\b(app|approach|director)\b", "Approach"),
+    (r"\b(dep|departures?)\b", "Departures"), (r"\b(ctr|cent(re|er)|radar)\b|^mc \d", "En route"), (r"\bfuel\b", "Refuelling"),
+    (r"^glide", "Gliders"), (r"^sar\b", "Search and rescue"), (r"\bpol air\b", "Police aircraft"), (r"\bair amb\b", "Air ambulance"), (r"\braaf\b", "Air force"))]
+
+
+def station(name):
+    """(place, what it is used for) of an airband channel, from its name in the list. Blank for what the name doesn't say."""
+    first_ = name.split(" ")[0].upper()
+    return ("Melbourne" if re.match(r"mc \d", name, re.I) else PLACES.get(first_, "")), next((w for p, w in WORK if p.search(name)), "")
+
+
 def channel(name, mhz=""):
     """The picture for an airband channel: tower, radar, weather, pilots among themselves, or the emergency frequency."""
     return "triangle-alert" if mhz == "121.500" else first(CHANNELS, name)
@@ -82,6 +110,6 @@ def radio(device, readings=""):
     return "" if device.startswith("Unknown") else first(RADIOS, f"{device}, {readings}")
 
 
-def guess(icon):
-    """The same in words, for the details. Blank for an ordinary router."""
-    return f"{NAMES[icon]}, a guess from its name or maker" if icon in NAMES else ""
+def words(icon, wifi=False):
+    """The same in words, for the details."""
+    return f"{NAMES[icon]}, a guess from its name or maker" if wifi and icon in NAMES else WORDS.get(icon, "")
