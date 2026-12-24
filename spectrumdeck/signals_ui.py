@@ -9,7 +9,7 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, finder, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world
+from . import airsea, devices, finder, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .gps import home as gps_home
@@ -245,6 +245,7 @@ class SignalsPage(QWidget):
         self.codes = {}                             # the countries of what Int.Rdo lists
         self.listing = {}                           # source: the keys of its rows, as last shown
         self.sorted = {}                            # source: (column, is it from high to low), when you clicked a header
+        self.opened = False                         # Band sweep: whether Enter opened the details
         self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
         self.pictures = {}                          # source: {column: (what decides the picture, from the row and its key; the picture; the column it sorts by)}
         pictures = {
@@ -859,6 +860,16 @@ class SignalsPage(QWidget):
             else:
                 self.message, self.message_until = "No radio signal is listed for this one that the SDR can receive.", time.time() + 5
 
+    def hear(self):
+        """Space: listen to the picked row, in the tabs where a double-click does."""
+        if not (self.tab in (5, 10, 12) or self.finds):
+            return
+        listed = [history.sweep_key(s["f"]) for s in self.swept_rows] if self.tab == 5 else self.listed
+        if self.row_key not in listed:
+            self.tell("Pick a row first, with Up and Down or a click.")
+        elif self.tab != 12 or self.far.now != self.row_key:        # what is already playing just plays on
+            self.row_picked(listed.index(self.row_key), 0)
+
     def current_table(self):
         return self.holder.currentWidget()
 
@@ -875,7 +886,7 @@ class SignalsPage(QWidget):
         else:
             key = self.listed[r] if self.listed and r < len(self.listed) else tuple(t.item(r, c).text() for c in range(t.columnCount()))
         if key == self.row_key:
-            if self.tab not in DETAILED:
+            if self.tab not in DETAILED and self.tab != 5:
                 self.close_facts()
             return
         self.pick(key)
@@ -901,8 +912,10 @@ class SignalsPage(QWidget):
             at = -1 if by > 0 else len(listed)
         to = min(max(0, at + by), min(len(listed), t.rowCount()) - 1)
         self.pick(listed[to])
+        across = t.horizontalScrollBar().value()
         t.setCurrentCell(to, 0)
         t.scrollToItem(t.item(to, 0))
+        t.horizontalScrollBar().setValue(across)
 
     def show_key(self, key):
         """A dot clicked on the map or in the sky."""
@@ -994,7 +1007,17 @@ class SignalsPage(QWidget):
         for b in row:
             b.setFixedWidth(wide)
 
+    def toggle_facts(self):
+        """Enter in Band sweep: open the details of the picked row, or close them. They cover the last columns, so they don't open by themselves."""
+        if self.row_key is None:
+            self.tell("Pick a row first, with Up and Down or a click.")
+            return
+        self.opened = not self.opened
+        self.panel.setVisible(self.opened)
+        self.show_facts()
+
     def close_facts(self):
+        self.opened = False
         self.row_key = self.map.pick = self.map.track = None
         self.map.update()
         self.sats.choose(None)
@@ -1014,6 +1037,8 @@ class SignalsPage(QWidget):
         return kinds.words(icon, s in (self.wifi, self.monitor))
 
     def show_facts(self):
+        if self.tab == 5 and not self.opened:
+            return
         s = self.table_source()
         if s is None:
             row = next((r for v, r in zip(self.swept_rows, self.rows()) if history.sweep_key(v["f"]) == self.row_key), None)
@@ -1082,7 +1107,7 @@ class SignalsPage(QWidget):
                 self.b_comment.setStyleSheet(f"QPushButton {{ text-align:left; font-size:14px; color:{'#ffb03a' if text else '#9aa0ab'} }}")
 
     def edit_comment(self):
-        who = self.whose() if not self.panel.isHidden() else None
+        who = self.whose() if self.tab == 5 or not self.panel.isHidden() else None
         if who and CommentBox(self.win, *who).exec():
             self.show_comment()
 
@@ -1174,14 +1199,19 @@ class SignalsPage(QWidget):
         at = self.places(None, rows)
         old, self.swept_rows = self.swept_rows, [seen[i] for i in at]
         scroll = kept(t.verticalScrollBar().value(), [id(s) for s in old], [id(s) for s in self.swept_rows])
+        was, page = t.currentRow() - t.verticalScrollBar().value(), t.verticalScrollBar().pageStep()      # where the picked row is on the screen
         fill(t, [rows[i] for i in at])
         t.verticalScrollBar().setValue(scroll)
         shade(t, 1, [s["up"] / 40 if s["on"] else None for s in self.swept_rows])
         if self.row_key is not None:
             at = nearest([history.sweep_key(s["f"]) for s in self.swept_rows], self.row_key, t.currentRow())
             if at is not None:
+                across = t.horizontalScrollBar().value()
                 t.setCurrentCell(at, 0)
+                if 0 <= was < page and not scroll <= at < scroll + page:         # new signals pushed it off the screen
+                    scroll = max(0, at - was)
                 t.verticalScrollBar().setValue(scroll)
+                t.horizontalScrollBar().setValue(across)
                 self.show_facts()
 
     # ---- sorting ----
@@ -1342,7 +1372,7 @@ class SignalsPage(QWidget):
         text = self.message or (s.note if s else self.hsweep.note if self.hsweep else "")
         if self.tab == 5 and not text:
             text = (f"Stepping the SDR from {self.schart.a / 1e6:g} to {self.schart.b / 1e6:g} MHz over and over: "
-                    f"{sum(s['on'] for s in self.swept.seen)} signals now, {len(self.swept.seen)} in the list. Double-click one, or click the chart, to listen."
+                    f"{sum(s['on'] for s in self.swept.seen)} signals now, {len(self.swept.seen)} in the list. Double-click one, or click the chart, to listen. Enter: details."
                     if self.sweeping else "Stopped")
         if self.tab in (2, 3, 4, 5, 6, 7, 8, 11) and not self.hsweep and not self.message:
             if not e.radio_on:

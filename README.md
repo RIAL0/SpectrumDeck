@@ -96,7 +96,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 | Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box with how often, how long and how well the channel was heard, the antenna length for it, and what the SDR is doing. Mode, band and step are beside the frequency |
 | Scanner | Measures all the channels in one span at once, stops on a signal, moves on 2 s after it drops (6 s on broadcast stations). Next moves on now, Skip leaves the channel out until the scan restarts |
 | Recording | What you hear (WAV, one file per channel, silence left out), or the raw signal (SigMF, about 140 MB a minute). Stops with 2 GB of disk left |
-| Internet radio | The Int.Rdo tab (`;`) needs no SDR: shared KiwiSDR and OpenWebRX receivers that you tune yourself, and ordinary stations by country or name |
+| Internet radio | The Int.Rdo tab (`` ` ``) needs no SDR: shared KiwiSDR and OpenWebRX receivers that you tune yourself, and ordinary stations by country or name |
 | Radio on/off | `P` switches the SDR and its power rail off and on. SpectrumDeck also turns the rail on at start if needed, and leaves it as it found it |
 
 Levels are in dBFS and are not calibrated to dBm.
@@ -131,7 +131,7 @@ The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own.
 
 ## Tabs
 
-The row at the top switches between the main screen and the tabs below. Each tab shows its key: `F1` to `F12`, `;` for Int.Rdo, and `Esc` for the main screen. `Y` and `U` go to the tab on the left and on the right. `B` opens the tab that decodes the current channel, or the last one you used, and comes back. Click a table row, or move through the table with Up and Down, to see everything known about it. On maps, a plane or a satellite marks each aircraft or satellite; an aircraft that hasn't sent its heading is a dot. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
+The row at the top switches between the main screen and the tabs below. Each tab shows its key: `F1` to `F12`, `` ` `` for Int.Rdo, and `Esc` for the main screen. `Y` and `U` go to the tab on the left and on the right. `B` opens the tab that decodes the current channel, or the last one you used, and comes back. Click a table row, or move through the table with Up and Down, to see everything known about it. On maps, a plane or a satellite marks each aircraft or satellite; an aircraft that hasn't sent its heading is a dot. Finder, ADS-B, ATC, AIS and Satellites keep that box open and pick the first row by themselves. Clicking something on a map picks it in the table. The Signal column in the Wi-Fi and Bluetooth tables is coloured by strength, from green (strong) through yellow and orange to red (weak).
 
 | Tab | Uses | Shows |
 |---|---|---|
@@ -141,9 +141,9 @@ The row at the top switches between the main screen and the tabs below. Each tab
 | Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts. They stay in the list after you close the app |
 | APRS | SDR and `multimon-ng` | packets on 145.175 MHz, or from the space station on 145.825 MHz while it passes over, with positions and messages. They stay in the list after you close the app |
-| Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
+| Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. A constant stream of meaningless pieces, such as from a mobile network next to the band, goes into one line, "Probably interference". Car remotes with a long wake-up signal are recognised as such, without the make Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Finder | SDR, `rtl_433` | names and decodes weather balloons, distress beacons, pager transmitters, tyre sensors, and power, gas and water meters. See below |
-| Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a list that follows each signal: strength now and at best, width, how often it is on air, its pattern (steady, comes and goes), when it was heard, what is normally there in Australia, and its name if it is in your lists. Five or more steady signals at one even spacing are marked as probable interference, because the uConsole's own electronics look like that. Signals that stop stay in the list. Double-click one to listen |
+| Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a list that follows each signal: strength now and at best, width, how often it is on air, its pattern (steady, comes and goes), when it was heard, what is normally there in Australia, and its name if it is in your lists. Five or more steady signals at one even spacing are marked as probable interference, because the uConsole's own electronics look like that. Signals that stop stay in the list. Double-click one to listen. Enter opens the details of the picked one, and closes them |
 | ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, the flag of the airline's country (or of the country the aircraft is registered in, when it has no known airline), the airline's logo, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `P` shows a photo of the picked aircraft, and `M` its route on a map. See Flight routes and Aircraft photos below |
 | ADS-B, Show ACARS | SDR around 131.6 and 137 MHz, `acarsdec`, `dumpvdl2` | text messages between aircraft and their companies. One SDR can't hear these and 1090 MHz at once, so the button switches between them |
 | ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. A green speaker marks the transmission you are hearing. Each row also shows the place, what the channel is used for, how many times it was heard, and the pause before the transmission. |
@@ -373,6 +373,8 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | J, * | show favourites or go back, make this channel a favourite |
 | L, S, E | lists, save this frequency, edit or delete this channel |
 | K, I | the big frequency in MHz or down to the hertz, how fast the peak trace falls |
+| Space, in a tab | listen to the picked row, in the tabs where a double-click does: Band sweep, Finder, ACARS, Satellites and Int.Rdo |
+| Enter, in Band sweep | open or close the details of the picked row |
 | T, in a tab | your comment on the picked signal |
 | A, in ADS-B | show ACARS, or go back to ADS-B |
 | A, in APRS | listen for the space station (ISS), or go back to stations on the ground |
@@ -380,7 +382,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | R, Q, C | record audio, record the raw signal, recordings |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
 | F1 to F12, Esc | the tabs from Wi-Fi to LoRa, back to Main. On the uConsole that is Fn and the number row |
-| ; | the Int.Rdo tab (there, Enter listens or disconnects, S changes between receivers and stations, / finds one by name, and R records. With a receiver, digits type a frequency, Left / Right tunes, and M and D are mode and band) |
+| `` ` `` | the Int.Rdo tab (there, Enter listens or disconnects, S changes between receivers and stations, / finds one by name, and R records. With a receiver, digits type a frequency, Left / Right tunes, and M and D are mode and band) |
 | Y, U | the tab to the left, to the right |
 | F, ? | full screen, key list |
 

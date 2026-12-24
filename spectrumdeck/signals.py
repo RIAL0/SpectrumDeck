@@ -660,16 +660,22 @@ class Unread:
 
 
 def split_two(v):
-    """Two groups in a list of lengths: (short, long, threshold), or None when they are all alike."""
+    """Two groups in a list of lengths: (short, long, threshold), or None when they are all alike. One odd length in a hundred is no group."""
     v = np.sort(np.asarray(v, float))
-    if len(v) < 4 or v[-1] < 1.6 * v[0]:
-        return None
-    k = int(np.argmax(v[1:] / np.maximum(v[:-1], 1))) + 1
-    return (float(np.median(v[:k])), float(np.median(v[k:])), float((v[k - 1] + v[k]) / 2)) if v[k] > 1.4 * v[k - 1] else None
+    few = -(-len(v) // 100)
+    while len(v) >= 4 and v[-1] >= 1.6 * v[0]:
+        k = int(np.argmax(v[1:] / np.maximum(v[:-1], 1))) + 1
+        if v[k] <= 1.4 * v[k - 1]:
+            return None
+        if k >= few and len(v) - k >= few:
+            return float(np.median(v[:k])), float(np.median(v[k:])), float((v[k - 1] + v[k]) / 2)
+        v = v[k:] if k < few else v[:k]
+    return None
 
 
 class Bursts:
     """Notices short transmissions, whether or not anything can decode them, and measures how they are keyed."""
+    SHORT = 95                  # us. Remotes and sensors key slower than this. Faster is mostly a network or noise, chopped up
     QUIET = 3500                # points of silence that end a transmission (remotes pause up to 30 ms between repeats)
 
     def __init__(self):
@@ -690,7 +696,7 @@ class Bursts:
         if hot.sum() >= 10:                     # at least 0.1 ms of signal
             if not self.on:
                 self.on, self.env, self.iq = True, [], []
-            if len(self.iq) < 6:
+            if len(self.iq) < 12:
                 self.iq.append(x)
         elif not self.on:
             self.floor += 0.1 * (low - self.floor)
@@ -726,10 +732,29 @@ class Bursts:
         freq = lo + np.fft.fftfreq(len(p), 1 / fs)[k]
         top = float(np.percentile(e, 99.5))
         cut = max(self.floor * 6, top / 6)
+        out = self.read(e, cut, freq, top)
+        if out and out.get("odd"):                              # in splinters: a weak car key shows when the noise is averaged out
+            soft = np.convolve(e, np.ones(7) / 7, "same")
+            again = self.read(soft, float(np.percentile(soft, 99.5)) / 2.5, freq, top)
+            if again and again["what"].endswith("for a car"):
+                return again
+        if out and out["mod"] == "FSK" and out.pop("ms") < 600:
+            out.update(self.shifts(freq - lo))
+        return out
+
+    def read(self, e, cut, freq, top):
+        """The keying of a burst, from its strength over time."""
         on = np.r_[False, e > cut, False].astype(np.int8)
         edge = np.flatnonzero(np.diff(on))
         rise_at, fall_at = edge[0::2], edge[1::2]
-        us = 1e6 * self.step / fs
+        us = 1e6 * self.step / self.fs
+        if len(rise_at) > 8:                                # a weak signal has splinters: mend its pulses where they are clearly longer
+            crumb = np.median(fall_at - rise_at) / 5
+            if crumb * 5 * us >= self.SHORT:
+                keep = rise_at[1:] - fall_at[:-1] >= crumb
+                rise_at, fall_at = rise_at[np.r_[True, keep]], fall_at[np.r_[keep, True]]
+                keep = fall_at - rise_at >= crumb
+                rise_at, fall_at = rise_at[keep], fall_at[keep]
         pulses = (fall_at - rise_at) * us
         if not len(pulses) or pulses.sum() < 400:
             return None                                     # a click, not a transmission
@@ -740,8 +765,41 @@ class Bursts:
             f = self.wobble()
             out["mod"] = "FSK" if f > 8e3 else "Carrier"
             out["text"] = f"{total:.0f} ms, {len(pulses)} part{'s' * (len(pulses) > 1)}" + (f", shifts about {f / 1e3:.0f} kHz" if f > 8e3 else "")
+            out["ms"] = total
             return out
         out.update(self.keying(pulses, gaps, total))
+        return out
+
+    def shifts(self, offset):
+        """How a frequency-keyed burst is coded: "wake" for a long even start signal, "coded" for a message in Manchester code,
+        "key" for the one after the other."""
+        x, fs = np.concatenate(self.iq), self.fs
+        f = np.fft.fftfreq(4096, 1 / fs)
+        p = self.power(x) * (np.abs(f - offset) < 150e3)
+        p = p * (p > p.max() / 30)
+        x = x * np.exp(-2j * np.pi * float((f * p).sum() / p.sum()) / fs * np.arange(len(x)))      # its middle, between the two tones
+        n = max(int(fs / 200e3), 2)
+        x = np.convolve(x, np.ones(n) / n, "same")
+        e = np.convolve(np.abs(x) ** 2, np.ones(n * 4) / (n * 4), "same")
+        on = np.flatnonzero(e > np.percentile(e, 99) / 8)
+        out = {"wake": False, "coded": False, "key": False}
+        for part in np.split(on, np.flatnonzero(np.diff(on) > fs * 0.005) + 1):       # one burst can hold several, with short silences
+            if len(part) < 100 * n:
+                continue
+            y = x[part]
+            d = np.convolve(np.angle(y[1:] * np.conj(y[:-1])), np.ones(n) / n, "valid")
+            runs = np.diff(np.flatnonzero(np.diff(d > (np.percentile(d, 90) + np.percentile(d, 10)) / 2))) * 1e6 / fs
+            if len(runs) < 80:
+                continue
+            unit = float(np.median(runs[runs < 1.5 * np.percentile(runs, 20)]))
+            if not 20 <= unit <= 300:
+                continue
+            one, two = np.abs(runs / unit - 1) < 0.4, np.abs(runs / unit - 2) < 0.4
+            if len(runs) >= 300 and 25 <= 1000 * len(part) / fs <= 150 and one.mean() > 0.97:
+                out["wake"] = True
+            elif two.mean() > 0.1 and (one | two).mean() > 0.95:
+                out["coded"] = True
+                out["key"] = out["key"] or out["wake"]
         return out
 
     def wobble(self):
@@ -751,6 +809,15 @@ class Bursts:
         k = np.fft.fftfreq(len(spec), 1 / self.fs)
         hot = k[spec > spec.max() / 30]
         return float(hot.max() - hot.min()) / 2 if len(hot) > 3 else 0.0
+
+    @staticmethod
+    def wakes(pulses, gaps):
+        """100 even pulses to wake a sleeping receiver, of which some may be damaged, and a message with pulses twice as long."""
+        unit = float(np.median(pulses))
+        if len(pulses) < 130 or unit < Bursts.SHORT:
+            return False
+        even = (np.abs(pulses[:-1] / unit - 1) < 0.35) & (np.abs(gaps / unit - 1) < 0.5)
+        return bool(np.convolve(even, np.ones(100), "valid").max() >= 88 and np.sum(np.abs(pulses / unit - 2) < 0.5) >= 8)
 
     @staticmethod
     def keying(pulses, gaps, total):
@@ -777,8 +844,20 @@ class Bursts:
         best = max(set(texts), key=lambda v: (texts.count(v), len(v)))
         n = len(best)
         code = f"{int(best, 2):0{(n + 3) // 4}X}"
-        what = "Remote, fixed code" if 11 <= n <= 33 and texts.count(best) > 1 else "Remote, rolling code" if 60 <= n <= 80 else "Unknown remote or sensor"
-        return {"what": what, "text": f"{n} bits {code}, sent {texts.count(best)} time{'s' * (texts.count(best) > 1)}. {head}"}
+        two = by_pulse or by_gap
+        v = np.concatenate([p for p, _ in words]) if by_pulse else inner
+        off = np.minimum(np.abs(v - two[0]) / two[0], np.abs(v - two[1]) / two[1])      # a real sender has two lengths, noise has all sorts
+        fast = float(np.median(pulses)) < Bursts.SHORT
+        few = min(best.count("0"), best.count("1"))             # a code that is nearly all ones or zeros holds nothing
+        real = not fast and few > 2 and np.mean(off < 0.35) > 0.75
+        what = "Unknown remote or sensor"
+        if real and 11 <= n <= 33 and texts.count(best) > 1:
+            what = "Remote, fixed code"
+        elif real and 60 <= n <= 80:
+            what = "Remote, rolling code"
+        elif Bursts.wakes(pulses, gaps):
+            what = "Remote, probably for a car"
+        return {"what": what, "bits": n, "times": texts.count(best), "odd": fast, "text": f"{n} bits {code}, sent {texts.count(best)} time{'s' * (texts.count(best) > 1)}. {head}"}
 
 
 class SubGhz(Piped):
@@ -789,6 +868,8 @@ class SubGhz(Piped):
         super().__init__()
         self.freq, self.fs = 433920000, 1200000
         self.bursts, self.held, self.known_at = Bursts(), [], 0.0
+        self.shifted = []                       # frequency-keyed bursts of the last seconds
+        self.recent, self.noise = [], None      # unknown signals of the last half minute, and the line that interference goes into
 
     def command(self):
         return ["rtl_433", "-r", "cu8:-", "-s", str(self.fs), "-f", str(int(self.freq)), "-F", "json", "-M", "level"]
@@ -800,11 +881,72 @@ class SubGhz(Piped):
         t = time.time()
         for b in self.bursts.feed(raw, lo, fs):
             self.held.append((t, now(), b))
+            if b.get("wake") or b.get("coded"):
+                self.shifted = [v for v in self.shifted if t - v[0] < 5] + [(t, b)]
         while self.held and t - self.held[0][0] > 1.2:          # give rtl_433 time to name it first
             at, when, b = self.held.pop(0)
+            if self.car_key(at, b):
+                b["what"] = "Remote, probably for a car"
             if abs(self.known_at - at) > 1.5:
-                self.add((when, b["what"], f"{b['freq'] / 1e6:.3f}", "", "", b["text"], b["mod"], f"{b['snr']:.0f} dB"))
-                self.note = f"{len(self.log)} signals, last: {b['what'].lower()} on {b['freq'] / 1e6:.3f} MHz"
+                self.sort_out(at, when, b)
+
+    def car_key(self, at, b):
+        """Whether a burst belongs to a wake-up signal with a message right after it. Tyre and weather sensors send the message alone."""
+        if not (b.get("wake") or b.get("coded")):
+            return False
+        near = [(t, v) for t, v in self.shifted if abs(t - at) < 1 and abs(v["freq"] - b["freq"]) < 150e3]
+        return any(v["key"] for _, v in near) or any(w["wake"] and v["coded"] and 0 < t - s < 0.8 for s, w in near for t, v in near)
+
+    def sort_out(self, t, when, b):
+        """A line for one signal that rtl_433 didn't name, or one line for all of a constant stream that nobody meant as a message."""
+        g = self.noise
+        if g and (t - g["last"] > 120 or g["tuned"] != self.freq):
+            g = self.noise = None
+        self.recent = [r for r in self.recent if t - r[0] < 30 and r[4] == self.freq]
+        unknown = "bits" in b and not b["what"].startswith("Remote")
+        if g and unknown and b["snr"] < g["best"] + 10 and (b["odd"] or b["times"] < 2 and abs(b["freq"] - g["f"]) < 15e3):
+            self.fold(t, when, [b])
+            return
+        key = self.number()
+        self.add((when, b["what"], f"{b['freq'] / 1e6:.3f}", "", "", b["text"], b["mod"], f"{b['snr']:.0f} dB"), key)
+        self.note = f"{len(self.log)} signals, last: {b['what'].lower()} on {b['freq'] / 1e6:.3f} MHz"
+        if not unknown:
+            return
+        self.recent.append((t, when, key, b, self.freq))
+        odd = [r for r in self.recent if r[3]["odd"]]
+        near = [r for r in self.recent if abs(r[3]["freq"] - b["freq"]) < 15e3]
+        some = odd if len(odd) >= 3 else near if len(near) >= 5 and len({r[3]["bits"] for r in near}) >= 4 else []     # one sender repeats itself
+        if some:
+            keys = {r[2] for r in some}
+            with self.lock:
+                left = [(k, row) for k, row in zip(self.ids, self.log) if k not in keys]
+                gone = {id(row) for k, row in zip(self.ids, self.log) if k in keys}
+                self.ids, self.log = deque((k for k, _ in left), HEARD), deque((row for _, row in left), HEARD)
+                self.fresh = deque((x for x in self.fresh if id(x[1]) not in gone), 5000)
+            self.recent = [r for r in self.recent if r[2] not in keys]
+            self.fold(t, when, [r[3] for r in some], some[0][1])
+
+    def fold(self, t, when, some, since=None):
+        """Count signals in the line for interference, which stays on top while it goes on."""
+        g, new = self.noise, not self.noise
+        if new:
+            f = [b["freq"] for b in some]
+            g = self.noise = dict(id=self.number(), n=0, since=since or when, tuned=self.freq, lo=min(f), hi=max(f), best=-99.0,
+                                  f=max(f, key=lambda v: sum(abs(v - x) < 5e3 for x in f)))
+        for b in some:
+            g["n"], g["best"] = g["n"] + 1, max(g["best"], b["snr"])
+            g["lo"], g["hi"] = min(g["lo"], b["freq"]), max(g["hi"], b["freq"])
+        g["last"] = t
+        lo, hi = f"{g['lo'] / 1e6:.3f}", f"{g['hi'] / 1e6:.3f}"
+        row = (when, "Probably interference", f"{g['f'] / 1e6:.3f}", "", "", f"{g['n']} pieces since {g['since']}" + (f", {lo} to {hi} MHz" if lo != hi else ""),
+               "OOK", f"{g['best']:.0f} dB")
+        with self.lock:
+            left = [(k, r) for k, r in zip(self.ids, self.log) if k != g["id"]]
+            self.ids, self.log = deque([g["id"], *(k for k, _ in left)], HEARD), deque([row, *(r for _, r in left)], HEARD)
+            if new:
+                self.fresh.append((time.time(), row))           # once in the history, not every time it grows
+            self.changed += 1
+        self.note = f"{len(self.log)} lines. Probably interference on {row[2]} MHz: {g['n']} pieces so far"
 
     def line(self, s):
         d = json.loads(s)

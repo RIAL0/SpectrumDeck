@@ -2,6 +2,7 @@ import ctypes as C
 import gzip
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -1289,6 +1290,151 @@ class Unknown(unittest.TestCase):
         self.assertEqual(got[0]["what"], "Remote, fixed code")
         self.assertAlmostEqual(got[0]["freq"], 434.0e6, delta=2000)
         self.assertRegex(got[0]["text"], r"sent 6 times.* 3[4-6]0/10[4-6]0 us pulses")
+
+    @staticmethod
+    def rolling(te=400):
+        """The way many car and garage remotes send: a preamble, a pause and 66 bits, once."""
+        on = [(1, te), (0, te)] * 12
+        on[-1] = (0, 10 * te)
+        for b in RNG.integers(0, 2, 66):
+            on += [(1, te), (0, 2 * te)] if b else [(1, 2 * te), (0, te)]
+        return np.concatenate([np.full(int(us * 1.2), float(v)) for v, us in on])
+
+    def test_rolling_code_remote(self):
+        for te in (100, 200, 400):
+            got = self.heard(self.carrier(self.rolling(te), 80e3))
+            self.assertEqual([g["what"] for g in got], ["Remote, rolling code"], te)
+
+    @staticmethod
+    def car(te=300):
+        """The shape of a car key's signal, with made-up bits: 215 even pulses to wake the car, then the message in Manchester. Twice."""
+        half = "10" * 215 + "".join("10" if b else "01" for b in np.random.default_rng(3).integers(0, 2, 90))
+        word = np.repeat(np.array([float(c) for c in half]), int(te * 1.2))
+        return np.concatenate([word, np.zeros(12000), word])
+
+    def test_car_remote(self):
+        env = self.car()
+        noise = RNG.normal(size=(len(env), 2)) @ (1, 1j)
+        for level, hiss in ((0.4, 0.001), (0.4, 0.05), (0.1, 0.015)):
+            x = self.carrier(env, 80e3) * level / 0.4 + hiss * noise
+            got = self.heard(x)
+            self.assertEqual([g["what"] for g in got], ["Remote, probably for a car"], (level, hiss, got))
+            self.assertIn("sent 2 times", got[0]["text"])
+            self.assertFalse(got[0]["odd"])
+        one = env[:len(env) // 2 - 6000]
+        same = 0.05 * np.exp(2j * np.pi * 80e3 * np.arange(409600 + len(one)) / 1200000)       # a steady carrier on the very same frequency
+        same[204800:204800 + len(one)] += self.carrier(one, 80e3)
+        b, raw, got = signals.Bursts(), to_raw(same), []
+        for k in range(0, len(raw) // 102400 * 102400, 102400):
+            got += b.feed(raw[k:k + 102400].tobytes(), 433.92e6, 1200000)
+        self.assertEqual([g["what"] for g in got], ["Remote, probably for a car"])
+
+    def test_car_remote_that_shifts_its_frequency(self):
+        def keyed(runs, fs=2400000, unit=52):
+            f = np.concatenate([np.full(int(round(n * unit * fs / 1e6)), 40e3 if i % 2 else -40e3) for i, n in enumerate(runs)])
+            return 0.4 * np.exp(2j * np.pi * np.cumsum(f - 300e3) / fs)
+        bits = np.random.default_rng(5).integers(0, 2, 110)
+        half = "10" * 15 + "".join("10" if b else "01" for b in bits)
+        frame = keyed([len(list(g)) for _, g in itertools.groupby(half)])
+        gap, quiet = np.zeros(4300), np.zeros(140000)
+        message = np.concatenate([frame, gap, frame, gap, frame])
+        wake = keyed([1] * 845)
+        def names(*parts):
+            s, out = signals.SubGhz(), []
+            s.fs, s.freq, clock_ = 2400000, 433.92e6, [1000.0]
+            x = np.concatenate([np.zeros(409600), *parts, np.zeros(5000000)])
+            x = x + 0.01 * (RNG.normal(size=(len(x), 2)) @ (1, 1j))
+            raw = to_raw(x)
+            with mock.patch.object(s, "push"), mock.patch.object(signals.time, "time", lambda: clock_[0]):
+                for k in range(0, len(raw) // 102400 * 102400, 102400):
+                    clock_[0] += 51200 / 2400000
+                    s.feed(raw[k:k + 102400].tobytes(), 434.22e6, 2400000)
+            return [r[1] for r in s.rows()]
+        self.assertEqual(names(wake, quiet, message, quiet, wake, quiet, message), ["Remote, probably for a car"] * 4)
+        for part in (wake[90000:], wake):                       # joined into one line, or with its start missing
+            got = names(part, np.zeros(60000), message[:22000])
+            self.assertEqual(set(got), {"Remote, probably for a car"} if part is wake else {"Unknown signal"})
+        self.assertEqual(names(message, quiet, message), ["Unknown signal"] * 2)            # a tyre or weather sensor
+        self.assertEqual(names(wake), ["Unknown signal"])
+        noise = 0.4 * np.exp(2j * np.pi * np.cumsum(np.repeat(RNG.choice([-40e3, 40e3], 900), 120)) / 2400000)
+        self.assertNotIn("Remote, probably for a car", names(noise, quiet, noise))
+
+    def test_damaged_car_remote(self):
+        env = self.car()
+        for k, n in ((0, 360), (0, 290), (40000, 8000), (90000, 60), (100000, 100)):        # its start clipped, a hole, or a pulse cut in two
+            x = env.copy()
+            x[k:k + n] = 0
+            got = self.heard(self.carrier(x, 80e3))
+            self.assertEqual({g["what"] for g in got}, {"Remote, probably for a car"}, (k, n))
+        self.assertEqual(signals.split_two([60] + [300] * 260 + [590] * 27)[:2], (300, 590))
+        self.assertEqual(signals.split_two([350] * 24 + [1050])[:2], (350, 1050))
+        self.assertIsNone(signals.split_two([300] * 200 + [900]))
+
+    def test_splinters_are_mended(self):
+        bits, on = f"{0xA5C3F1:024b}", []
+        for _ in range(6):
+            for b in bits:
+                on += [(1, 1050), (0, 350)] if b == "1" else [(1, 350), (0, 1050)]
+            on += [(1, 350), (0, 10850)]
+        env = np.concatenate([np.full(int(us * 1.2), float(v)) for v, us in on])
+        for k in range(2000, len(env), 9000):
+            env[k:k + 14] = 1 - env[k:k + 14]                           # specks of noise in the pulses and between them
+        got = self.heard(self.carrier(env, 80e3))
+        self.assertEqual([g["what"] for g in got], ["Remote, fixed code"])
+        self.assertRegex(got[0]["text"], r"3[3-6]0/10[3-6]0 us pulses")
+        from spectrumdeck import kinds
+        self.assertEqual(kinds.radio("Remote, probably for a car", ""), "key-round")
+
+    def test_chopped_noise_is_no_remote(self):
+        env = np.repeat(RNG.random(8000) < 0.3, 12).astype(float)       # 10 us pieces at random
+        for n in (61, 28, 66, 200):                                     # 60 to 80 bits used to be enough for a remote
+            on = np.flatnonzero(np.diff(env) > 0)[n]
+            for g in self.heard(self.carrier(env[:on], 80e3)):
+                self.assertFalse(g["what"].startswith("Remote"), g)
+                self.assertTrue(g.get("odd", True), g)
+        k = signals.Bursts.keying
+        self.assertEqual(k(np.array([350.0] * 27 + [1050] + [350.0] * 27 + [1050]), np.array([350.0] * 27 + [9000] + [350.0] * 27), 90)["what"][:7], "Unknown")
+        word = [70.0] * 13 + [580.0]                                    # nearly empty and very fast, though repeated
+        got = k(np.array(word * 5), np.array((([60.0] * 13 + [4000.0]) * 5)[:-1]), 2000)
+        self.assertEqual((got["what"], got["odd"], got["times"]), ("Unknown remote or sensor", True, 5))
+
+    def test_remote_in_the_middle_of_noise(self):
+        x = np.repeat(RNG.random(60000) < 0.3, 12) * 0.12 * np.exp(2j * np.pi * -150e3 * np.arange(720000) / 1200000)
+        r = self.carrier(self.rolling(), 80e3)
+        x[200000:200000 + len(r)] += r
+        self.assertIn("Remote, rolling code", [g["what"] for g in self.heard(x)])
+
+    def test_interference_is_one_line(self):
+        s = signals.SubGhz()
+        s.freq = 868300000
+        def odd(f=867.828e6, bits=8, **k):
+            return dict(dict(what="Unknown remote or sensor", freq=f, snr=9.0, text=f"{bits} bits", mod="OOK", bits=bits, times=1, odd=True), **k)
+        for i in range(2):
+            s.sort_out(1000 + i, f"10:00:0{i}", odd())
+        self.assertEqual([r[1] for r in s.rows()], ["Unknown remote or sensor"] * 2)            # a single one stays what it is
+        for i in range(2, 40):
+            s.sort_out(1000 + i, f"10:00:{i:02}", odd(867.7e6 + i * 1e4, 8 + i))
+        self.assertEqual(len(s.rows()), 1)
+        self.assertEqual(s.rows()[0][1:3], ("Probably interference", "867.828"))
+        self.assertIn("40 pieces since 10:00:00, 867.720 to 868.090 MHz", s.rows()[0][5])
+        self.assertEqual([r[1] for _, r in s.fresh], ["Probably interference"])                 # once in the history
+        key = s.keys()[0]
+        real = [odd(what="Remote, rolling code", bits=66, odd=False), odd(what="Remote, fixed code", bits=24, times=4, odd=False), odd(868.4e6, 40, odd=False),
+                odd(867.83e6, 40, times=3, odd=False), odd(snr=25.0), dict(what="Unknown signal", freq=867.828e6, snr=9.0, text="3 parts", mod="FSK")]
+        for i, b in enumerate(real):                            # what may be real keeps its own line, also now
+            s.sort_out(1041 + i, "10:01:00", b)
+            self.assertEqual(len(s.rows()), 2 + i, b)
+        s.sort_out(1050, "10:01:10", odd())
+        self.assertEqual((s.keys()[0], len(s.rows()), len(set(s.keys()))), (key, 7, 7))
+        self.assertTrue(all(len(r) == len(s.columns) for r in s.rows()))
+        s.sort_out(1300, "10:05:00", odd())                     # it had stopped
+        self.assertEqual(len(s.rows()), 8)
+
+    def test_one_sender_is_not_interference(self):
+        s = signals.SubGhz()
+        for i in range(12):                                     # the same button, pressed again and again
+            s.sort_out(1000 + 2 * i, "10:00:00", dict(what="Unknown remote or sensor", freq=433.92e6, snr=20.0, text="40 bits", mod="OOK", bits=40, times=2, odd=False))
+        self.assertEqual(len(s.rows()), 12)
 
     def test_frequency_keyed(self):
         f = np.repeat(RNG.choice([-30e3, 30e3], 300), 240)
@@ -2649,8 +2795,8 @@ class Window(unittest.TestCase):
         for b in w.tabs.values():
             b.ensurePolished()
             self.assertLessEqual(b.need() + 2, b.width(), b.text())
-        self.assertEqual([b.text() for b in w.tabs.values()][:3] + [w.tabs[2].text()], ["Main (Esc)", "Int.Rdo (;)", "Wi-Fi (F1)", "LoRa (F12)"])
-        self.assertEqual(w.tabs[12].text(), "Int.Rdo (;)")
+        self.assertEqual([b.text() for b in w.tabs.values()][:3] + [w.tabs[2].text()], ["Main (Esc)", "Int.Rdo (`)", "Wi-Fi (F1)", "LoRa (F12)"])
+        self.assertEqual(w.tabs[12].text(), "Int.Rdo (`)")
         w.hide()
         went = []
 
@@ -2661,7 +2807,7 @@ class Window(unittest.TestCase):
         with mock.patch.object(w, "go_tab", go):
             for n in range(12):
                 QTest.keyClick(w, K(K.Key_F1.value + n))
-            QTest.keyClick(w, K.Key_Semicolon)
+            QTest.keyClick(w, K.Key_QuoteLeft)
             self.assertEqual(went, [k for _, k in TABS[2:]] + [12])
             QTest.keyClick(w, K.Key_Y)
             QTest.keyClick(w, K.Key_Y)                              # before Main is the last one
@@ -3400,6 +3546,95 @@ class Window(unittest.TestCase):
             self.assertTrue(s.panel.isHidden())
         s.close_page()
 
+    def test_band_sweep_details_open_with_enter(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s = self.w, self.w.sig
+        w.go_tab(5)
+        s.halt()
+        s.close_facts()
+        t0 = time.time()
+        def found(f):
+            return {"f": f, "bw": 12e3, "db": 20.0, "best": 20.0, "level": -50.0, "count": 5, "first": t0, "last": t0, "up": 20.0, "on": True}
+        real = s.swept.rows
+        try:
+            s.swept.seen = [found(430e6 + 1e5 * i) for i in range(30)]
+            with mock.patch.object(s.swept, "rows", lambda listed, before=None: [[f"{v['f'] / 1e6:.3f}"] + ["x"] * (len(s.swept.columns) - 1) for v in s.swept.seen]):
+                s.fill_sweep()
+                t = s.current_table()
+                QTest.keyClick(w, Qt.Key.Key_Return)
+                self.assertTrue(s.panel.isHidden())                 # nothing picked yet
+                QTest.keyClick(w, Qt.Key.Key_Down)
+                self.assertEqual(s.row_key, history.sweep_key(430e6))
+                self.assertTrue(s.panel.isHidden())
+                s.row_clicked(2, 0)
+                self.assertTrue(s.panel.isHidden())
+                self.assertEqual(s.whose()[:2], ("Band sweep", history.sweep_key(430.2e6)))     # T still opens the comment
+                QTest.keyClick(w, Qt.Key.Key_Return)
+                self.assertFalse(s.panel.isHidden())
+                s.fill_sweep()
+                self.assertFalse(s.panel.isHidden())
+                QTest.keyClick(w, Qt.Key.Key_Return)
+                self.assertTrue(s.panel.isHidden())
+                self.assertEqual(s.row_key, history.sweep_key(430.2e6))                         # still picked
+                s.fill_sweep()
+                self.assertTrue(s.panel.isHidden())
+                s.swept.seen = [found(420e6 + 1e5 * i) for i in range(20)] + s.swept.seen       # new ones above it
+                s.fill_sweep()
+                at, bar = t.currentRow(), t.verticalScrollBar()
+                self.assertEqual(at, 22)
+                self.assertTrue(bar.value() <= at < bar.value() + bar.pageStep(), (at, bar.value(), bar.pageStep()))
+        finally:
+            s.swept.seen = []
+            s.swept.rows = real
+            s.close_page()
+
+    def test_sweep_above_the_sdr_needs_a_hackrf(self):
+        from spectrumdeck import signals_ui
+        s = self.w.sig
+        with mock.patch.object(signals_ui.devices, "usb_has", lambda *a: False):
+            s.sweep(2.4e9, 2.5e9)
+        self.assertIn("HackRF", s.message)
+        s.message = ""
+
+    def test_space_listens(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s = self.w, self.w.sig
+        heard = []
+        with mock.patch.object(s, "tune", heard.append), mock.patch.object(w, "toggle_scan", lambda: heard.append("scan")), mock.patch.object(s, "visit", heard.append):
+            w.go_tab(5)
+            s.halt()
+            s.swept_rows = [{"f": 433.92e6}, {"f": 434.42e6}]
+            s.row_key = None
+            QTest.keyClick(w, Qt.Key.Key_Space)
+            self.assertEqual(heard, [])
+            self.assertIn("Pick a row", s.message)
+            s.row_key = history.sweep_key(434.42e6)
+            QTest.keyClick(w, Qt.Key.Key_Space)
+            self.assertEqual(heard, [434.42e6])
+            w.go_tab(11)
+            s.halt()
+            s.src = s.finder
+            s.listed, s.row_key = ["a", "b"], "b"
+            with mock.patch.dict(s.finder.seen, {"b": {"f": 148.5e6}}):
+                QTest.keyClick(w, Qt.Key.Key_Space)
+            self.assertEqual(heard[1:], [148.5e6])
+            w.go_tab(12)
+            s.halt()
+            s.listed, s.row_key = ["http://a.example/"], "http://a.example/"
+            with mock.patch.object(s, "pick"):
+                QTest.keyClick(w, Qt.Key.Key_Space)
+                self.assertEqual(heard[2:], ["http://a.example/"])
+                with mock.patch.object(type(s.far), "now", "http://a.example/"):
+                    QTest.keyClick(w, Qt.Key.Key_Space)
+            w.go_tab(6)
+            QTest.keyClick(w, Qt.Key.Key_Space)             # nothing to listen to in ADS-B
+            self.assertEqual(len(heard), 3)
+            w.go_tab(None)
+            QTest.keyClick(w, Qt.Key.Key_Space)
+            self.assertEqual(heard[3:], ["scan"])
+
     def test_arrow_keys_in_ais(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
@@ -3487,6 +3722,8 @@ class Window(unittest.TestCase):
         s.row_clicked(0, 0)
         tab, key, _ = s.whose()
         self.assertEqual(tab, "Band sweep")
+        self.assertTrue(s.panel.isHidden())
+        s.toggle_facts()
         self.assertFalse(s.panel.isHidden())
         self.assertTrue(w.history.set_comment(tab, key, "x", "gate remote"))
         self.assertEqual(w.about(float(key) * 1e6), "gate remote")

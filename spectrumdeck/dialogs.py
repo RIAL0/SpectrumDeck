@@ -222,7 +222,7 @@ def open_table(path):
 
 class KeyButton(QPushButton):
     """A button that shows its shortcut key, as in "Lists (L)", a little smaller than its name."""
-    KEY = re.compile(r"(.+) (\((?:[A-Z?,;/]|F\d+|Esc|Enter|Space|Ctrl\+Enter)\))")
+    KEY = re.compile(r"(.+) (\((?:[A-Z?,`/]|F\d+|Esc|Enter|Space|Ctrl\+Enter)\))")
     SMALLER, GAP = 3, 4                     # pixels
     CHECKED = "#1a1206"                     # the words on a lit button
 

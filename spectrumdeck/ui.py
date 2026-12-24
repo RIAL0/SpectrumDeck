@@ -55,13 +55,15 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>B</b></td><td>the decoder for this channel, or the last tab you used. <b>B</b> again comes back</td></tr>
 <tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
 <tr><td><b>F</b></td><td>full screen</td></tr>
-<tr><td><b>F1 to F12</b></td><td>the tabs from Wi-Fi to LoRa, from anywhere. <b>;</b> opens Int.Rdo, internet radio. <b>Esc</b> goes back to Main</td></tr>
+<tr><td><b>F1 to F12</b></td><td>the tabs from Wi-Fi to LoRa, from anywhere. <b>`</b> opens Int.Rdo, internet radio. <b>Esc</b> goes back to Main</td></tr>
 <tr><td><b>Y / U</b></td><td>the tab to the left / right</td></tr></table>
 <p>Click the top half of a digit in the big frequency to raise it, the bottom half to lower it, or scroll on it.
 Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
 <p>In the other tabs: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
 <b>Esc</b> goes back to the main screen. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
 download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
+In Band sweep, Finder, ACARS, Satellites and Int.Rdo, <b>Space</b> listens to the picked row, like a double-click.
+In Band sweep, <b>Enter</b> opens and closes the details of the picked row.
 <b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. Click a column's name to sort by it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.
 In the Int.Rdo tab, <b>Enter</b> listens or disconnects, <b>S</b> changes between receivers and stations, and <b>/</b> finds one by name.
@@ -809,7 +811,7 @@ class FreqLabel(QLabel):
 
 TABS = (("Main", None), ("Int.Rdo", 12), ("Wi-Fi", 0), ("BT", 1), ("ADS-B", 6), ("ATC", 7), ("AIS", 8), ("Satellites", 10), ("GPS", 9), ("Sub-GHz", 4),
         ("Band sweep", 5), ("Finder", 11), ("APRS", 3), ("LoRa", 2))       # the top row, with SignalsPage's tab numbers
-TAB_KEYS = {None: "Esc", 12: ";", **{k: f"F{i}" for i, (_, k) in enumerate(TABS[2:], 1)}}
+TAB_KEYS = {None: "Esc", 12: "`", **{k: f"F{i}" for i, (_, k) in enumerate(TABS[2:], 1)}}
 
 
 class MainWindow(QMainWindow):
@@ -1890,7 +1892,7 @@ class MainWindow(QMainWindow):
             if not ev.isAutoRepeat():
                 self.go_tab(TABS[k - K.Key_F1 + 2][1])
             return
-        if k == K.Key_Semicolon and (self.pages.currentIndex() or not self.search.hasFocus()):
+        if k == K.Key_QuoteLeft and (self.pages.currentIndex() or not self.search.hasFocus()):
             if not ev.isAutoRepeat():
                 self.go_tab(12)
             return
@@ -1903,6 +1905,12 @@ class MainWindow(QMainWindow):
                 return
             if self.sig.tab == 12 and k in (K.Key_Return, K.Key_Enter):
                 self.sig.listen()
+            elif self.sig.tab == 5 and k in (K.Key_Return, K.Key_Enter):
+                if not ev.isAutoRepeat():
+                    self.sig.toggle_facts()
+            elif k == K.Key_Space:
+                if not ev.isAutoRepeat():
+                    self.sig.hear()
             elif self.sig.tab == 12 and k == K.Key_S:
                 self.sig.toggle_stations()
             elif self.sig.tab == 12 and k == K.Key_Slash:
@@ -1961,7 +1969,7 @@ class MainWindow(QMainWindow):
             self.move(-1 if k == K.Key_Up else 1)
         elif k in (K.Key_Left, K.Key_Right):
             self.nudge(-1 if k == K.Key_Left else 1)
-        elif k == K.Key_Space:
+        elif k == K.Key_Space and not ev.isAutoRepeat():       # held down in a tab to listen, it doesn't also start a scan here
             self.toggle_scan()
             self.b_scan.setChecked(bool(self.engine.scan))
         elif t == "[":

@@ -43,7 +43,7 @@ CHANNELS = [(re.compile(p, re.I), icon) for p, icon in (
 # what a sub-GHz message comes from, by the device's name and what it measures, as rtl_433 writes them
 RADIOS = [(re.compile(p, re.I), icon) for p, icon in (
     (r"tpms|tyre|\btire|tyreguard", "car"), (r"doorbell|activlink|quhwa", "bell"), (r"smoke|cavius", "flame"),
-    (r"car.?key|keyless", "key-round"), (r"leak|water.?meter|orion|neptune|hot.?rod|dialog3g|flowis", "droplet"),
+    (r"car.?key|keyless|probably for a car", "key-round"), (r"leak|water.?meter|orion|neptune|hot.?rod|dialog3g|flowis", "droplet"),
     (r"security(?!\+)|\bdsc\b|simplisafe|visonic|kerui|interlogix|chuango|yale|risco|\bpir\b|motion|contact|alarm", "siren"),
     (r"\b(power|energy|current|voltage) [a-z0-9]+ |efergy|currentcost|emontx|sparsnas|power.?meter|energy.?m|revolt|gridstream|blueline|cmr113", "zap"),
     (r"remote, |remote.?control|generic.?remote|fan.?remote|hcs[23]00|keeloq|flor-?s|somfy|secplus|security\+|megacode|markisol|rojaflex|proflame"
