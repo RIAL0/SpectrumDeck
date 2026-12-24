@@ -318,7 +318,7 @@ Save table writes a CSV of the list you see, to a new file each time. A 2.4 or 5
 
 ## History
 
-SpectrumDeck remembers what it hears between sessions: networks, Bluetooth devices, aircraft, ships, ACARS, airband and Main channels, Sub-GHz devices, Band sweep signals, Finder signals, GPS satellites, APRS and LoRa. The details of a signal then show when it was first heard ever, when its previous visit ended, and how often it came back. It counts as coming back after 10 minutes of silence. Band sweep's First heard column goes back to earlier sessions too.
+SpectrumDeck remembers what it hears between sessions: networks, Bluetooth devices, aircraft, ships, ACARS, airband and Main channels, Sub-GHz devices, Band sweep signals, Finder signals, GPS satellites, APRS and LoRa. The details of a signal then show when it was first heard ever, when its previous visit ended, and how often it came back. It counts as coming back after 10 minutes of silence. Band sweep's First heard column goes back to earlier sessions too. The pick list at the bottom left of each tab also opens with what you picked last.
 
 **Sorting.** Click a column's name to sort the list by it, click it again to reverse the order, and a third time for the tab's own order. A small triangle shows which column it is. Numbers and times sort by size, empty cells go last, and the order holds while new signals come in. Save table saves the rows in the order you see.
 

@@ -86,7 +86,13 @@ def main():
     app = QApplication(sys.argv[:1])
     app.setApplicationName("SpectrumDeck")
     app.setDesktopFileName("spectrumdeck")
+
+    def save():
+        with open(path + ".tmp", "w") as f:
+            json.dump(settings, f, indent=1)
+        os.replace(path + ".tmp", path)
     win = MainWindow(engine, args.channels, settings)
+    win.save_settings = save                    # a flat battery doesn't close the app first
     signal.signal(signal.SIGINT, lambda *_: win.close())
     signal.signal(signal.SIGTERM, lambda *_: win.close())
     keep = QTimer()
@@ -96,9 +102,7 @@ def main():
     win.showMaximized()
     code = app.exec()
     keep.stop()
-    with open(path + ".tmp", "w") as f:
-        json.dump(settings, f, indent=1)
-    os.replace(path + ".tmp", path)
+    save()
     engine.stop()
     engine.join(20)
     sys.exit(code)

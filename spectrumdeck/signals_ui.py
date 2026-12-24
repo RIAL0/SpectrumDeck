@@ -376,14 +376,15 @@ class SignalsPage(QWidget):
             return 6                            # lists made before these moved to the ADS-B tab
         return next((i for i, n in enumerate(self.TABS) if first == n), None)
 
-    def open(self, tab=None):
+    def open(self, tab=None, channel=True):
+        """channel: opened to decode the channel on the main screen, so its frequency goes before your last pick in the tab's list."""
         if self.win.pages.currentIndex():
             return
         e = self.win.engine
         self.back = (e.freq, e.mode, self.win.view.span)
         self.win.view.span = None
         self.win.pages.setCurrentIndex(1)
-        self.select(self.tab or 0 if tab is None else tab, e.freq)
+        self.select(self.tab or 0 if tab is None else tab, e.freq, channel)
 
     def close_page(self):
         if not self.win.pages.currentIndex():
@@ -399,7 +400,7 @@ class SignalsPage(QWidget):
         self.win.reveal()
         self.win.mark_tab()
 
-    def select(self, i, freq=None):
+    def select(self, i, freq=None, channel=True):
         self.halt()
         self.tab, self.picked, self.shown = i, None, -1
         self.win.mark_tab()
@@ -455,7 +456,11 @@ class SignalsPage(QWidget):
             old = 1
         if i == 12 and self.stationing and self.win.settings.get("stations_of") in items:
             old = items.index(self.win.settings["stations_of"])
-        self.opts.setCurrentIndex(next((k for k, f in enumerate(near) if freq and abs(f - freq) < 1e5), old))
+        old = next((k for k, f in enumerate(near) if freq and abs(f - freq) < 1e5), old)
+        last = self.win.settings.get("picks", {}).get(self.list_name())
+        if last in items and not (channel and freq and self.tab_for(self.win.chan()) == i) and self.usable(i, items.index(last)):
+            old = items.index(last)
+        self.opts.setCurrentIndex(old)
         self.b_raw.setVisible(i in (2, 3, 4, 6, 8))
         self.b_mon.setVisible(i == 0)
         self.b_cap.setVisible(i == 0)
@@ -526,7 +531,24 @@ class SignalsPage(QWidget):
         one = [f"{label} only" for _, label in self.radios]
         return (["Both adapters together" if len(one) == 2 else "All adapters together"] + one) if len(one) > 1 else one
 
+    def list_name(self):
+        """What the tab's pick list is called in the settings. Int.Rdo and ADS-B each have two."""
+        return "Stations" if self.tab == 12 and self.stationing else "ACARS" if self.tab == 6 else self.TABS[self.tab]
+
+    def usable(self, i, k):
+        """Whether the band a list remembers can be received now: the SDR may be another one, or the HackRF unplugged."""
+        if i != 5:
+            return True
+        _, a, b = signals.SWEEPS[k]
+        return devices.usb_has(0x1d50, 0x6089) if b > 1766e6 else ch.RANGE[0] <= a and b <= ch.RANGE[1]
+
     def option(self):
+        """A pick from the list. The tab opens with it from now on."""
+        self.win.settings.setdefault("picks", {})[self.list_name()] = self.opts.currentText()
+        try:
+            self.win.save_settings()
+        except OSError:
+            pass                                    # a full disk: it is tried again when the app closes
         self.halt()
         self.swept = signals.SweepLog()
         self.begin()

@@ -816,6 +816,7 @@ TAB_KEYS = {None: "Esc", 12: "`", **{k: f"F{i}" for i, (_, k) in enumerate(TABS[
 
 class MainWindow(QMainWindow):
     fm_done = pyqtSignal(object)
+    save_settings = staticmethod(lambda: None)      # the start script knows the file
     fm_step = pyqtSignal(int)
 
     def __init__(self, engine, folder, settings):
@@ -1594,7 +1595,7 @@ class MainWindow(QMainWindow):
                 self.sig.select(tab)
         else:
             self.stop_scan()
-            self.sig.open(tab)
+            self.sig.open(tab, False)
         self.mark_tab()
 
     def mark_tab(self):

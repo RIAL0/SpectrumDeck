@@ -3589,6 +3589,38 @@ class Window(unittest.TestCase):
             s.swept.rows = real
             s.close_page()
 
+    def test_lists_remember_the_last_pick(self):
+        from spectrumdeck import signals_ui
+        w, s = self.w, self.w.sig
+        saved = []
+        w.go_tab(None)
+        self.addCleanup(w.settings.pop, "picks", None)
+        with mock.patch.object(w, "save_settings", lambda: saved.append(json.loads(json.dumps(w.settings["picks"])))), \
+                mock.patch.object(s, "tab_for", lambda c: None), mock.patch.object(signals_ui.devices, "usb_has", lambda *a: False):
+            for tab, k in ((5, 1), (4, 3), (10, 2), (11, 1), (2, 1)):
+                w.go_tab(tab)
+                want = s.opts.itemText(k)
+                s.opts.setCurrentIndex(k)
+                s.option()
+                self.assertEqual(saved[-1][s.TABS[tab]], want)
+                w.go_tab(None)
+                s.opts.clear()
+                w.go_tab(tab)                                   # each tab has its own
+                self.assertEqual(s.opts.currentText(), want)
+                w.go_tab(None)
+            w.settings["picks"]["Sub-GHz"] = "a band of an older version"
+            w.settings["picks"]["Band sweep"] = next(n for n, _, b in signals.SWEEPS if b > 1766e6)     # for a HackRF, which is unplugged
+            for tab in (4, 5):
+                w.go_tab(tab)
+                self.assertEqual(s.opts.currentIndex(), 0)
+                w.go_tab(None)
+            self.assertIn("Band sweep", w.settings["picks"])    # and is back when the HackRF is
+            w.settings["picks"]["Sub-GHz"] = signals_ui.ISM[1][0]
+        with mock.patch.object(s, "tab_for", lambda c: 4), mock.patch.object(w.engine, "freq", signals_ui.ISM[3][1]):
+            s.open(4)                                           # a channel on the main screen goes first
+            self.assertEqual(s.opts.currentIndex(), 3)
+            w.go_tab(None)
+
     def test_sweep_above_the_sdr_needs_a_hackrf(self):
         from spectrumdeck import signals_ui
         s = self.w.sig
