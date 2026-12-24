@@ -227,7 +227,9 @@ Small pictures in the lists show at a glance what you hear. They are for the scr
 | Tab | Picture | What it is based on |
 |---|---|---|
 | ADS-B, ACARS | flag and logo of the airline | the callsign, or the flight number in the message. The aircraft itself can be registered elsewhere |
+| ADS-B | type of aircraft: big (wide body), medium (small jets to a 737), small, helicopter, glider, balloon or drone | the Australian register for Australian aircraft, otherwise what the aircraft sends. Not all do |
 | AIS | flag of the country the ship is registered in | the first digits of its MMSI number |
+| AIS | kind of ship: cargo, tanker, passenger, sailing, fishing, tug or work boat, motorboat, rescue or police, navy | the type the ship sends |
 | Satellites | flag of the owner. A globe for what several countries share, and the EU flag for Europe's agencies | CelesTrak's satellite catalogue |
 | GPS | flag of the navigation system | GPS, GLONASS, Galileo and so on |
 | Int.Rdo, stations | flag of the country | the directory of stations |
@@ -237,7 +239,9 @@ Small pictures in the lists show at a glance what you hear. They are for the scr
 | ATC | tower, radar, weather, pilots among themselves (CTAF), and red for the emergency frequency | the channel's name in your list |
 | Sub-GHz | thermometer, weather, remote, car (tyre sensor), doorbell, alarm, meters and others | the device's name and what it measures |
 
-The flags come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence) and nearly all the icons from [Lucide](https://lucide.dev) (ISC licence). They come with the app. The countries of airlines and ships come from [Wikidata](https://www.wikidata.org) (CC0), and the borders that tell where a receiver is from [Natural Earth](https://www.naturalearthdata.com) (public domain).
+The flags come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence) and nearly all the icons from [Lucide](https://lucide.dev) (ISC licence). They come with the app. The countries of airlines and ships come from [Wikidata](https://www.wikidata.org) (CC0), and the borders that tell where a receiver is from [Natural Earth](https://www.naturalearthdata.com) (public domain). The types of Australian aircraft are worked out from the [Civil Aviation Safety Authority](https://www.casa.gov.au)'s aircraft register ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)): only the registration, class and model come with the app, no owners.
+
+Aircraft and ships have the same drawings on the map. An aircraft of unknown type is a normal plane there, and a ship of unknown type is a dot.
 
 The Logo column appears once you have pressed Get routes or Update routes, which also downloads the logos of over 200 airlines from [Soaring Symbols](https://github.com/soaring-symbols/soaring-symbols). They then work without internet. The logos are trademarks of the airlines. They only help you tell flights apart, are not in this repository, and are not covered by its licence. Drawing them needs the package `qt6-svg-plugins`, which most systems with Qt 6 already have.
 

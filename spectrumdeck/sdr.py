@@ -18,7 +18,8 @@ BLOCK_AT = {1200000: 51200, 2400000: 102400, 2000000: 81920}    # samples per bl
 
 
 class Audio(threading.Thread):
-    """Plays mono 48 kHz blocks through PulseAudio/PipeWire."""
+    """Plays mono 48 kHz blocks through PulseAudio/PipeWire. The output is only open while there is something to hear."""
+    IDLE = 2            # seconds of silence before it closes
 
     class Spec(C.Structure):
         _fields_ = [("format", C.c_int), ("rate", C.c_uint32), ("channels", C.c_uint8)]
@@ -50,19 +51,29 @@ class Audio(threading.Thread):
         lib.pa_simple_new.restype = C.c_void_p
         lib.pa_simple_write.argtypes = [C.c_void_p, C.c_char_p, C.c_size_t, C.c_void_p]
         lib.pa_simple_free.argtypes = [C.c_void_p]
-        h = None
+        h, heard, due = None, 0, 0
         while self.alive:
-            if h is None:
-                h = self._open(lib)
-                if h is None:
-                    time.sleep(2)
-                    self.q.clear()
-                    continue
+            if h and time.monotonic() - heard > self.IDLE:
+                lib.pa_simple_free(h)               # with nothing to play the output is let go, or the uConsole's speaker hisses all the time
+                h = None
             if not self.q:
                 self.ev.wait(0.5)
                 self.ev.clear()
                 continue
             b = self.q.popleft()
+            now = time.monotonic()
+            if b.count(0) != len(b):
+                heard = now
+            elif h is None:                         # silence takes as long as it would have played, for what plays from the internet
+                due = max(due, now) + len(b) / 2 / AUDIO_RATE
+                time.sleep(max(0, due - now))
+                continue
+            if h is None:
+                h, due = self._open(lib), 0
+                if h is None:
+                    time.sleep(2)
+                    self.q.clear()
+                    continue
             if lib.pa_simple_write(h, b, len(b), None) < 0:
                 lib.pa_simple_free(h)
                 h = None

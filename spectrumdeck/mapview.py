@@ -10,7 +10,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QShortcut
 from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QWidget
 
-from . import maps, routes
+from . import maps, routes, shapes
 from .dialogs import Box, fill, table
 
 TILE = 512
@@ -103,21 +103,6 @@ def draw_tile(got, z, x, y):
     return img, names
 
 
-NOSE = ((0, -10), (1.4, -7.5), (1.4, -2.6), (9.6, 3), (9.6, 5), (1.4, 2.8), (1, 6.8), (3.8, 8.8), (3.8, 10.2), (0, 9.3))      # half a plane, pointing up
-
-
-def plane(p, q, track, colour, size=1.0):
-    """A small aircraft at q, pointing the way it flies."""
-    p.save()
-    p.translate(q)
-    p.rotate(track)
-    p.scale(size, size)
-    p.setPen(QPen(QColor(0, 0, 0, colour.alpha() * 3 // 4), 1))
-    p.setBrush(colour)
-    p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in NOSE] + [QPointF(-x, y) for x, y in NOSE[-2:0:-1]]))
-    p.restore()
-
-
 def satellite(p, q, colour, size=1.0):
     """A small satellite at q: a body between two solar panels."""
     p.save()
@@ -142,6 +127,7 @@ class MapView(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win, self.points, self.me = win, [], None
+        self.shapes = {}                        # {key: a drawing of shapes.py}
         self.mark = ""                          # "plane" or "satellite". Anything else is drawn as a dot
         self.cx, self.cy, self.scale, self.auto = *maps.world(-37.81, 144.96), 512 * 2 ** 7.0, True
         self.tiles, self.want, self.grab, self.empty = OrderedDict(), [], None, "Positions appear here"
@@ -400,7 +386,7 @@ class MapView(QWidget):
         tags = []
         for q, name, *_ in shown:                             # these labels win over place names
             wide = fm.horizontalAdvance(name)
-            off = 11 if self.mark else 8
+            off = 12 if self.mark or self.shapes else 8
             for box in (QRectF(q.x() + off, q.y() - 19, wide, 16), QRectF(q.x() + off, q.y() + 3, wide, 16), QRectF(q.x() - off - wide, q.y() - 19, wide, 16),
                         QRectF(q.x() - off - wide, q.y() + 3, wide, 16)):
                 if name and 0 < box.left() and box.right() < w and not any(box.intersects(t) for t in taken):
@@ -436,8 +422,16 @@ class MapView(QWidget):
         for (q, name, track, age, key, _), box in zip(shown, tags):
             c = QColor(GREEN if key == self.pick else AMBER)
             c.setAlpha(255 if age < 30 else 110)
-            if self.mark == "plane" and track is not None:      # one without a heading yet stays a dot
-                plane(p, q, track, c, 1.25 if key == self.pick else 0.95)
+            shape = self.shapes.get(key, "")
+            if self.mark == "plane" and (track is not None or shape in shapes.FIXED):       # one without a heading yet stays a dot
+                shapes.draw(p, q, shape or "plane", c, 1.35 if key == self.pick else 1.05, 0 if shape in shapes.FIXED else track)
+            elif shape and self.mark != "plane":                # a ship, with a line the way it goes
+                big = 1.15 if key == self.pick else 0.85
+                if track is not None:
+                    r = math.radians(track)
+                    p.setPen(QPen(c, 2))
+                    p.drawLine(q, QPointF(q.x() + 24 * big * math.sin(r), q.y() - 24 * big * math.cos(r)))
+                shapes.draw(p, q, shape, c, big)
             elif self.mark == "satellite":
                 satellite(p, q, c, 1.1 if key == self.pick else 0.8 if len(shown) <= 60 else 0.5)
             else:
@@ -707,6 +701,7 @@ class RouteBox(Box):
         dots = [(f"{code} {city}", *t["line"][k], None, 0, code, None) for (city, code, *_), k in zip(self.stops, t["stops"])]
         if t["behind"] is not None:
             dots.append((a.get("name", ""), *t["line"][t["behind"]], a.get("track"), time.time() - a["t"], self.key, None))
+        self.map.shapes = {self.key: self.sig.adsb.shape(self.key)}
         self.map.points, self.map.pick, self.map.close = dots, self.key, []
         if how:
             kind, k, km = how

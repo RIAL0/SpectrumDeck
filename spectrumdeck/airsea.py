@@ -7,7 +7,7 @@ import numpy as np
 from scipy import signal
 
 from .dsp import Fir
-from . import routes
+from . import routes, shapes
 from .names import airline, registration, ship
 from .signals import Source, clock
 
@@ -53,6 +53,10 @@ class Tracks(Source):
         """[(label, lat, lon, heading, age, key, line ahead)] for the map."""
         t = time.time()
         return [(v.get("name") or self.label(v["id"]), v["lat"], v["lon"], v.get("track"), t - v["t"], v["id"], None) for v in self.items() if "lat" in v]
+
+    def shapes(self):
+        """{key: which drawing of shapes.py it gets on the map}. Without the ones whose kind isn't known."""
+        return {k: s for k in self.keys() if (s := self.shape(k))}
 
     @staticmethod
     def label(key):
@@ -241,6 +245,15 @@ class Adsb(Tracks):
                 a["emergency"] = {1: "General", 2: "Medical", 3: "Low fuel", 4: "No radio", 5: "Unlawful interference",
                                   6: "Downed"}.get(e, "Yes")
 
+    def shape(self, key):
+        return shapes.aircraft(key, self.seen.get(key, {}).get("category", ""))[0]
+
+    @staticmethod
+    def what(a):
+        """The type of aircraft in words, with its model when the register has it."""
+        kind, model = shapes.aircraft(a["id"], a.get("category", ""))
+        return (shapes.AIRCRAFT.get(kind) or a.get("category", "")) + (f" ({model})" if kind and model else "")
+
     @staticmethod
     def country(key):
         v = int(key, 16)
@@ -276,7 +289,7 @@ class Adsb(Tracks):
         there = [("From", way[0]), ("Via", ", ".join(way[1:-1])), ("To", way[-1]), ("Route", "looked up, not sent by the aircraft")] if len(way) > 1 else []
         return [("Flight", a.get("name", "not sent yet")), ("Airline", who), *there, ("Ticket number", f"probably {usual}" if usual else ""),
                 ("Aircraft", registration(a["id"])), ("ICAO address", a["id"]), ("Registered in", self.country(a["id"])),
-                ("Type of aircraft", a.get("category", "")), ("Emergency", a.get("emergency", "")), ("Altitude", x["alt"]),
+                ("Type of aircraft", self.what(a)), ("Emergency", a.get("emergency", "")), ("Altitude", x["alt"]),
                 ("Ground speed", x["speed"] + (f" ({a['speed']:.0f} knots)" if x["speed"] else "")), ("Heading", x["track"]),
                 ("Climb", x["climb"]), ("Position", x["pos"]), ("Squawk", a.get("squawk", "")), ("Signal", f"{a['level']:.0f} dBFS"),
                 ("Messages", a["n"]), ("First seen", clock(a["first"])), ("Last seen", clock(a["t"]))]
@@ -428,6 +441,9 @@ class Ais(Tracks):
             v.update({k: x for k, x in m.items() if x != ""}, t=t, n=v["n"] + 1)
             self.note = f"{len(self.seen)} ships and stations, {sum('lat' in x for x in self.seen.values())} with a position"
         return True
+
+    def shape(self, key):
+        return shapes.ship(self.seen.get(key, {}))
 
     @staticmethod
     def flag(mmsi):

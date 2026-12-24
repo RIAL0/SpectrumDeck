@@ -9,7 +9,7 @@ from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, finder, history, kinds, logos, maps, names, record, routes, sats, signals, sorting, stations, world
+from . import airsea, finder, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .gps import home as gps_home
@@ -248,12 +248,12 @@ class SignalsPage(QWidget):
         self.swept_rows = []                        # the signals in the Band sweep table, in the order shown
         self.pictures = {}                          # source: {column: (what decides the picture, from the row and its key; the picture; the column it sorts by)}
         pictures = {
-            self.adsb: (("Flag", "Airline", lambda r, k: names.home(r[0]), logos.flag, None), ("Logo", "Airline", lambda r, k: r[0], logos.of, "Airline")),
+            self.adsb: (("Flag", "Airline", lambda r, k: names.home(r[0]), logos.flag, None), ("Logo", "Airline", lambda r, k: r[0], logos.of, "Airline"), ("Type", "From", lambda r, k: self.adsb.shape(k), shapes.icon, None)),
             self.texts: (("Flag", "From", lambda r, k: names.home(names.callsign(k[2])), logos.flag, None), ("Logo", "From", lambda r, k: names.callsign(k[2]), logos.of, None)),
             self.sub: (("Type", "Device", lambda r, k: kinds.radio(r[1], r[5]), logos.device, None),),
             self.voice: (("Type", "Channel", lambda r, k: kinds.channel(r[1], r[2]), logos.device, None),),
             self.sats: (("Flag", "Satellite", lambda r, k: self.sats.home(k), logos.flag, None),),
-            self.ais: (("Flag", "Country", lambda r, k: names.ship(r[1])[0], logos.flag, "Country"),),
+            self.ais: (("Ship", "MMSI", lambda r, k: self.ais.shape(k), shapes.icon, None), ("Flag", "Country", lambda r, k: names.ship(r[1])[0], logos.flag, "Country")),
             self.world: (("Flag", "Region", lambda r, k: self.codes.get(k, ""), logos.flag, None),),
             self.stations: (("Flag", "Country", lambda r, k: self.codes.get(k, ""), logos.flag, "Country"),),
             self.gps: (("Flag", "System", lambda r, k: gps_home(*k), logos.flag, None),),
@@ -415,6 +415,7 @@ class SignalsPage(QWidget):
         self.b_route.setVisible(i == 6 and not texts)
         self.b_routes.setVisible(i == 6 and not texts)
         self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
+        self.map.shapes = {}
         self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i in (10, 12) else 400
         self.b_place.setVisible(i in (9, 10))
         self.b_orbits.setVisible(i == 10)
@@ -1276,7 +1277,7 @@ class SignalsPage(QWidget):
             self.shown = s.changed
             self.show_rows(s)
             if s in (self.adsb, self.ais):
-                self.map.points = s.points()
+                self.map.points, self.map.shapes = s.points(), s.shapes()
                 self.map.update()
             elif self.tab == 9:
                 self.sky.update()

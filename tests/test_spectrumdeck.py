@@ -3241,6 +3241,75 @@ class Window(unittest.TestCase):
         s.stations.all = got
         self.assertEqual((s.stations.codes(), got[0]["country"]), ({"1": "AU"}, "Australia"))
 
+    def test_kinds_of_aircraft_and_ships(self):
+        from PyQt6.QtWidgets import QWidget
+        from spectrumdeck import airsea, shapes
+        reg = lambda m: f"{0x7C0000 + sum('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.index(c) * 36 ** (2 - i) for i, c in enumerate(m)):06X}"
+        with mock.patch.object(shapes, "_register", lambda: {"AAA": ("h", "R44"), "AAB": ("b", "B789"), "AAC": ("o", "")}):
+            self.assertEqual(shapes.aircraft(reg("AAA"), "Large"), ("helicopter", "R44"))       # the register wins
+            self.assertEqual(shapes.aircraft(reg("AAB")), ("plane-big", "B789"))
+            self.assertEqual(shapes.aircraft("76CD01", "Heavy"), ("plane-big", ""))             # not Australian: what it sends
+            self.assertEqual(shapes.aircraft("76CD01"), ("", ""))
+            self.assertEqual(airsea.Adsb.what({"id": reg("AAA")}), "Helicopter (R44)")
+            self.assertEqual(airsea.Adsb.what({"id": "76CD01", "category": "Service vehicle"}), "Service vehicle")
+        kinds = {k for k, _ in shapes._register().values()}
+        self.assertEqual(kinds, set(shapes.REGISTER))
+        self.assertGreater(len(shapes._register()), 16000)
+        used = set(shapes.REGISTER.values()) | set(shapes.SENT.values()) | set(shapes.SHIPS.values()) | {"buoy", "mast"}
+        self.assertEqual(used, set(shapes.DRAWN))
+        self.assertEqual(set(shapes.SHIPS) - set(airsea.SHIP.values()) - set(airsea.SPECIAL.values()), set())
+        for name in shapes.DRAWN:
+            self.assertFalse(shapes.icon(name).isNull(), name)
+        self.assertIsNone(shapes.icon(""))
+        w, s = self.w, self.w.sig
+        t = time.time()
+        for tab, src, more in ((6, s.adsb, dict(category="Helicopter", cpr={}, level=-20)), (8, s.ais, dict(type="Tanker"))):
+            w.go_tab(tab)
+            s.halt()
+            s.src = src
+            src.seen.clear()
+            for k in ("76CD01", "76CD02"):
+                src.seen[k] = {"id": k, "name": "X", "first": t, "t": t, "n": 1, "lat": -33.9, "lon": 151.2, "track": 90, **(more if k == "76CD01" else dict(cpr={}, level=-9))}
+            src.changed += 1
+            s.tick()
+            self.assertEqual(list(s.map.shapes), ["76CD01"])                    # an unknown one has no drawing
+            t0 = s.current_table()
+            col = next(c for c in range(t0.columnCount()) if t0.horizontalHeaderItem(c).text() == ("Type" if tab == 6 else "Ship"))
+            self.assertEqual([t0.item(r, col).icon().isNull() for r in range(2)], [s.listed[r] != "76CD01" for r in range(2)])
+            QWidget.grab(s.map)
+            src.seen.clear()
+            s.close_page()
+
+    def test_silence_closes_the_sound_output(self):
+        from spectrumdeck import sdr
+        log = []
+        lib = mock.Mock()
+        lib.pa_simple_write = mock.Mock(side_effect=lambda h, b, n, e: log.append("write") or 0)
+        lib.pa_simple_free = mock.Mock(side_effect=lambda h: log.append("free"))
+        with mock.patch.object(sdr.C, "CDLL", lambda _: lib), mock.patch.object(sdr.Audio, "_open", lambda a, _: log.append("open") or 1), mock.patch.object(sdr.Audio, "IDLE", 0.3):
+            a = sdr.Audio()
+            a.start()
+            t = time.time()
+            for _ in range(4):
+                a.push(bytes(4096))
+            while a.q:
+                time.sleep(0.005)
+            self.assertGreater(time.time() - t, 0.1)            # silence is not swallowed faster than it lasts
+            self.assertEqual(log, [])                           # and opens nothing
+            a.push(b"\1\0" * 2048)
+            time.sleep(0.15)
+            a.push(bytes(4096))
+            time.sleep(0.1)
+            self.assertEqual(log, ["open", "write", "write"])   # a short pause leaves it open
+            time.sleep(0.9)
+            self.assertEqual(log[3:], ["free"])
+            a.push(b"\1\0" * 2048)
+            time.sleep(0.15)
+            self.assertEqual(log[4:], ["open", "write"])
+            a.alive = False
+            a.ev.set()
+            a.join(2)
+
     def test_arrow_keys_in_gps(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
