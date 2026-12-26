@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, 
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import dialogs, hints, history, power, record, sats
+from . import dialogs, hints, history, power, record, sats, wxsat
 from .devices import RtlSdr
 from .dsp import FFT_N, flatten
 from .fmfind import find_fm
@@ -45,7 +45,7 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>I</b></td><td>pick how fast the peak trace falls: normal, slow or hold. Or right-click the spectrum</td></tr>
 <tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
 <tr><td><b>G / A</b></td><td>pick the gain / automatic gain</td></tr>
-<tr><td><b>/</b></td><td>search channels</td></tr>
+<tr><td><b>/</b></td><td>search channels; Up and Down go through the results</td></tr>
 <tr><td><b>S / E</b></td><td>save this frequency to a list / edit or delete this channel</td></tr>
 <tr><td><b>J / *</b></td><td>show your favourites, or go back / make this channel a favourite</td></tr>
 <tr><td><b>L</b></td><td>channel lists: import, export, backups</td></tr>
@@ -69,7 +69,7 @@ In Band sweep, <b>Enter</b> opens and closes the details of the picked row.
 work as they do here.
 In the Int.Rdo tab, <b>Enter</b> listens or disconnects, <b>S</b> changes between receivers and stations, and <b>/</b> finds one by name.
 In the ADS-B tab, <b>A</b> changes between aircraft and their messages (ACARS), <b>D</b> shows a photo with everything about the aircraft, and <b>M</b> its route.
-In the Satellites tab, <b>S</b> lists everything the picked satellite sends, and <b>I</b> switches the messages about the ISS passing over on or off.
+In the Satellites tab, <b>S</b> lists everything the picked satellite sends, <b>N</b> lists the coming passes of satellites that send pictures, and <b>I</b> switches the messages about the ISS passing over on or off.
 In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>
 <p>Every other button in the tabs and boxes shows its own key, such as <b>O</b> to stop or start and <b>L</b> to save the list. <b>C</b> opens the pick list
 at the bottom left. On a map, <b>Page Up</b> and <b>Page Down</b> zoom, <b>J</b> fits everything in and <b>W</b> makes it wide. In a receiver's spectrum, <b>[</b> and <b>]</b> zoom.</p>"""
@@ -425,7 +425,7 @@ class SpectrumPlot(Tunable):
             put(rds["text"], font(14), TEXT, w - side - x)
 
     def hints(self, p, a, b, w, head):
-        """A second row of names, for what is not in the shown list. Blue ones open a tab, so they get their place first."""
+        """A second row of names, for well-known frequencies that are in none of your lists. Blue ones open a tab, so they get their place first."""
         got, m = [], p.fontMetrics()
         there = hints.between(self.win.hints, a, b)
         for h in there:
@@ -495,17 +495,16 @@ class SpectrumPlot(Tunable):
                 p.drawLine(QPointF(max(0, x0 - 26), yy), QPointF(min(w, x1 + 26), yy))
         # channel markers, labelled while there is room
         p.setFont(font(12))
-        last, own = -99, []
-        for c in self.win.chans_sorted if self.labels else ():
-            if a < c.freq < b:
-                x = self.x_of(c.freq)
-                p.setPen(QColor(DIM))
-                p.drawLine(QPointF(x, head), QPointF(x, head + 6))
-                tw = p.fontMetrics().horizontalAdvance(c.name)
-                if x - tw / 2 > last + 8 and x - tw / 2 > 34 and x + tw / 2 < w:
-                    p.drawText(QPointF(x - tw / 2, head + 19), c.name)
-                    own.append((QRectF(x - tw / 2 - 4, head + 5, tw + 8, 17), hints.Hint(c.freq, c.name, c.mode)))
-                    last = x + tw / 2
+        own, there = [], hints.between(self.win.yours, a, b) if self.labels else []
+        p.setPen(QColor(DIM))
+        for c in sorted(there, key=lambda c: (not c.first, c.freq)):       # the open list first, then what fits of the others
+            x = self.x_of(c.freq)
+            p.drawLine(QPointF(x, head), QPointF(x, head + 6))
+            tw = p.fontMetrics().horizontalAdvance(c.name)
+            box = QRectF(x - tw / 2 - 4, head + 5, tw + 8, 17)
+            if x - tw / 2 > 34 and x + tw / 2 < w and not any(box.intersects(r) for r, _ in own):
+                p.drawText(QPointF(x - tw / 2, head + 19), c.name)
+                own.append((box, c))
         self.spots = own + self.hints(p, a, b, w, head) if self.labels else ()
         if rds:
             self.banner(p, w, rds)
@@ -957,9 +956,10 @@ class MainWindow(QMainWindow):
         self.view = View()
         self.level = None, None             # what flattens the spectrum of this SDR
         self.chans, self.chans_sorted, self.current, self.near, self.entry = [], [], None, {}, ""
-        self.finding, self.ticks = False, 0
+        self.finding, self.ticks, self.walked = False, 0, False
         self.favs, self.on_star, self.before_favs = set(), False, None
         self.heard, self.was_open, self.sig_files = {}, False, None
+        self.passing = deque()              # answers for show_passing, from another thread
         self.notice, self.notice_ticks = "", 0
         self.setWindowTitle("SpectrumDeck")
         self.setMinimumSize(900, 480)       # fixed, so a busy row of buttons can never push the window past the screen
@@ -1077,6 +1077,7 @@ class MainWindow(QMainWindow):
         self.search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)          # so that a click anywhere else leaves the search box
         self.search.textChanged.connect(self.fill)
+        self.search.textChanged.connect(lambda: setattr(self, "walked", False))
         self.search.returnPressed.connect(self.search_done)
         self.list = dialogs.paged(QListWidget())
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1169,7 +1170,7 @@ class MainWindow(QMainWindow):
             w.tuned.connect(self.click_tune)
             w.panned.connect(self.pan)
         self.plot.widened.connect(self.set_width)
-        self.plot.hinted.connect(self.open_hint)
+        self.plot.hinted.connect(self.click_hint)
         mid.addWidget(self.plot, 5)
         mid.addWidget(self.fall, 6)
         self.msg = QLabel()
@@ -1290,9 +1291,23 @@ class MainWindow(QMainWindow):
             self.menu[n] = v
             for g, members in ch.scan_lists(n, v).items():
                 self.menu[g if g not in self.menu else f"{g} ({n})"] = members
+        mine = [c for n, v in self.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v]
+        self.hints = hints.unlisted(mine)
+        self.menu.setdefault(hints.LIST, [self.known(h) for h in self.hints])
+        spare = {h.freq for h in self.hints}                            # a favourite that is only well known stays in the second row
+        self.mine = mine + [c for c in self.lists.get(ch.FAVS, ()) if round(c.freq) not in spare]
         self.pick.addItems(list(self.menu) + ([ALL] if len(self.lists) > 1 else []))       # favourites are copies, so All lists leaves them out
         names = [self.pick.itemText(i) for i in range(self.pick.count())]
         self.show_list(want if want in names else (names[0] if names else ""))
+
+    def known(self, h):
+        """A well-known frequency as a channel. The comment is what makes B open its tab, also from the list you add it to."""
+        band = ch.pick_of(h.freq)
+        return ch.Channel(h.name, h.freq, h.mode, step=band[7] if band else 12500.0, comment=self.sig.TABS[h.tab] if h.tab is not None else "", source=hints.LIST)
+
+    def tuned_known(self):
+        """The well-known frequency that is tuned, or None."""
+        return hints.at(hints.KNOWN, self.engine.freq)
 
     def show_list(self, name):
         self.stop_scan()
@@ -1300,7 +1315,7 @@ class MainWindow(QMainWindow):
         self.chans = [c for n, v in self.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v] if name == ALL else list(self.menu.get(name, []))
         self.chans_sorted = sorted(self.chans, key=lambda c: c.freq)
         self.plan = ch.plan_windows(self.chans, self.engine.fs)
-        self.hints = hints.merge([c for n, v in self.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v], self.chans, self.sig.tab_for)
+        self.yours = hints.yours(self.mine, self.chans if name not in (hints.LIST, ch.FAVS) else ())
         self.near = {}
         self.b_fav.setChecked(name == ch.FAVS)
         self.engine.watch = [(c.freq, ch.MODE_BW[c.mode], {"USB": 1, "LSB": -1}.get(c.mode, 0)) for c in self.chans]
@@ -1351,7 +1366,9 @@ class MainWindow(QMainWindow):
         if c is None:
             f, mode = round(e.freq), e.mode
             c = self.chan() or next((x for v in self.lists.values() for x in v if abs(x.freq - f) < 1), None)
-            if c is None:                               # tuned by hand: it has no name yet
+            if c is None and self.tuned_known():
+                c = replace(self.known(self.tuned_known()), freq=f, mode=mode)
+            elif c is None:                             # tuned by hand: it has no name yet
                 name = dialogs.ask_name(self, f, mode)
                 if name is None:
                     return
@@ -1384,8 +1401,12 @@ class MainWindow(QMainWindow):
 
     def search_done(self):
         self.setFocus()
-        if self.order:
-            self.go(next((i for i in self.order if self.chans[i].receivable), self.order[0]))
+        if self.order and not (self.walked and self.current in self.order):     # Up and Down have chosen one already
+            self.go(self.first())
+
+    def first(self):
+        """The first result that this SDR can receive."""
+        return next((i for i in self.order if self.chans[i].receivable), self.order[0])
 
     # ---- tuning ----
     def go(self, i):
@@ -1463,10 +1484,64 @@ class MainWindow(QMainWindow):
 
     def hint_words(self, h):
         """What a click on it does."""
+        if hints.pictures(h):
+            return "Stay here, and follow the satellite for its pictures"
         return f"Open the {self.sig.TABS[h.tab]} tab" if h.tab is not None else f"Tune to {h.freq / 1e6:g} MHz"
 
+    def click_hint(self, h):
+        """A name on the spectrum. Satellites that send pictures stay on Main, where the pictures arrive."""
+        if hints.pictures(h):
+            self.follow_sat(h)
+        else:
+            self.open_hint(h)
+
+    def follow_sat(self, h, chosen=None):
+        """Tune to a satellite that sends pictures and wait for its next pass, or for a chosen one of sats.upcoming."""
+        self.tune_free(h.freq, h.mode)
+        if self.engine.freq != h.freq:                          # outside this SDR's range
+            return
+        meteor = h.sat in (hints.METEOR3, hints.METEOR4)
+        if meteor and not wxsat.there():
+            self.say("Weather pictures need SatDump, which isn't installed.", 200)
+            return
+        if not meteor:
+            self.engine.track(0)                                # finds it by itself, once it is strong enough
+        if chosen:
+            self.passing.append((h.freq, meteor, chosen))
+            return
+        place = self.sig.place()
+        if place is None:
+            self.say("Your position isn't known, so neither is the next pass. Set it in the Satellites tab (B).", 200)
+            return
+        self.say("Working out when it passes over.", 200)
+
+        def work():
+            try:
+                got = sats.coming([hints.METEOR3, hints.METEOR4] if meteor else [h.sat], tuple(place[:2]), low=15 if meteor else 5)      # a picture needs a clear signal
+            except (RuntimeError, ValueError, OSError):
+                got = None
+            self.passing.append((h.freq, meteor, got))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_passing(self):
+        """The answer to follow_sat, unless something else is tuned by now."""
+        while self.passing:
+            freq, meteor, v = self.passing.popleft()
+            if self.engine.freq != freq:
+                continue
+            if v is None:
+                self.say("Its next pass isn't known. Open the Satellites tab (B) with internet, to update the orbits.", 250)
+            elif meteor:
+                self.notice_ticks = 0
+                self.engine.wx.start(v["name"], freq, None if v["up"] else v["rise"], v["set"], v["north"])
+            elif v["up"]:
+                self.engine.track(-freq * v["rate"] / sats.LIGHT)
+                self.say(f"Following {v['name']}. It sets at {sats.day(v['set'])}.", 250)
+            else:
+                self.say(f"{v['name']} rises at {sats.day(v['rise'])}, up to {v['high']:.0f}°. Stay on this frequency to follow it.", 400)
+
     def open_hint(self, h):
-        """A name in the second row of the spectrum: tune to it, and open the tab that suits it."""
+        """Tune to a known frequency, and open the tab that suits it."""
         self.tune_free(h.freq, h.mode)
         if h.tab is None:
             return
@@ -1731,13 +1806,16 @@ class MainWindow(QMainWindow):
     def save_channel(self):
         e = self.engine
         self.stop_scan()
-        c = self.chan()
-        dialogs.ChannelBox(self, ch.Channel(c.name if c else "", e.freq, e.mode), False).exec()
+        c, h = self.chan(), self.tuned_known()
+        known = self.known(h) if h and (not c or c.source == hints.LIST) else None
+        dialogs.ChannelBox(self, replace(known, freq=e.freq, mode=e.mode) if known else ch.Channel(c.name if c else "", e.freq, e.mode), False).exec()
 
     def edit_channel(self):
         self.stop_scan()
         c = self.chan()
-        if c:
+        if c and not c.path:                        # a well-known one: it can only be added to a list
+            self.save_channel()
+        elif c:
             dialogs.ChannelBox(self, c, True).exec()
         else:
             self.say("This frequency is not in the list. Press S to save it.")
@@ -1754,8 +1832,8 @@ class MainWindow(QMainWindow):
 
     def open_signals(self):
         self.stop_scan()
-        tab, h = self.sig.tab_for(self.chan()), hints.at(self.hints, self.engine.freq)
-        if tab is None and h and h.tab is not None:
+        tab, h = self.sig.tab_for(self.chan()), self.tuned_known()
+        if h and h.tab is not None and tab in (None, h.tab):
             self.open_hint(h)
         else:
             self.sig.open(tab)
@@ -1811,6 +1889,7 @@ class MainWindow(QMainWindow):
 
     def show_picture(self):
         """A picture coming in as sound, small, in the corner of the waterfall. Whole ones are saved."""
+        self.show_passing()
         e, view = self.engine, self.picture
         while self.pictures:
             freq, name, p = self.pictures.popleft()
@@ -1821,6 +1900,10 @@ class MainWindow(QMainWindow):
                 ok = False
             self.say("Picture saved. It is in Files (C)." if ok else "The picture couldn't be saved. Is the disk full?")
             view.take(p, path if ok else None)
+        while e.wx.made:
+            path, title = e.wx.made.pop(0)
+            view.take(dialogs.Saved(path, title), path)
+            self.say("Weather pictures saved. They are in Files (C).")
         now = e.pictures.now
         if now and now is not view.shut and now.n >= 3 and now.quality > 0.3:
             view.take(now)
@@ -1937,7 +2020,7 @@ class MainWindow(QMainWindow):
         e, c = self.engine, self.chan()
         what = [f"{e.mode}, {ch.width_words(e.bw)}" + ("" if self.freq_l.full else " wide"), ch.BANDS[ch.band_of(e.freq)][0]]
         if not c:
-            h = hints.at(self.hints, e.freq)
+            h = self.tuned_known()
             return "   ".join(what), "Not in this list" + (f". Press B for the {self.sig.TABS[h.tab]} tab" if h and h.tab is not None else "") if h else "Not in this list"
         what.append(f"{c.step / 1e3:g} kHz steps")
         return "   ".join(what), "   ".join(dict.fromkeys(x for x in (ch.title(c.path) if c.path else c.source, c.comment) if x))
@@ -2057,7 +2140,10 @@ class MainWindow(QMainWindow):
         if time.time() - self.taken > history.EVERY:
             self.remember()
         self.show_picture()
-        status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wav.error or e.iq.error or e.audio.error
+        if e.wx.message:
+            self.say(e.wx.message)
+            e.wx.message = ""
+        status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wx.note or e.wav.error or e.iq.error or e.audio.error
         self.notice_ticks -= 1
         self.msg.setText(status)
         self.msg.setVisible(bool(status))
@@ -2074,7 +2160,7 @@ class MainWindow(QMainWindow):
             self.name_l.setText("Enter to tune")
         else:
             self.freq_l.put(e.freq)
-            h = None if c else hints.at(self.hints, e.freq)
+            h = None if c else hints.at(self.yours, e.freq) or hints.at(self.hints, e.freq)
             name = c.name if c else h.name if h else "Not in this list"
             size = next((n for n in (20, 18, 16) if QFontMetrics(font(n, bold=True)).horizontalAdvance(name) <= self.name_l.width() - 2), 15)
             if size != self.name_size:              # a long name gets smaller before it is cut short
@@ -2200,6 +2286,12 @@ class MainWindow(QMainWindow):
             if k == K.Key_Escape:
                 self.search.clear()
                 self.setFocus()
+            elif k in (K.Key_Up, K.Key_Down) and self.order:            # through the results, while the box keeps the keys
+                if self.current in self.order:
+                    self.move(-1 if k == K.Key_Up else 1)
+                else:
+                    self.go(self.first())
+                self.walked = True
             return
         if t and t in "0123456789.":
             self.entry = (self.entry + t)[:9]

@@ -4,8 +4,11 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
+from types import SimpleNamespace
 
+import numpy as np
 from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
@@ -13,7 +16,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
                              QSlider, QStyle, QStyleOptionButton, QStyleOptionSlider, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 from . import channels as ch
-from . import about, devices, history, record, sats
+from . import about, devices, hints, history, record, sats
 
 YES = QMessageBox.StandardButton.Yes
 MINE = "My channels"
@@ -551,7 +554,8 @@ class ChannelBox(Box):
         self.done_with(name, f"Deleted {self.c.name} from {name}.")
 
     def done_with(self, name, text, freq=None):
-        self.win.reload(self.win.pick.currentText() if self.editing else name)
+        now = self.win.pick.currentText()
+        self.win.reload(now if self.editing or now == hints.LIST else name)        # adding several known ones goes on in their list
         if freq:
             self.win.engine.tune(freq, self.mode.currentText())
             self.win.match()
@@ -650,6 +654,25 @@ def as_image(a, height=None):
         p.end()
         return out
     return im
+
+
+class Saved:
+    """A finished picture in a file, with the same names as one that comes in as sound."""
+
+    def __init__(self, path, title):
+        im = QImage(path).convertToFormat(QImage.Format.Format_RGB888)
+        if im.width() > 1600 or im.height() > 1600:
+            im = im.scaled(1600, 1600, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        self.im, self.rows = im, im.height()
+        self.mode = SimpleNamespace(name=title, height=im.height())
+
+    def image(self):
+        im = self.im
+        if im.isNull():
+            return np.zeros((1, 1, 3), np.uint8)
+        b = im.constBits()
+        b.setsize(im.sizeInBytes())
+        return np.frombuffer(b, np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 3].reshape(im.height(), im.width(), 3)
 
 
 class SoundPictureBox(Box):
@@ -918,6 +941,59 @@ class SignalsBox(Box):
         r = self.t.currentRow()
         if 0 <= r < len(self.signals):
             self.choice = self.signals[r]
+            self.accept()
+
+
+class PassesBox(Box):
+    """The next passes of the satellites that send pictures. Enter waits for the picked one on Main."""
+    ENTER = True
+    LOW, HOURS = 15, 48
+    SENDS = {hints.METEOR3: "Weather, always on", hints.METEOR4: "Weather, always on", hints.ISS: "Only during events", 57172: "Now and then"}
+
+    def __init__(self, win, place):
+        super().__init__(win, "Picture passes", 1080, 520)
+        self.choice, self.rows, self.got = None, [], []
+        self.t = table(["Satellite", "Rises", "Highest", "Height", "Sets", "Path", "Light", "Sends pictures"], 7)
+        self.t.cellDoubleClicked.connect(lambda *_: self.go())
+        self.v.addWidget(self.t, 1)
+        self.note = QLabel("Working out the passes.")
+        self.note.setWordWrap(True)
+        self.v.addWidget(self.note)
+        self.buttons(None, ("Wait for it (Enter)", self.go), ("Close (Esc)", self.reject))
+        self.t.setFocus()
+
+        def work():
+            try:
+                self.got.append(sats.upcoming(list(self.SENDS), place, low=self.LOW, hours=self.HOURS))
+            except (RuntimeError, ValueError, OSError):
+                self.got.append([])
+        threading.Thread(target=work, daemon=True).start()
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.show_rows)
+        self.clock.start(50)
+
+    def show_rows(self):
+        if not self.got:
+            return
+        self.clock.stop()
+        self.rows = self.got[0]
+        if not self.rows:
+            self.note.setText("No passes are known. Press Update orbits (E) in the Satellites tab, with internet.")
+            return
+        clock = lambda t: time.strftime("%H:%M", time.localtime(t))
+        fill(self.t, [(v["name"], "up now" if v["up"] else sats.day(v["rise"]), clock(v["best"]), f"{v['high']:.0f}°", clock(v["set"]), " → ".join(v["ways"]),
+                       "Day" if v["day"] else "Night", self.SENDS.get(v["id"], "")) for v in self.rows])
+        for r, v in enumerate(self.rows):
+            if v["high"] >= 30:                                 # the ones worth going outside for
+                for c in range(self.t.columnCount()):
+                    self.t.item(r, c).setForeground(QColor("#ffb03a"))
+        self.note.setText(f"The next {self.HOURS} hours, from {self.LOW}° up. Orange ones climb above 30° and work best. Weather pictures are nicest by day.")
+        self.t.setCurrentCell(0, 0)
+
+    def go(self):
+        r = self.t.currentRow()
+        if 0 <= r < len(self.rows):
+            self.choice = self.rows[r]
             self.accept()
 
 

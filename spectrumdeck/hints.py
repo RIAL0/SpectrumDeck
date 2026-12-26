@@ -1,4 +1,4 @@
-"""Well-known frequencies that needn't be in any list, shown as hints on the spectrum.
+"""Well-known frequencies: a list of their own, and hints on the spectrum, until you add them to one of your lists.
 
 Amateur ones: the Wireless Institute of Australia's band plan, February 2026. Satellites: SatNOGS DB. Weather charts: the Bureau
 of Meteorology and hfunderground. Marine and aviation: the international channels. Everything else is worldwide or common in Australia."""
@@ -8,6 +8,8 @@ from dataclasses import dataclass
 LORA, APRS, SUBGHZ, ADSB, AIS, GPS, SATS, FINDER = 2, 3, 4, 6, 8, 9, 10, 11       # tabs
 ISS, METEOR3, METEOR4 = 25544, 57166, 59051
 
+LIST = "Known frequencies"
+
 
 @dataclass
 class Hint:
@@ -16,6 +18,7 @@ class Hint:
     mode: str
     tab: int | None = None      # what a click on it opens; None: it only tunes
     sat: int | None = None      # and the satellite to pick there
+    first: bool = False         # its name gets a place before the others
 
 
 def _data(name, *khz):
@@ -67,30 +70,30 @@ KNOWN = sorted((Hint(round(f * 1e6), name, mode, *more) for f, name, mode, *more
 NEAR = 1500                     # Hz: closer than this it is the same signal
 
 
-def merge(lists, shown, tab_for):
-    """What to hint at, sorted: the channels of your other lists, then the well-known ones. Nothing that is in the shown list, unless a click
-    on it opens something the list doesn't know about. lists: the channels of every list. tab_for: the tab that reads a channel, or None."""
-    here = sorted(c.freq for c in shown)
+def pictures(h):
+    """Does this satellite send pictures here? They arrive on Main, so a click stays there."""
+    return h.sat is not None and (h.sat in (METEOR3, METEOR4) or "pictures" in h.name.lower())
 
-    def taken(f, among):
-        k = bisect_left(among, f - NEAR)
-        return k < len(among) and among[k] <= f + NEAR
-    out, used = [], []
+
+def _taken(f, among):
+    k = bisect_left(among, f - NEAR)
+    return k < len(among) and among[k] <= f + NEAR
+
+
+def unlisted(lists):
+    """The well-known ones that are in none of your lists. lists: the channels of every list."""
+    have = sorted(c.freq for c in lists)
+    return [h for h in KNOWN if not _taken(h.freq, have)]
+
+
+def yours(lists, shown):
+    """The upper row: every channel of your lists once, sorted. The name in the shown list goes before the one in another."""
+    out, here = [Hint(c.freq, c.name, c.mode, first=True) for c in shown], sorted(c.freq for c in shown)
+    last = None
     for c in sorted(lists, key=lambda c: c.freq):
-        if not taken(c.freq, here) and not (used and c.freq - used[-1] < NEAR):
-            out.append(Hint(c.freq, c.name, c.mode, tab_for(c)))
-            used.append(c.freq)
-    opened = [h.freq for h in out if h.tab is not None]
-    marked = sorted([*opened, *(c.freq for c in shown if tab_for(c) is not None)])
-    for h in KNOWN:
-        if h.tab is None and not taken(h.freq, here) and not taken(h.freq, used):
-            out.append(h)
-        elif h.tab is not None and not taken(h.freq, marked):
-            k = next((k for k, o in enumerate(out) if abs(o.freq - h.freq) <= NEAR), None)
-            if k is None:
-                out.append(h)
-            else:                                       # your own name for it, and where it leads
-                out[k] = Hint(out[k].freq, out[k].name, out[k].mode, h.tab, h.sat)
+        if not _taken(c.freq, here) and (last is None or c.freq - last >= NEAR):
+            out.append(Hint(c.freq, c.name, c.mode))
+            last = c.freq
     return sorted(out, key=lambda h: h.freq)
 
 

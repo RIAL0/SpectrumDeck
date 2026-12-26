@@ -1836,6 +1836,7 @@ class Orbits(unittest.TestCase):
 
             def load(self, texts):
                 assert "25544" in texts[0] and "11111" not in texts[0]
+                return [25544], ["ISS (ZARYA)"], [""], [5570.0], [51.6]
 
             def passes(self, which, times, place):
                 a = times[0] + 1200
@@ -1859,6 +1860,15 @@ class Orbits(unittest.TestCase):
         self.assertIsNone(x.look(here, t + 2401))
         self.assertIsNone(x.look(here, t + 9050))                       # too low to bother
         self.assertEqual(Fake.made, 1)
+        Fake.at = lambda s, which, times, place: {"az": np.array([[200.0, 90.0, 10.0, 0.0]]), "rate": np.array([[-7.0, 0.0, 7.0, 1.5]]), "dark": np.array([True, False, True, True])}
+        got = sats.coming([25544], here[:2], Fake, lambda *_: (text, t, ""), t)
+        self.assertEqual({k: got[k] for k in ("name", "up", "north", "rate", "high")}, {"name": "ISS (ZARYA)", "up": False, "north": True, "rate": 1.5, "high": 54.0})
+        self.assertAlmostEqual(got["rise"], t + 1800, delta=1)
+        self.assertEqual((got["id"], got["ways"], got["day"]), (25544, ["S", "E", "N"], True))
+        self.assertEqual(sats.upcoming([25544], here[:2], Fake, lambda *_: (text, t, ""), t, low=60), [])
+        self.assertIsNone(sats.coming([99], here[:2], Fake, lambda *_: (text, t, ""), t))
+        self.assertIsNone(sats.coming([25544], here[:2], Fake, lambda *_: (text, t - 30 * 86400, ""), t))
+        Fake.made = 1
         old = sats.IssWatch(Fake, lambda *_: (text, t - 30 * 86400, ""))
         old.work(here[:2], t)
         self.assertEqual((old.passes, old.busy, Fake.made), ([], False, 1))     # an old orbit isn't trusted
@@ -2508,6 +2518,80 @@ def sstv_sound(t,rate=48000,ppm=0,off=0):
     f=np.array([a for a,_ in t])+off; e=np.cumsum([b for _,b in t])*(1+ppm*1e-6)
     n=int(e[-1]*rate); k=np.searchsorted(e,np.arange(n)/rate,side='right').clip(0,len(f)-1)
     return np.sin(2*np.pi*np.cumsum(f[k])/rate)
+
+class WeatherPass(unittest.TestCase):
+    def setUp(self):
+        from spectrumdeck import record, wxsat
+        self.dir = tempfile.mkdtemp()
+        for m in (mock.patch.object(wxsat, "CACHE", self.dir + "/pass"), mock.patch.object(record, "HOME", self.dir + "/saved"), mock.patch.object(wxsat, "LEAST", 0.5)):
+            m.start()
+            self.addCleanup(m.stop)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_satellite_names(self):
+        from spectrumdeck import wxsat
+        self.assertEqual([wxsat.number(n) for n in ("METEOR-M2 3", "METEOR-M2 4", "METEOR-M 2-3", "METEOR-M 2", "NOAA 19")], ["M2-3", "M2-4", "M2-3", None, None])
+
+    def satdump(self, made=("msu_mr_rgb_MSA_corrected.png", "msu_mr_rgb_AVHRR_221_False_Color_corrected.png", "msu_mr_rgb_MSA_corrected_map.png", "MSU-MR-1.png")):
+        from PyQt6.QtGui import QColor, QImage
+        def run(cmd, **k):
+            self.cmd, self.data = cmd, np.fromfile(cmd[6], np.int8)
+            os.makedirs(cmd[7] + "/MSU-MR")
+            for n in made:
+                im = QImage(20, 10, QImage.Format.Format_RGB888)
+                im.fill(0)
+                im.setPixelColor(0, 0, QColor("red"))
+                im.save(cmd[7] + "/MSU-MR/" + n)
+        return mock.patch("spectrumdeck.wxsat.subprocess.run", run)
+
+    def feed(self, p, seconds=1.0, off=300e3, fs=2400000, lo=137.6e6):
+        n = 48000
+        for k in range(int(seconds * fs / n)):
+            t = (np.arange(n) + k * n) / fs
+            p.feed((0.1 * np.exp(2j * np.pi * (off + 20e3) * t)).astype(np.complex64), 137.9e6, lo, fs)
+
+    def test_records_the_channel_and_saves_the_pictures(self):
+        from PyQt6.QtGui import QImage
+        from spectrumdeck import record, wxsat
+        p = wxsat.Pass()
+        p.start("METEOR-M2 4", 137.9e6, None, time.time() + 600, True)
+        with self.satdump():
+            self.feed(p)
+            self.assertIn("Recording METEOR-M2 4, 0:01", p.note)
+            p.stop()
+            p.work.join(10)
+        z = self.data[::2] + 1j * self.data[1::2]
+        self.assertAlmostEqual(len(z) / wxsat.RATE, 1, delta=0.01)
+        f = np.fft.fftfreq(len(z), 1 / wxsat.RATE)[np.argmax(np.abs(np.fft.fft(z)))]
+        self.assertAlmostEqual(f, 20e3, delta=5)
+        self.assertIn("M2-4", self.cmd)
+        self.assertEqual([t for _, t in p.made], ["METEOR-M2 4"] * 2)
+        self.assertEqual([os.path.basename(a)[20:] for a, _ in p.made], ["METEOR-M2 4 daylight.png", "METEOR-M2 4 clouds over a map.png"])       # the best one last
+        self.assertEqual(QImage(p.made[-1][0]).pixelColor(19, 9).red(), 255)                                       # going north: turned around
+        self.assertEqual({r[0] for r in record.listing()}, {"Pictures"})
+        self.assertEqual((p.message, p.note), ("", ""))
+
+    def test_waits_for_the_satellite_and_stops_by_itself(self):
+        from spectrumdeck import wxsat
+        p = wxsat.Pass()
+        p.start("METEOR-M2 3", 137.9e6, time.time() + 60, time.time() + 600)
+        self.feed(p, 0.1)
+        self.assertEqual(p.count, 0)
+        self.assertIn("rises at", p.note)
+        with self.satdump(made=()):
+            p.rise = time.time()
+            self.feed(p)
+            p.set = time.time() - 6
+            self.feed(p, 0.1)
+            self.assertFalse(p.on)
+            p.work.join(10)
+        self.assertIn("too weak", p.message)
+        p.start("METEOR-M2 3", 137.9e6)
+        self.feed(p, 0.1)
+        p.feed(np.zeros(48000, np.complex64), 145e6, 145.3e6, 2400000)          # another frequency: the end of it
+        self.assertFalse(p.on)
+        self.assertIn("only 0 s", p.message)
+
 
 class SoundPictures(unittest.TestCase):
     def setUp(self):
@@ -3443,7 +3527,7 @@ class Window(unittest.TestCase):
         from spectrumdeck import dialogs, sats
         for f, mode, text, want in ((145.8e6, "FM", "Mode V/V Crew Voice", "Voice"), (145.825e6, "AFSK", "Mode V APRS", "APRS"), (145.8e6, "SSTV", "Mode V Imaging", "Pictures (SSTV)"),
                                     (137.9e6, "LRPT", "LRPT 72 kbps", "Weather pictures"), (435.86e6, "CW", "", "Morse beacon"), (437.4e6, "AFSK", "Telemetry", "Telemetry"),
-                                    (1575.42e6, "BPSK", "L1 C/A", "Navigation"), (1692.14e6, "BPSK", "LRIT", "Data"), (137.73e6, "FM", "Transmitter 3", "Not known")):
+                                    (1575.42e6, "BPSK", "L1 C/A", "Navigation"), (1700e6, "HRPT", "AHRPT", "Weather data"), (1692.14e6, "BPSK", "LRIT", "Data"), (137.73e6, "FM", "Transmitter 3", "Not known")):
             got = sats.kind(f, mode, text)
             self.assertEqual(got, want, text)
             self.assertIn(got, sats.KINDS)
@@ -3463,6 +3547,11 @@ class Window(unittest.TestCase):
             s.open_signal(25544, got[2])
             s.open_signal(25544, ("Navigation", 1575420000, "BPSK", "", True))
             self.assertEqual(went, [3, (145800000, "FM", 0), 9])
+            from spectrumdeck import wxsat
+            with mock.patch.object(wxsat, "there", lambda: True), mock.patch.object(w.engine.wx, "start", lambda *a: went.append(a)):
+                s.open_signal(25544, ("Weather pictures", 137900000, "LRPT", "", True))
+            self.assertEqual(went[3], (137900000, "FM", None))
+            self.assertEqual(went[4][0], "ISS (ZARYA)")
             self.assertEqual(s.aprs.freq, s.aprs.ISS)
         s.aprs.freq = s.aprs.NORMAL
         s.message = ""
@@ -3490,6 +3579,22 @@ class Window(unittest.TestCase):
             self.assertFalse(w.search.hasFocus(), away)
         QTest.keyClicks(w, "/")
         self.assertTrue(w.search.hasFocus())
+        w.current = None
+        w.search.setText("a")
+        ok = [i for i in w.order if w.chans[i].receivable]
+        self.assertGreaterEqual(len(ok), 3)
+        for key, want in ((Qt.Key.Key_Down, 0), (Qt.Key.Key_Down, 1), (Qt.Key.Key_Down, 2), (Qt.Key.Key_Up, 1)):
+            QTest.keyClick(w.search, key)                               # through the results, while typing goes on
+            self.assertEqual(w.current, ok[want])
+            self.assertEqual(w.engine.freq, w.chans[ok[want]].freq)
+            self.assertTrue(w.search.hasFocus())
+        QTest.keyClick(w.search, Qt.Key.Key_Return)                     # stays on the one that was chosen
+        self.assertEqual((w.current, w.search.hasFocus()), (ok[1], False))
+        w.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        w.search.setText("a ")
+        QTest.keyClick(w.search, Qt.Key.Key_Return)                     # without the arrows: the first one
+        self.assertEqual(w.current, ok[0])
+        w.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
         QTest.keyClick(w.search, Qt.Key.Key_Escape)
         self.app.processEvents()
         self.assertFalse(w.search.hasFocus())
@@ -3510,14 +3615,16 @@ class Window(unittest.TestCase):
         w = self.w
         w.show()
         w.go_tab(None)
-        names = {h.freq: h for h in w.hints}
-        self.assertEqual([h.freq for h in w.hints], sorted(names))
-        shown = [c.freq for c in w.chans if w.sig.tab_for(c) is None]
-        self.assertFalse([h for h in w.hints if h.tab is None and any(abs(h.freq - f) <= hints.NEAR for f in shown)])
-        h = hints.at(w.hints, 437.55e6)
+        for row in (w.hints, w.yours):
+            self.assertEqual([h.freq for h in row], sorted(h.freq for h in row))
+        mine = [c.freq for n, v in w.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v]
+        self.assertFalse([h for h in w.hints if any(abs(h.freq - f) <= hints.NEAR for f in mine)])
+        self.assertFalse([f for f in mine if not hints.at(w.yours, f)])                 # every list, whichever is open
+        h = hints.at(hints.KNOWN, 437.55e6)
         self.assertEqual((h.tab, h.sat), (hints.SATS, hints.ISS))
-        self.assertIsNone(hints.at(w.hints, 437.55e6 + 5000))
-        self.assertIn("Satellites", w.hint_words(h))
+        self.assertIsNone(hints.at(hints.KNOWN, 437.55e6 + 5000))
+        self.assertIn("Stay here", w.hint_words(h))
+        self.assertIn("Satellites", w.hint_words(hints.at(hints.KNOWN, 437.8e6)))
         with mock.patch.object(w.sig, "show_sat") as sat, mock.patch.object(w.sig, "open") as opened:
             w.open_hint(h)
             sat.assert_called_once_with(hints.ISS)
@@ -3527,6 +3634,111 @@ class Window(unittest.TestCase):
             w.open_hint(hints.at(hints.KNOWN, 432.1e6))                 # nothing to open: it only tunes
             opened.assert_not_called()
             self.assertEqual((w.engine.freq, w.engine.mode), (432.1e6, "USB"))
+
+    def test_a_hint_for_pictures_stays_on_main(self):
+        from spectrumdeck import hints, sats, wxsat
+        w, e, t = self.w, self.w.engine, time.time()
+        w.show()
+        w.go_tab(None)
+        self.assertEqual({h.name for h in hints.KNOWN if hints.pictures(h)}, {"Meteor weather satellite", "ISS voice and pictures", "ISS pictures (SSTV)", "UmKA-1 pictures"})
+        sat = dict(name="ISS (ZARYA)", rise=t - 60, set=t + 500, high=50.0, up=True, rate=-6.0, north=False)
+
+        def click(f, got):
+            asked = []
+            with mock.patch.object(sats, "coming", lambda which, place, low: asked.append(which) or got), mock.patch.object(w.sig, "place", lambda: (-33.87, 151.21, True)), \
+                    mock.patch.object(wxsat, "there", lambda: True):
+                w.click_hint(hints.at(hints.KNOWN, f))
+                until = time.time() + 5
+                while not w.passing and time.time() < until:
+                    time.sleep(0.01)
+                self.assertEqual(w.pages.currentIndex(), 0)
+                w.show_passing()
+            return asked
+        self.assertEqual(click(437.55e6, sat), [[hints.ISS]])
+        self.assertTrue(e.follow)
+        self.assertAlmostEqual(e.shift, 437.55e6 * 6 / sats.LIGHT, delta=1)
+        self.assertIn("Following ISS", w.notice)
+        click(437.55e6, {**sat, "up": False, "rise": t + 900})
+        self.assertIn("rises at", w.notice)
+        self.assertEqual((e.follow, e.shift), (True, 0))
+        click(437.55e6, None)
+        self.assertIn("isn't known", w.notice)
+        with mock.patch.object(e.wx, "start") as start:
+            self.assertEqual(click(137.9e6, {**sat, "name": "METEOR-M2 4", "north": True}), [[hints.METEOR3, hints.METEOR4]])
+            start.assert_called_once_with("METEOR-M2 4", 137.9e6, None, t + 500, True)
+        with mock.patch.object(w.sig, "open") as opened, mock.patch.object(w.sig, "show_sat"):
+            w.click_hint(hints.at(hints.KNOWN, 437.8e6))                # the repeater sends no pictures
+            opened.assert_called_once_with(hints.SATS)
+
+    def test_picture_passes(self):
+        from spectrumdeck import dialogs, hints, sats
+        w, s, t = self.w, self.w.sig, time.time()
+        one = dict(id=hints.METEOR3, name="METEOR-M2 3", rise=t + 900, set=t + 1700, high=61.0, best=t + 1300, up=False, rate=-6.0, day=True, ways=["NE", "E", "S"], north=False)
+        two = {**one, "id": hints.ISS, "name": "ISS (ZARYA)", "rise": t + 3000, "high": 22.0, "day": False}
+
+        def pick(row, got=(one, two)):
+            def run(box):
+                until = time.time() + 5
+                while not box.got and time.time() < until:
+                    time.sleep(0.01)
+                box.show_rows()
+                self.seen = [[box.t.item(r, c).text() for c in range(8)] for r in range(box.t.rowCount())], box.note.text()
+                box.t.setCurrentCell(row, 0)
+                box.go()
+                return bool(box.choice)
+            w.go_tab(10)
+            with mock.patch.object(dialogs.PassesBox, "exec", run), mock.patch.object(sats, "upcoming", lambda *a, **k: list(got)), mock.patch.object(s, "place", lambda: (-33.87, 151.21, True)), \
+                    mock.patch.object(wxsat, "there", lambda: True), mock.patch.object(w.engine.wx, "start") as start:
+                s.press("N")
+                w.show_passing()
+            return start
+        from spectrumdeck import wxsat
+        w.show()
+        pick(0).assert_called_once_with("METEOR-M2 3", 137.9e6, one["rise"], one["set"], False)
+        self.assertEqual((w.pages.currentIndex(), w.engine.freq), (0, 137.9e6))
+        self.assertEqual((self.seen[0][0][3], self.seen[0][0][5:7], self.seen[0][1][6:]), ("61°", ["NE → E → S", "Day"], ["Night", "Only during events"]))
+        pick(1).assert_not_called()
+        self.assertEqual((w.engine.freq, w.engine.follow), (437.55e6, True))
+        self.assertIn("ISS (ZARYA) rises at", w.notice)
+        pick(0, ()).assert_not_called()
+        self.assertIn("No passes are known", self.seen[1])
+        w.go_tab(None)
+
+    def test_known_frequencies_are_a_list(self):
+        from spectrumdeck import dialogs, hints
+        w = self.w
+        w.show()
+        w.go_tab(None)
+        w.show_list(hints.LIST)
+        self.assertEqual([c.freq for c in w.chans], [h.freq for h in w.hints])
+        self.assertNotIn(hints.LIST, ch.files(w.folder))
+        h = next(h for h in w.hints if h.tab == hints.SATS and h.sat and ch.RANGE[0] <= h.freq <= ch.RANGE[1])
+        w.tune_free(h.freq, h.mode)
+        c = w.chan()
+        self.assertEqual((c.name, c.source), (h.name, hints.LIST))
+        n = len(w.hints)
+        w.star(c)                                                       # a favourite, and still in this list and the second row
+        self.assertIn(round(h.freq), w.favs)
+        self.assertEqual((w.pick.currentText(), len(w.hints)), (hints.LIST, n))
+        self.assertIsNone(hints.at(w.yours, h.freq))
+
+        def save(box):
+            self.assertFalse(box.editing)
+            self.assertEqual(box.name.text(), h.name)
+            box.save()
+        with mock.patch.object(dialogs.ChannelBox, "exec", save):
+            w.tune_free(h.freq, h.mode)
+            w.edit_channel()                                            # it has no file to edit, so this adds it to a list
+        self.assertEqual((w.pick.currentText(), len(w.hints)), (hints.LIST, n - 1))
+        self.assertFalse([c for c in w.chans if c.freq == h.freq])
+        self.assertTrue(hints.at(w.yours, h.freq))
+        self.assertIn(round(h.freq), w.favs)
+        self.assertIn(h.freq, [c.freq for c in w.lists[dialogs.MINE]])
+        w.show_list(dialogs.MINE)
+        w.tune_free(h.freq, h.mode)
+        with mock.patch.object(w.sig, "show_sat") as sat, mock.patch.object(w.sig, "open"):
+            w.open_signals()                                            # B still knows the satellite
+        sat.assert_called_once_with(h.sat)
 
     def test_picture_on_the_waterfall(self):
         from PyQt6.QtCore import Qt

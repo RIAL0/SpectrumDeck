@@ -112,8 +112,8 @@ def radios(data):
 APRS = 145825000            # where the ISS and other satellites relay APRS, and the APRS tab can listen
 KINDS = {                   # kind of signal: what you can do with it here
     "Voice": "Listen on Main", "APRS": "Read it in the APRS tab", "Morse beacon": "Read it on Main", "Pictures (SSTV)": "See them on Main",
-    "Weather pictures": "Spectrum only, no picture", "Telemetry": "Sound only, not decoded", "Navigation": "Open the GPS tab",
-    "Data": "Spectrum only, not decoded", "Not known": "Listen on Main"}       # the most useful first: the list is in this order
+    "Weather pictures": "Record a pass on Main", "Telemetry": "Sound only, not decoded", "Navigation": "Open the GPS tab",
+    "Weather data": "Spectrum only, no picture", "Data": "Spectrum only, not decoded", "Not known": "Listen on Main"}       # the most useful first: the list is in this order
 
 
 def kind(f, mode, text, name=""):
@@ -123,8 +123,10 @@ def kind(f, mode, text, name=""):
         return "Navigation"
     if "SSTV" in words:
         return "Pictures (SSTV)"
-    if any(w in words for w in ("LRPT", "HRPT", "WEFAX", "DSB APT")) or m == "APT":
+    if "LRPT" in words and f < 138e6:
         return "Weather pictures"
+    if any(w in words for w in ("LRPT", "HRPT", "WEFAX", "DSB APT")) or m == "APT":
+        return "Weather data"
     if "APRS" in words or f == APRS and m in ("AFSK", "FM", ""):
         return "APRS"
     if m.startswith("CW") or "MORSE" in words:
@@ -544,10 +546,54 @@ class Satellites(Source):
         to, r = self.tuning(key, r), r or self.best(key)
         return to and ((*to, None) if to[1] != "FM" else (r[0], "FM", to[0] - r[0]))
 
+    def coming_pass(self, key):
+        """(name, rise, set, whether it goes north) of the pass that is on now or comes next. None where it isn't known."""
+        v = next((v for v in self.listed() if v["id"] == key), None)
+        p = v and v.get("next")
+        return (v["name"] if v else "Meteor", p[0] if p and v["el"] <= 0 else None, p[1] if p else None,
+                bool(key == self.pick and self.path and np.cos(np.radians(self.path[0][1])) < 0))        # it rises in the south
+
     def points(self):
         """For the map: what is overhead, and the picked one."""
         up = sorted((v for v in self.listed() if v["el"] > 0 or v["id"] == self.pick), key=lambda v: v["id"] != self.pick)
         return [(v["name"] if n < 40 else "", v["lat"], v["lon"], None, 0, v["id"], v.get("ahead")) for n, v in enumerate(up)]
+
+
+def coming(*args, **more):
+    """The first of upcoming, or None when it isn't known."""
+    return next(iter(upcoming(*args, **more)), None)
+
+
+def upcoming(wanted, place, make=Helper, load=cached, now=None, low=5, hours=26):
+    """The passes of some satellites that get as high as low, sorted, without the Satellites tab open. The one that is on now counts too."""
+    t, lines, sums = now or time.time(), [], None
+    for g in GROUPS[0][1]:
+        raw, when, _ = load(g + ".csv", ORBITS.format(g), FRESH)
+        if not raw or t - when > IssWatch.OLD:
+            continue
+        head, *rows = raw.decode("utf-8", "replace").splitlines()
+        at = next(csv.reader([head])).index("NORAD_CAT_ID")
+        mine = [r for r in rows if len(c := next(csv.reader([r]), [])) > at and c[at] in map(str, wanted)]
+        if mine:
+            lines, wanted = [head, *(lines[1:]), *mine], [n for n in wanted if not any(next(csv.reader([r]))[at] == str(n) for r in mine)]
+    if not lines:
+        return []
+    try:
+        sums = make()
+        ids, names = sums.load(["\n".join(lines) + "\n"])[:2]
+        out = []
+        for k, some in enumerate(sums.passes(list(range(len(names))), np.arange(t - 1200, t + hours * 3600 + 3600, 60.0), place)):
+            for rise, end, high, best in some:
+                if end and end > t and high >= low:
+                    rise = rise or t
+                    q = sums.at([k], [rise, best, end, t], place)
+                    az = q["az"][0]
+                    out.append(dict(id=ids[k], name=names[k], rise=rise, set=end, high=high, best=best, up=rise <= t, rate=float(q["rate"][0][3]), day=not q["dark"][1],
+                                    ways=[maps.compass(a) for a in az[:3]], north=bool(np.cos(np.radians(az[0])) < 0)))
+        return sorted(out, key=lambda v: v["rise"])
+    finally:
+        if hasattr(sums, "close"):
+            sums.close()
 
 
 class IssWatch:

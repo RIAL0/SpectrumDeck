@@ -4,7 +4,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 32 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+**New here? Read the [user guide (PDF, 33 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -326,7 +326,11 @@ The map opens on the listed city nearest to you, never on your own position. Pre
 
 In the sky view, the edge is the horizon and the middle is straight up, with north at the top and east on the right. Orange satellites are in sunlight, grey ones in the Earth's shadow. "Visible now" means sunlit, over 10° up, and dark where you are; many are still too faint to see. Click a satellite or a row for its passes and frequencies. Double-click a row to tune to it, corrected for Doppler shift at that moment. The correction does not follow it afterwards.
 
-**Signals** (`S`) lists everything the picked satellite sends, by kind: voice, APRS, Morse beacon, pictures, telemetry or navigation, and what the app can do with each. Enter opens the tab that suits it. Pictures (weather satellites and SSTV) and most telemetry can only be heard or seen on the spectrum.
+**Signals** (`S`) lists everything the picked satellite sends, by kind: voice, APRS, Morse beacon, pictures, telemetry or navigation, and what the app can do with each. Enter opens the tab that suits it. Pictures open on Main (see [Pictures from space](#pictures-from-space)). Most telemetry can only be heard.
+
+**Pic Passes** (`N`) lists when the satellites that send pictures pass over in the next two days: the ISS, both Meteor satellites and UmKA-1, from 15° up. Orange ones climb above 30° and work best. Pick one and press Enter to wait for it on Main. It needs your position and the orbits, not the internet.
+
+![Pic Passes. The times are made up](screenshot-passes.png)
 
 A small message at the bottom of the screen tells you from 10 minutes before the space station passes over, when it gets at least 10° high. Click it to open this tab with the ISS picked, or press its × to hide it for that pass. `I` in this tab switches these messages off and on. It needs your position, which stays on the uConsole.
 
@@ -334,7 +338,18 @@ A small message at the bottom of the screen tells you from 10 minutes before the
 
 **Record capture** (`R`) saves every frame monitor mode hears to a `.pcap` file in `Documents/SpectrumDeck/Captures`, for Wireshark. It is grey while monitor mode is off. Press it again to stop; leaving the tab or turning monitor mode off ends the file too. Most contents are encrypted, but what is sent on open networks can be read, and the file holds the addresses of other people's devices. Only you can open the file on this computer, so don't pass it on.
 
-An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and ships appear on the map after they send a position, which can take a few seconds.
+| To hear | Around | Antenna |
+|---|---|---|
+| Airband voice | 125 MHz | 57 cm |
+| Weather satellites (Meteor) | 137.9 MHz | 52 cm, or a V-dipole with two such arms |
+| APRS, ISS voice | 145 MHz | 49 cm |
+| Ships (AIS) | 162 MHz | 44 cm |
+| ISS pictures, UmKA-1 | 437.5 MHz | 16 cm |
+| Aircraft (ADS-B) | 1090 MHz | 6.5 cm |
+
+These are a quarter of a wavelength. Change a telescopic antenna when you change band: one set for weather satellites is far too long for aircraft. Main shows the length for the channel you are on, in the Reception box. 
+
+Aircraft and ships appear on the map after they send a position, which can take a few seconds.
 
 Save table writes a CSV of the list you see, to a new file each time. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio is driven over GPIO (18 to 21 and 24 to 26), so no SPI overlay is needed; close meshtasticd first.
 
@@ -348,6 +363,16 @@ The space station, some small satellites and radio amateurs send pictures as sou
 - It knows Robot 36 and 72, Martin 1 and 2, Scottie 1, 2 and DX, and PD 50 to 290. If the beginning was missed, it finds the format from the rest, which takes about 9 seconds.
 - Tested with made-up signals only so far: every format, with noise, and Robot 36 over a whole pass with its drift. Not yet with a real one.
 - The space station only sends pictures during events, which [ARISS](https://www.ariss.org/upcoming-sstv-events.html) announces.
+
+**Weather satellites.** Meteor-M2 3 and Meteor-M2 4 send pictures of the clouds and the ground under them on 137.9 MHz, on every pass. This needs [SatDump](https://www.satdump.org/), which some systems include. Press Pic Passes (`N`) in the Satellites tab and pick a pass, or click "Meteor weather satellite" on the spectrum:
+
+![A weather picture on Main. The picture is made up](screenshot-weather.png)
+
+
+- SpectrumDeck tunes to it, waits for the satellite to rise, and records until it sets. The line at the bottom says what it is doing. The sound is off meanwhile, because the signal is only a hiss. Tuning away ends the recording, and pictures are made from what there is.
+- SatDump then makes the pictures. The best one appears in the corner of the waterfall, and up to four, in different colours, are saved in `~/Documents/SpectrumDeck/Pictures`.
+- Choose a pass that climbs above about 30°, and stay outside with a clear view. An antenna for 137 MHz helps most: a V-dipole with two arms of about 52 cm, 120° apart and lying flat.
+- Tested with a made-up signal only so far, from the raw samples to the finished pictures. Not yet with a real pass.
 
 ## History
 
@@ -389,7 +414,11 @@ In CW, a line above the spectrum shows the Morse as text, with the speed. It nee
 
 ### Names on the spectrum
 
-The first row of names is the list you have open. The second row, underneath, shows what else is known there: channels of your other lists, and about 130 well-known frequencies such as the ISS, distress channels, FT8, time signals and weather charts. Click a blue name to open the tab that suits it, with the satellite picked if it is one. Click a grey one to tune to it. "Rest of Australia" is left out, because it would fill the row.
+The first row has the names from all your lists. Where there is no room for all of them, the list you have open goes first. The second row, underneath, shows known frequencies that are in none of your lists: about 130 are built in, such as the ISS, distress channels, FT8, time signals and weather charts. Click a blue name to open the tab that suits it, with the satellite picked if it is one. The blue names of satellites that send pictures (ISS, Meteor and UmKA-1) stay on Main instead: SpectrumDeck says when the next pass is, follows the satellite, and shows its pictures there. `B` opens the Satellites tab. Click any other name to tune to it. "Rest of Australia" is left out unless you open it, because it would fill the row.
+
+The same known frequencies are a list on the left, called "Known frequencies". Click a star to make one a favourite. Press `E` to add one to a list of yours: it then moves to the first row and leaves this list, and `B` still opens its tab.
+
+![Known frequencies as a list](screenshot-known.png)
 
 ## Favourites
 

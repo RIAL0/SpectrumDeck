@@ -9,12 +9,12 @@ from PyQt6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget
 
-from . import about, airsea, devices, finder, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world
+from . import about, airsea, devices, finder, hints, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world, wxsat
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .gps import home as gps_home
 from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TrackBox, TripChart
-from .dialogs import CommentBox, DetailsBox, PictureBox, SignalsBox, fill, fit, paged, shade, table
+from .dialogs import CommentBox, DetailsBox, PassesBox, PictureBox, SignalsBox, fill, fit, paged, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
 ISM = [("433.92 MHz sensors and remotes", 433.92e6), ("915 MHz sensors and meters", 916.0e6),
@@ -356,6 +356,8 @@ class SignalsPage(QWidget):
         self.b_picture.setToolTip("A photo of the picked aircraft, from the internet, so that site sees which one you ask for")
         self.b_signals = win.button("Signals (S)", self.show_signals)
         self.b_signals.setToolTip("Everything the picked satellite sends, by kind. Pick one to listen to it, or to open the tab that reads it")
+        self.b_passes = win.button("Pic Passes (N)", self.show_passes)
+        self.b_passes.setToolTip("When the satellites that send pictures pass over in the next two days. Pick one to wait for it on Main")
         self.b_route = win.button("Route (M)", self.show_route)
         self.b_route.setToolTip("A map of where the picked flight comes from and goes to")
         self.b_hide = win.button("Hide place (H)", self.hide_place)
@@ -374,7 +376,7 @@ class SignalsPage(QWidget):
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
         self.wanted = None                      # a satellite to pick as soon as it is in the list
-        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_details, self.b_picture, self.b_signals, self.b_route, self.b_texts, self.b_iss, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
+        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_details, self.b_picture, self.b_signals, self.b_passes, self.b_route, self.b_texts, self.b_iss, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
         for b in self.foot:
             b.setStyleSheet("QPushButton { padding:3px 9px; font-size:14px }")
             foot.addWidget(b)
@@ -439,6 +441,7 @@ class SignalsPage(QWidget):
         self.b_details.setVisible(i != 12)
         self.b_picture.setVisible(i == 6 and not texts)
         self.b_signals.setVisible(i == 10)
+        self.b_passes.setVisible(i == 10)
         self.b_route.setVisible(i == 6 and not texts)
         self.b_routes.setVisible(i == 6 and not texts)
         self.b_routes.setText("Get routes (E)" if self.routes.age() is None else "Update routes (E)")
@@ -1251,6 +1254,17 @@ class SignalsPage(QWidget):
             t.scrollToItem(t.item(self.listed.index(self.wanted), 0))
             self.wanted = None
 
+    def show_passes(self):
+        place = self.place()
+        if place is None:
+            self.tell("Your position isn't known yet. Wait for the GPS, or press Set place", 6)
+            return
+        box = PassesBox(self.win, tuple(place[:2]))
+        if box.exec() and box.choice:
+            h = next(h for h in hints.KNOWN if hints.pictures(h) and h.sat == (hints.METEOR4 if box.choice["id"] == hints.METEOR3 else box.choice["id"]) and h.freq not in (137.1e6, 145.8e6))
+            self.close_page()
+            self.win.follow_sat(h, box.choice)
+
     def show_signals(self):
         key = self.row_key
         got = self.sats.signals(key) if key in (self.sats.keys() if self.listed else ()) else None
@@ -1271,6 +1285,13 @@ class SignalsPage(QWidget):
         elif kind == "APRS" and f == sats.APRS:
             self.aprs.freq = self.aprs.ISS
             self.win.go_tab(3)
+        elif kind == "Weather pictures" and wxsat.there():
+            name, rise, sets, north = self.sats.coming_pass(key)
+            self.picked = f, "FM", None
+            self.close_page()
+            self.win.engine.wx.start(name, self.win.engine.freq, rise, sets, north)
+        elif kind == "Weather pictures":
+            self.tell("Weather pictures need SatDump, which isn't installed.", 8)
         else:
             to = self.sats.drifting(key, (f, mode, text))
             if to:

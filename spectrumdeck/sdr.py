@@ -8,7 +8,7 @@ from collections import deque
 
 import numpy as np
 
-from . import channels, devices, sstv
+from . import channels, devices, sstv, wxsat
 from .channels import MODE_BW
 from .devices import SdrError
 from .record import AudioRecorder, SignalRecorder
@@ -149,7 +149,7 @@ class Engine(threading.Thread):
         self.pictures = sstv.Receiver()
         self.seen = None                    # the frequency and mode it is listening to
         self.iq_tap = self.audio_tap = None     # decoders: called with (raw bytes, lo, fs) / (demodulated audio)
-        self.wav, self.iq = AudioRecorder(AUDIO_RATE), SignalRecorder()
+        self.wav, self.iq, self.wx = AudioRecorder(AUDIO_RATE), SignalRecorder(), wxsat.Pass()
         self.label = ""                     # channel name, for recordings
         self.data_only = False              # a decoder has the signal to itself: no channel filter, no audio
 
@@ -301,6 +301,7 @@ class Engine(threading.Thread):
         self.wake.set()
         self.wav.stop()
         self.iq.stop()
+        self.wx.stop()
         self.dev.cancel()
         self.audio.alive = False
 
@@ -540,6 +541,8 @@ class Engine(threading.Thread):
             m = complex(iq.mean())
             dc += (m - dc) * 0.2
             iq = iq - np.complex64(dc)
+            if self.wx.on:
+                self.wx.feed(iq, freq, lo, fs)
             if spec is None or spec.fs != fs:
                 spec = Spectrum(fs)
             p = spec(iq)
@@ -589,7 +592,7 @@ class Engine(threading.Thread):
             if not self.away:
                 self.wav.feed((audio * 26000).astype("<i2").tobytes(), bool(target or ramp[0]), self.label, freq, mode)
             if not self.away:
-                self.audio.push((audio * (0 if self.muted or self.quiet else self.volume) * 32000).astype("<i2").tobytes())
+                self.audio.push((audio * (0 if self.muted or self.quiet or self.wx.on else self.volume) * 32000).astype("<i2").tobytes())
             rms = float(db(np.mean(iq.real ** 2 + iq.imag ** 2)))
             if self.gain_mode == "auto" and not self.dev.hf:
                 g = self.auto(clip, rms)
