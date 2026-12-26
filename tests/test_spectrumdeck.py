@@ -5120,6 +5120,67 @@ class Window(unittest.TestCase):
             self.assertEqual(len(os.listdir(record.folder("Logs"))), 3)     # every export is a new file
         w.history.clear()
 
+    def test_sorting_in_setup(self):
+        """A click on a column's name, and the picked row still stands for the same thing."""
+        from spectrumdeck import dialogs, setup
+        w = self.w
+        column = lambda t, c: [t.item(r, c).text() for r in range(t.rowCount())]
+        click = lambda t, c: t.horizontalHeader().sectionClicked.emit(c)
+        home = self.dir + "/sorting"
+        with mock.patch.object(record, "HOME", home):
+            for i, (name, size) in enumerate((("b", 2_500_000), ("c", 900), ("a", 90_000))):
+                path = os.path.join(record.folder("Logs"), f"{name}.csv")
+                with open(path, "wb") as f:
+                    f.write(b"x" * size)
+                os.utime(path, (1e9 + i, 1e9 + i))
+            b = dialogs.RecordingsBox(w)
+            self.assertEqual(column(b.t, 0), ["a.csv", "c.csv", "b.csv"])       # newest first
+            b.t.setCurrentCell(1, 0)
+            click(b.t, 2)
+            self.assertEqual(column(b.t, 0), ["c.csv", "a.csv", "b.csv"])       # kB before MB
+            self.assertEqual(b.chosen()[1], "c.csv")
+            click(b.t, 2)
+            self.assertEqual((column(b.t, 0), b.chosen()[1], b.t.currentRow()), (["b.csv", "a.csv", "c.csv"], "c.csv", 2))
+            self.assertTrue(b.t.horizontalHeaderItem(2).text().endswith("\u25be"))
+            click(b.t, 2)
+            self.assertEqual((column(b.t, 0), b.t.horizontalHeaderItem(2).text()), (["a.csv", "c.csv", "b.csv"], "Size"))
+        w.history.clear()
+        with mock.patch.object(dialogs.HistoryBox, "SHOWN", 2):
+            for n in ("VK3CCC", "VK3AAA", "VK3BBB"):
+                w.sig.aprs.add(("10:00:00", n, "APRS", "", "Status", "", "hello"))
+            b = dialogs.HistoryBox(w)
+            click(b.tables[0], 1)
+            self.assertEqual(column(b.tables[0], 1), ["VK3AAA", "VK3BBB"])      # out of all of them, not only the newest
+            self.assertEqual([k[2] for k in b.keys], ["VK3AAA", "VK3BBB"])
+            b.what.setCurrentIndex(1)
+            click(b.tables[1], 2)
+            self.assertEqual(column(b.tables[1], 2), ["VK3AAA", "VK3BBB"])
+        w.history.clear()
+        b = dialogs.ListsBox(w)
+        click(b.t, 0)
+        click(b.t, 0)
+        self.assertEqual(column(b.t, 0), b.shown)
+        self.assertEqual(b.shown, sorted(b.names, key=str.casefold, reverse=True))
+        b.t.setCurrentCell(0, 0)
+        self.assertEqual(b.chosen()[0], b.shown[0])
+        self.assertEqual(b.names[-1], dialogs.hints.LIST)       # Import counts on it
+        b = setup.EditBox(w)
+        c = b.c
+        b.name.setText("half typed")
+        click(b.t, 0)
+        self.assertEqual((b.name.text(), b.c, b.chans[b.t.currentRow()]), ("half typed", c, c))
+        self.assertEqual(column(b.t, 0), [x.name for x in b.chans])
+        b.new()
+        click(b.t, 0)
+        self.assertIsNone(b.c)
+        b.t.setCurrentCell(0, 0)
+        self.assertEqual(b.c, b.chans[0])
+        b = dialogs.SignalsBox(w, "Demo", [("Voice", 145.8e6, "FM", "x", True), ("Voice", 14.2e6, "USB", "y", True)])
+        click(b.t, 1)
+        b.t.setCurrentCell(0, 0)
+        b.go()
+        self.assertEqual(b.choice[1], 14.2e6)
+
     def test_arrows_skip_what_the_sdr_cannot_receive(self):
         w, seen = self.w, []
         for d in (1, 1, 1, -1, -1, -1):

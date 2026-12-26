@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QFileDialog, QGridLayout, QHBox
                              QVBoxLayout, QWidget)
 
 from . import __version__, alerts, backup, channels as ch, devices, learn, power, record, sats, system, theme
-from .dialogs import Box, HistoryBox, KeyButton, KeysBox, ListsBox, RecordingsBox, fill, open_folder, paged, start, table
+from .dialogs import Box, HistoryBox, KeyButton, KeysBox, ListsBox, RecordingsBox, arranged, fill, open_folder, paged, sortable, start, table
 from .learn import Page
 from .parts import Card, Rows, Seg, Switch, framed, say, veil
 from .theme import AMBER, BG, CYAN, DIM, GREEN, LINE, PANEL, RAISED, RED, TEXT
@@ -417,6 +417,7 @@ class EditBox(Box):
         self.pick.activated.connect(lambda _: self.fill_list())
         self.t = table(["Channel", "MHz", "Mode"], 0)
         self.t.currentCellChanged.connect(lambda r, *_: self.show_channel(r))
+        sortable(self.t, lambda: self.fill_list(self.c, False), False)
         left.addWidget(self.pick)
         left.addWidget(self.t, 1)
         both.addLayout(left, 10)
@@ -463,15 +464,18 @@ class EditBox(Box):
         self.pick.setCurrentText(name)
         self.fill_list(now)
 
-    def fill_list(self, want=None):
+    def fill_list(self, want=None, show=True):
+        """show: put the picked channel in the boxes. Sorting leaves them, because you may be typing there."""
         self.chans = list(self.win.lists.get(self.pick.currentText(), []))
+        rows, self.chans = arranged(self.t, [(c.name, f"{c.freq / 1e6:.4f}", c.mode) for c in self.chans], self.chans)
         self.t.blockSignals(True)
         self.t.setRowCount(0)
-        fill(self.t, [(c.name, f"{c.freq / 1e6:.4f}", c.mode) for c in self.chans])
+        fill(self.t, rows)
         k = next((i for i, c in enumerate(self.chans) if want and abs(c.freq - want.freq) < 1 and (c.name == want.name or not want.name)), next((i for i, c in enumerate(self.chans) if want and abs(c.freq - want.freq) < 1), 0))
-        self.t.setCurrentCell(k if self.chans else -1, 0)
+        self.t.setCurrentCell(k if self.chans and (show or want) else -1, 0)
         self.t.blockSignals(False)
-        self.show_channel(self.t.currentRow())
+        if show:
+            self.show_channel(self.t.currentRow())
 
     def entering(self):
         self.reload()
@@ -717,6 +721,7 @@ class BackupPage(Page):
         self.v.addWidget(r)
         self.t = table(["Backup", "What is in it", "Size", "Made"], 1)
         self.t.gap = 14
+        sortable(self.t, self.look)
         self.v.addWidget(self.t, 1)
         self.note = QLabel("Restore asks first, and saves what you have now. A backup can show where you have been, so do not share it.")
         self.note.setWordWrap(True)
@@ -738,7 +743,9 @@ class BackupPage(Page):
         self.where.setText(backup.folder(s))
         self.items = backup.listing(backup.folder(s))
         size = lambda b: f"{b / 1e6:.1f} MB" if b > 1e5 else f"{b / 1e3:.0f} kB"
-        fill(self.t, [(time.strftime("%a %d %b %H:%M", time.localtime(t)), what, size(b), "By itself" if auto else "By you") for _, t, b, what, auto in self.items])
+        rows = [(time.strftime("%a %d %b %H:%M", time.localtime(t)), what, size(b), "By itself" if auto else "By you") for _, t, b, what, auto in self.items]
+        rows, self.items = arranged(self.t, rows, self.items, raw={0: [x[1] for x in self.items], 2: [x[2] for x in self.items]})
+        fill(self.t, rows)
         if self.items and self.t.currentRow() < 0:
             self.t.setCurrentCell(0, 0)
 

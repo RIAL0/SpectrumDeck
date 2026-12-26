@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog,
                              QSlider, QStyle, QStyleOptionButton, QStyleOptionSlider, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import about, hints, history, record, sats, theme
+from . import about, hints, history, record, sats, sorting, theme
 from .parts import Bars, Seg, framed, veil
 from .theme import AMBER, CYAN, DIM, PANEL, TEXT
 
@@ -117,6 +117,7 @@ class JumpSlider(QSlider):
 class Table(QTableWidget):
     """Rows are picked whole, so bringing one into sight never moves the list sideways."""
     gap = 0                                 # px between columns, more than usual
+    by = None                               # (column, high to low) once you sort it
 
     def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
         bar = self.horizontalScrollBar()
@@ -177,6 +178,38 @@ def fill(t, rows):
     fit(t)
     t.verticalScrollBar().setValue(scroll)
     t.setUpdatesEnabled(True)
+
+
+def sortable(t, again, find=True):
+    """A click on a column's name sorts by it, like in the tabs: low to high, high to low, then the usual order. again fills the table, by way of arranged(). find: pick the same row again; without it, again does that."""
+    h = t.horizontalHeader()
+    heads = [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())]
+    words = lambda r: [t.item(r, c).text() for c in range(t.columnCount())]
+
+    def click(col):
+        t.by = (col, False) if not t.by or t.by[0] != col else None if t.by[1] else (col, True)
+        for c, name in enumerate(heads):
+            t.horizontalHeaderItem(c).setText(name + (" \u25be" if t.by[1] else " \u25b4") if t.by and t.by[0] == c else name)
+        picked = words(t.currentRow()) if t.currentRow() >= 0 else None
+        again()
+        r = next((r for r in range(t.rowCount()) if find and words(r) == picked), None)
+        if r is not None:                                       # what was picked stays picked
+            t.setCurrentCell(r, 0)
+        t.verticalScrollBar().setValue(0)
+    h.setSectionsClickable(True)
+    h.setCursor(Qt.CursorShape.PointingHandCursor)
+    h.sectionClicked.connect(click)
+    t.heads = heads
+
+
+def arranged(t, rows, *beside, raw=None):
+    """rows, and the lists that go with them, as the table is sorted. raw: {column: what to sort it by, when its text won't do}."""
+    if t.by:
+        col, down = t.by
+        cells = (raw or {}).get(col)
+        o = sorting.order("" if cells else t.heads[col], cells or [r[col] for r in rows], down)
+        rows, *beside = ([x[i] for i in o] if x else x for x in (rows, *beside))
+    return (rows, *beside) if beside else rows
 
 
 NEON = ((0.0, (255, 23, 68)), (0.3, (255, 109, 0)), (0.55, (255, 234, 0)), (0.8, (118, 255, 3)), (1.0, (0, 230, 64)))
@@ -422,6 +455,7 @@ class ListsBox(Box):
         super().__init__(win, "Lists")
         self.t = table(["List", "Channels", "On your SDR", "In All lists", "File", "Changed"])
         self.t.cellDoubleClicked.connect(lambda *_: self.show_it())
+        sortable(self.t, self.refresh)
         self.v.addWidget(self.t, 1)
         self.note = QLabel(f"Lists are CSV files in {win.folder}\nTo edit in bulk: Export, change the file in a "
                            "spreadsheet, then Import it over the same list. The old version is kept. Find FM listens from 87.5 to 108 MHz and makes a list of the stations you receive.")
@@ -441,8 +475,10 @@ class ListsBox(Box):
             p, chans = files.get(n), w.lists.get(n, []) if n in files else w.menu.get(n, [])
             rows.append((n, len(chans) or "unreadable", sum(c.receivable for c in chans), "" if n not in files else "No, copies" if n == ch.FAVS else "No" if n in w.out() else "Yes",
                          os.path.basename(p) if p else "Built in", time.strftime("%d %b %Y %H:%M", time.localtime(os.path.getmtime(p))) if p else ""))
+        rows = arranged(self.t, rows)
+        self.shown = [r[0] for r in rows]
         fill(self.t, rows)
-        k = self.names.index(select) if select in self.names else max(0, self.t.currentRow())
+        k = self.shown.index(select) if select in self.shown else max(0, self.t.currentRow())
         self.t.setCurrentCell(min(k, len(self.names) - 1), 0)
 
     def in_all(self):
@@ -455,9 +491,9 @@ class ListsBox(Box):
 
     def chosen(self):
         r = self.t.currentRow()
-        if not 0 <= r < len(self.names):
+        if not 0 <= r < len(self.shown):
             return None, None
-        return self.names[r], ch.files(self.win.folder).get(self.names[r])
+        return self.shown[r], ch.files(self.win.folder).get(self.shown[r])
 
     def import_(self, where=None):
         path, _ = QFileDialog.getOpenFileName(self, "Import a channel list (CSV)",
@@ -665,6 +701,7 @@ class RecordingsBox(Box):
         self.t = table(["Name", "Kind", "Size", "Recorded", "Comment"])
         self.t.cellDoubleClicked.connect(lambda *_: self.play())
         self.t.currentCellChanged.connect(lambda *_: self.look())
+        sortable(self.t, self.refresh)
         both.addWidget(self.t, 1)
         side.setFixedWidth(300)
         inner = QVBoxLayout(side)
@@ -703,7 +740,9 @@ class RecordingsBox(Box):
         every, kind, words = record.listing(), self.kind.value(), self.find.text().lower().split()
         comments = {x[2]: " ".join(record.comment_in(x[2]).split()) for x in every}
         self.items = [x for x in every if kind in (None, x[0]) and all(w in f"{x[1]} {comments[x[2]]}".lower() for w in words)]
-        fill(self.t, [(n, self.WORDS[k], self.size_of(s), time.strftime("%d %b %H:%M", time.localtime(t)), comments[p][:60]) for k, n, p, s, t in self.items])
+        rows = [(n, self.WORDS[k], self.size_of(s), time.strftime("%d %b %H:%M", time.localtime(t)), comments[p][:60]) for k, n, p, s, t in self.items]
+        rows, self.items = arranged(self.t, rows, self.items, raw={2: [x[3] for x in self.items], 3: [x[4] for x in self.items]})
+        fill(self.t, rows)
         try:
             free = f", {shutil.disk_usage(record.HOME).free / 1e9:.0f} GB free"
         except OSError:
@@ -1104,7 +1143,9 @@ class SignalsBox(Box):
         head.setStyleSheet(f"font-size:20px; font-weight:600; color:{AMBER}")
         self.v.addWidget(head)
         self.t = table(["Kind", "MHz", "Mode", "Description", "Here"], 3)
-        fill(self.t, [(k, f"{f / 1e6:.4f}", mode, text, sats.KINDS[k] if near or k == "Navigation" else "Out of this SDR's range") for k, f, mode, text, near in signals])
+        self.usual = signals
+        sortable(self.t, self.show_rows)
+        self.show_rows()
         self.t.cellDoubleClicked.connect(lambda *_: self.go())
         self.v.addWidget(self.t, 1)
         note = QLabel("The list comes from SatNOGS, where volunteers report what they hear. Some satellites are silent for weeks, and most can only be heard while they are above you.")
@@ -1114,6 +1155,11 @@ class SignalsBox(Box):
         self.t.setCurrentCell(0, 0)
         self.t.setFocus()
         QTimer.singleShot(0, lambda: fit(self.t))               # the text has its real size only once the window is there
+
+    def show_rows(self):
+        rows = [(k, f"{f / 1e6:.4f}", mode, text, sats.KINDS[k] if near or k == "Navigation" else "Out of this SDR's range") for k, f, mode, text, near in self.usual]
+        rows, self.signals = arranged(self.t, rows, self.usual)
+        fill(self.t, rows)
 
     def go(self):
         r = self.t.currentRow()
@@ -1132,6 +1178,7 @@ class PassesBox(Box):
         super().__init__(win, "Picture passes", 1080, 520)
         self.choice, self.rows, self.got = None, [], []
         self.t = table(["Satellite", "Rises", "Highest", "Height", "Sets", "Path", "Light", "Sends pictures"], 7)
+        sortable(self.t, self.show_rows)
         self.t.cellDoubleClicked.connect(lambda *_: self.go())
         self.v.addWidget(self.t, 1)
         self.note = QLabel("Working out the passes.")
@@ -1159,12 +1206,13 @@ class PassesBox(Box):
             self.note.setText("No passes are known. Press Update orbits (E) in the Satellites tab, with internet.")
             return
         clock = lambda t: time.strftime("%H:%M", time.localtime(t))
-        fill(self.t, [(v["name"], "up now" if v["up"] else sats.day(v["rise"]), clock(v["best"]), f"{v['high']:.0f}°", clock(v["set"]), " → ".join(v["ways"]),
-                       "Day" if v["day"] else "Night", self.SENDS.get(v["id"], "")) for v in self.rows])
+        rows = [(v["name"], "up now" if v["up"] else sats.day(v["rise"]), clock(v["best"]), f"{v['high']:.0f}°", clock(v["set"]), " → ".join(v["ways"]),
+                       "Day" if v["day"] else "Night", self.SENDS.get(v["id"], "")) for v in self.rows]
+        rows, self.rows = arranged(self.t, rows, self.rows, raw={c: [v[k] for v in self.rows] for c, k in ((1, "rise"), (2, "best"), (4, "set"))})
+        fill(self.t, rows)
         for r, v in enumerate(self.rows):
-            if v["high"] >= 30:                                 # the ones worth going outside for
-                for c in range(self.t.columnCount()):
-                    self.t.item(r, c).setForeground(QColor(AMBER))
+            for c in range(self.t.columnCount()):               # orange: the ones worth going outside for
+                self.t.item(r, c).setForeground(QColor(AMBER if v["high"] >= 30 else TEXT))
         self.note.setText(f"The next {self.HOURS} hours, from {self.LOW}° up. Orange ones climb above 30° and work best. Weather pictures are nicest by day.")
         self.t.setCurrentCell(0, 0)
 
@@ -1212,6 +1260,7 @@ class HistoryBox(Box):
         for t in self.tables:
             self.v.addWidget(t, 1)
             t.cellDoubleClicked.connect(self.edit)
+            sortable(t, self.refresh)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
@@ -1252,12 +1301,14 @@ class HistoryBox(Box):
         clock = lambda h: time.localtime(h * 3600)
         self.bars.put([(n.get(self.first + k, 0) ** 0.5, CYAN) for k in range(72)], marks=[(k, time.strftime("%a %H:00", clock(self.first + k))) for k in range(72) if clock(self.first + k).tm_hour % 12 == 0],
                       lit=None if self.hour is None else self.hour - self.first)
-        rows, self.keys = self.reader(i)(*self.picked(), self.SHOWN, True, **self.limits())
-        fill(self.tables[i], rows)
+        t = self.tables[i]
+        rows, self.keys = self.reader(i)(*self.picked(), -1 if t.by else self.SHOWN, True, **self.limits())     # sorted: out of everything, not only the newest
+        rows, self.keys = (x[:self.SHOWN] for x in arranged(t, rows, self.keys))
+        fill(t, rows)
         if rows and self.tables[i].currentRow() < 0:
             self.tables[i].setCurrentCell(0, 0)
         n, m = self.h.count()
-        self.note.setText((f"The newest {self.SHOWN} are shown. Export saves them all. " if len(rows) == self.SHOWN else "") +
+        self.note.setText((f"The {'first' if t.by else 'newest'} {self.SHOWN} are shown. Export saves them all. " if len(rows) == self.SHOWN else "") +
                           f"{n:,} signals and {m:,} messages, {self.h.size() / 1e6:.1f} MB, on this computer only, in {self.h.path}. " + self.h.note)
 
     def reader(self, i):
