@@ -313,6 +313,7 @@ class Spectrum:
 
     def __init__(self, fs):
         self.fs = fs
+        self.fine, self.halves = False, None        # fine: also the first and second half of the time apart, for a fast waterfall
         w = signal.windows.blackmanharris(FFT_N, sym=False)
         self.win = (w / np.sqrt(np.sum(w ** 2) * FFT_N)).astype(np.float32)
 
@@ -320,8 +321,9 @@ class Spectrum:
         m = len(iq) // FFT_N
         seg = iq[:m * FFT_N].reshape(m, FFT_N) * self.win
         s = sfft.fft(seg, axis=1)
-        p = (s.real ** 2 + s.imag ** 2).mean(axis=0)
-        return np.fft.fftshift(p) + 1e-14
+        q = s.real ** 2 + s.imag ** 2
+        self.halves = [np.fft.fftshift(x.mean(axis=0)) + 1e-14 for x in (q[:m // 2], q[m // 2:])] if self.fine and m > 1 else None
+        return np.fft.fftshift(q.mean(axis=0)) + 1e-14
 
     def floor(self, p):
         """Noise power per bin: low percentile of the clean middle of the span, bias-corrected."""

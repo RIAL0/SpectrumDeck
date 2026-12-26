@@ -151,6 +151,8 @@ class Engine(threading.Thread):
         self.iq_tap = self.audio_tap = None     # decoders: called with (raw bytes, lo, fs) / (demodulated audio)
         self.wav, self.iq, self.wx = AudioRecorder(AUDIO_RATE), SignalRecorder(), wxsat.Pass()
         self.label = ""                     # channel name, for recordings
+        self.fine = False                   # the waterfall wants two rows from every block
+        self.bias = False                   # power on the antenna plug. Off again whenever the SDR is opened
         self.data_only = False              # a decoder has the signal to itself: no channel filter, no audio
 
     def _new_device(self):
@@ -241,6 +243,19 @@ class Engine(threading.Thread):
             self.auto = AutoGain(self.dev.gains or [328], self.gain / 10, self.dev.gain_cap)
             if self.running:
                 self.dev.set_gain(self.gain)
+
+    def set_bias(self, on):
+        """Power on the antenna plug, for an amplifier or an active antenna. True when the SDR has done it."""
+        with self.lock:
+            ok = bool(self.running and self.dev.set_bias(on))
+            self.bias = on and ok
+        return ok
+
+    def set_ppm(self, ppm):
+        """Correct the SDR's clock, in parts per million. It is set when the SDR opens, so it is opened again."""
+        self.ppm = ppm
+        if self.radio_on:
+            self.set_source(self.source)
 
     def set_rate(self, fs):
         with self.lock:
@@ -417,6 +432,7 @@ class Engine(threading.Thread):
                 self.lo = int(self.freq + fs / 8)
             lo = self.lo
         self.dev_fs = fs
+        self.bias = False
         dev.open(fs, lo, self.ppm)
         self.used_rail = self.used_rail or dev.internal
         channels.RANGE[:] = [dev.lo_hz, dev.hi_hz]
@@ -545,6 +561,7 @@ class Engine(threading.Thread):
                 self.wx.feed(iq, freq, lo, fs)
             if spec is None or spec.fs != fs:
                 spec = Spectrum(fs)
+            spec.fine = self.fine
             p = spec(iq)
             if self.sweep is not None:
                 with self.lock:
@@ -607,4 +624,4 @@ class Engine(threading.Thread):
                                      for i in group}, loud)
             self.frames.append({"freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
                                 "level": float(level), "snr": float(snr), "open": opened, "clip": clip, "adc": rms,
-                                "near": near, "audio": audio, **info})
+                                "near": near, "audio": audio, "halves": spec.halves and [db(x).astype(np.float32) for x in spec.halves], **info})

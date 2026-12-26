@@ -5,6 +5,8 @@ import os
 import threading
 import time
 
+from . import system
+
 BATTERY = "/sys/class/power_supply/axp20x-battery"
 CPU_WARN, CPU_STOP = 75, 82             # degrees C. The processor slows itself down from 80 and is off at 110
 CHIP_WARN, CHIP_STOP = 60, 70           # the power chip on the main board
@@ -45,7 +47,7 @@ def read():
     return r
 
 
-def judge(r, external):
+def judge(r, external, warn=VOLT_WARN):
     """(0 fine, 1 warn or 2 radio off; what to tell). external: an SDR on the USB socket is in use."""
     cpu, board, volts = r["cpu"] or 0, r["board"] or 0, r["volts"] or 9
     rest = volts + INSIDE * max(0, -(r["amps"] or 0))       # the percentage isn't used: it can be tens of percent off
@@ -57,7 +59,7 @@ def judge(r, external):
         return 2, f"The battery is nearly empty ({volts:.2f} V). Plug in the charger."
     if cpu >= CPU_WARN or board >= CHIP_WARN:
         return 1, f"Getting hot: processor {cpu:.0f} °C, power chip {board:.0f} °C."
-    if r["charging"] is False and (volts <= VOLT_WARN or rest <= (REST_USB if external else REST_WARN)):
+    if r["charging"] is False and (volts <= warn or rest <= (REST_USB if external else REST_WARN)):
         return 1, f"The battery is low ({volts:.2f} V), whatever percentage it shows. Plug in the charger" + (", or unplug the USB SDR." if external else ".")
     return 0, ""
 
@@ -68,13 +70,15 @@ class Guard(threading.Thread):
     def __init__(self, source):
         super().__init__(daemon=True, name="power")
         self.source = source                    # () -> (source key, is the radio on)
+        self.warn = VOLT_WARN
+        self.meter = system.Meter()             # it reads along
         self.level, self.text, self.bad, self.had_chip, self.halt = 0, "", 0, False, threading.Event()
 
     def take(self, r, key, on):
         self.had_chip |= r["chip"] is True
         if r["chip"] is False and not self.had_chip:
             r = dict(r, chip=None)              # it never answered, so this says nothing about now
-        level, text = judge(r, on and key != "internal")
+        level, text = judge(r, on and key != "internal", self.warn)
         self.bad = self.bad + 1 if level == 2 else 0
         self.level, self.text = (min(level, 1) if level == 2 and self.bad < 2 else level), text      # one odd reading doesn't stop the radio
 
@@ -84,6 +88,7 @@ class Guard(threading.Thread):
             r, (key, on) = read(), self.source()
             old = self.level
             self.take(r, key, on)
+            self.meter.take(r, key.split(":")[0] if on else "off")
             if time.time() - told >= 30 or self.level != old:
                 told = time.time()
                 self.write(r, key, on)

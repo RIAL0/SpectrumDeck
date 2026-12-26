@@ -2028,7 +2028,7 @@ class HistoryTest(unittest.TestCase):
         self.signal(t + 86400, name="")
         self.assertEqual(self.h.known("ATC", "120.5"), (t, t + 86400, 3, 2))
         row = self.h.signals()[0]
-        self.assertEqual((row[1], row[7]), ("Tower", "20 dB"))          # the name and the best signal are kept
+        self.assertEqual((row[1], row[4], row[9]), ("Tower", "Airband", "20 dB"))          # the name and the best signal are kept
         self.assertIn(("Detected", "3 times, on 2 days"), self.h.pairs("ATC", "120.5"))
 
     def test_previous_visit(self):
@@ -2084,7 +2084,7 @@ class HistoryTest(unittest.TestCase):
                                                           adapter="Built-in", t=t, first=t - 5, rate="100", wpa="", rsn="", mode="", active=False)}
         self.h.take({"Wi-Fi": w})
         self.h.q.join()
-        self.assertEqual([r[:3] + r[7:8] for r in self.h.signals()], [("Wi-Fi", "Harbour", "2437", "70 %")])
+        self.assertEqual([r[:5] + r[9:10] for r in self.h.signals()], [("Wi-Fi", "Harbour", "Wi-Fi network", "2437", "2.4 GHz", "70 %")])
         self.assertTrue(self.h.known("Wi-Fi", history.key_of("Wi-Fi", w, w.keys()[0])))
 
     def test_one_aircraft_is_one_signal_and_pagers_have_no_text(self):
@@ -2684,6 +2684,276 @@ class SoundPictures(unittest.TestCase):
         self.assertLess(np.abs(p.image().astype(float)[8:200] - im[k + 8:k + 200]).mean(), 30)
 
 
+class Sky(unittest.TestCase):
+    """The sun, the weather and the estimate for shortwave."""
+    SYDNEY = -33.87, 151.21
+
+    def test_reads_what_the_servers_send_and_leaves_out_what_is_odd(self):
+        from spectrumdeck import space
+        days = b":Product: x\n# comment\n2026 12 24   151    98  700  1  -999  C1.0  5  2  0  1 0 0 0\n2026 12 25   148   112  700  1  -999  C1.0  4  1  1  1 0 0 0\nrubbish\n"
+        kp = json.dumps([{"time_tag": "2026-12-25T00:00:00", "kp": 2.33, "observed": "observed"}, {"time_tag": "2099-01-01T00:00:00", "kp": 5, "observed": "predicted"}, {"time_tag": None}])
+        got = space.read_sun({"days": days, "kp": kp.encode(), "wind": b'[{"proton_speed": 412}]', "xray": b'[{"current_class": "M2.5"}]'})
+        self.assertEqual((got["flux"], got["spots"], got["kp_now"], got["wind"], got["flare"]), (148, 112, 2.33, 412.0, "M2.5"))
+        self.assertEqual(got["days"][-1], ("2026-12-25", 148, 112, 4, 1, 1))
+        self.assertEqual([k[2] for k in got["kp"]], [False, True])
+        self.assertEqual(space.read_sun({"days": b"", "kp": b"<html>", "wind": None, "xray": b"[]"}).get("flux"), None)
+        self.assertAlmostEqual(space.flare("M2.5"), 2.5e-5)
+        self.assertEqual(space.flare("?"), 0.0)
+
+    def weather(self, **more):
+        w = dict(at=0, temp=20, damp=50, press=1012, rain=0, code=1, cloud=20, wind=10, gust=15, way="N", day=True, words="Clear", lid=-1.0, trend=0, storm=False, storm_soon=False)
+        return {**w, **more}
+
+    def test_weather_says_what_it_is_good_for(self):
+        from spectrumdeck import space
+        names = lambda w, sun=None: [[a for a, _ in side] for side in space.verdict(w, sun)]
+        good, bad = names(self.weather(lid=2.0))
+        self.assertIn("LoRa and planes at a distance", good)
+        good, bad = names(self.weather(storm=True, code=95, rain=6))
+        self.assertIn("Any antenna outside", bad)
+        self.assertNotIn("Shortwave and AM radio", good)
+        self.assertIn("The uConsole outside", bad)
+        self.assertIn("The uConsole in the sun", names(self.weather(temp=38))[1])
+        self.assertIn("Shortwave over long distances", names(self.weather(), {"kp_now": 6})[1])
+        for w in (self.weather(), self.weather(storm=True), self.weather(rain=5, gust=60)):
+            for side in space.verdict(w):
+                self.assertTrue(all(a and b for a, b in side))
+                self.assertEqual(len({a for a, _ in side}), len(side))              # nothing twice
+
+    def test_the_nearest_city_is_all_that_is_asked_for(self):
+        from spectrumdeck import space
+        self.assertEqual(space.nearest((-33.9, 151.0))[0], "Sydney")
+        asked = []
+
+        def load(name, url, *a, **k):
+            asked.append(url)
+            raise OSError("no internet")
+        w = space.Watch(load)
+        self.assertTrue(w.want(space.nearest((-33.9123, 151.0456))))
+        for _ in range(200):
+            if not w.busy:
+                break
+            time.sleep(0.01)
+        self.assertFalse(w.want(space.city("Sydney")))                              # not again straight away
+        self.assertTrue(asked and w.wrong)
+        self.assertFalse([u for u in asked if "33.91" in u or "151.04" in u])
+
+    def test_shortwave_follows_the_sun(self):
+        import calendar
+
+        from spectrumdeck import space
+        noon, night = (calendar.timegm((2026, 12, 27, h, 0, 0)) for h in (2, 14))
+        self.assertGreater(space.sun_height(*self.SYDNEY, noon), 70)
+        self.assertLess(space.sun_height(*self.SYDNEY, night), -20)
+        near = (-28.0, 151.0)
+        self.assertEqual(space.open_band(3.6, self.SYDNEY, near, noon, 148), 0)       # soaked up by day
+        self.assertEqual(space.open_band(3.6, self.SYDNEY, near, night, 148), 2)
+        self.assertGreater(space.open_band(21.2, self.SYDNEY, space.TOWARDS["Asia"], noon, 148), 0)
+        self.assertEqual(space.open_band(21.2, self.SYDNEY, space.TOWARDS["Asia"], night, 148), 0)
+        self.assertLessEqual(space.highest(*self.SYDNEY, noon, 70, 3000), space.highest(*self.SYDNEY, noon, 200, 3000))
+        self.assertGreater(space.lowest(*self.SYDNEY, noon, 1e-4), space.lowest(*self.SYDNEY, noon))      # a strong flare
+
+
+class AlertTest(unittest.TestCase):
+    def setUp(self):
+        from spectrumdeck import alerts, space
+        self.dir = tempfile.mkdtemp()
+        src = lambda *rows: mock.Mock(running=True, items=lambda: list(rows))
+        self.win = mock.Mock(settings={}, sig=mock.Mock(adsb=src({"id": "7C0000", "call": "DEMO12 "}), ais=src()))
+        self.win.sig.place = lambda: (-33.87, 151.21)
+        self.watch = mock.Mock(sun={}, air=None, place=None)
+        self.a = alerts.Alerts(self.win, self.watch, alerts.Log(self.dir), lambda *a, **k: [])
+        self.alerts, self.space = alerts, space
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def test_the_log_survives_a_restart(self):
+        log = self.a.log
+        for i in range(3):
+            log.add("sun", f"Alert {i}", 1000 + i)
+        with open(log.path, "a") as f:
+            f.write("half a li")
+        self.assertEqual([r[2] for r in self.alerts.Log(self.dir).rows], ["Alert 0", "Alert 1", "Alert 2"])
+        with mock.patch.object(self.alerts, "KEEP", 5):
+            for i in range(30):
+                log.add("sun", str(i))
+        self.assertLess(sum(1 for _ in open(log.path)), 550)
+        log.clear()
+        self.assertEqual(len(self.alerts.Log(self.dir).rows), 0)
+
+    def test_a_pass_is_told_once_and_in_time(self):
+        a, t = self.a, 1e9
+        a.until = t + 1e6
+        a.passes = [{"id": next(iter(a.SENDERS)), "name": "DEMO SAT", "rise": t + 900, "high": 50.0}, {"id": next(iter(a.SENDERS)), "name": "LOW", "rise": t + 300, "high": 12.0}]
+        self.assertEqual(a.passing(t), [])
+        got = a.passing(t + 400)
+        self.assertEqual(len(got), 1)
+        self.assertIn("DEMO SAT", got[0][1])
+        self.assertEqual(a.passing(t + 415), [])
+        a.put("passes", 0)
+        a.told.clear()
+        self.assertEqual(a.passing(t + 400), [])
+
+    def test_planes_you_chose(self):
+        a = self.a
+        self.win.settings["look_out"] = "demo12, OTHER"
+        self.assertEqual(a.craft(1e9), [])                                          # off until you want it
+        a.put("craft", 1)
+        self.assertEqual([x[2] for x in a.craft(1e9)], ["ADS-B"])
+        self.assertEqual(a.craft(1e9 + 60), [])
+
+    def test_a_favourite_has_to_stay_and_then_go_quiet(self):
+        a, loud, quiet = self.a, {(120.5e6, "Tower"): 20.0}, {(120.5e6, "Tower"): 0.0}
+        n = lambda lev, t, tuned=0: len(a.favourites(lev, 6, tuned, t))
+        self.assertEqual([n(loud, 1000 + i) for i in range(6)], [0, 0, 1, 0, 0, 0])
+        n(quiet, 1010)
+        self.assertEqual([n(loud, 1011 + i) for i in range(5)], [0] * 5)            # not again within five minutes
+        n(quiet, 1500)
+        self.assertEqual([n(loud, 1501 + i, 120.5e6) for i in range(5)], [0] * 5)   # you are listening to it
+
+    def test_sun_and_storm(self):
+        a, w = self.a, self.watch
+        w.sun = {"kp_now": 6.0, "flare": "X1.0"}
+        w.place, w.air = self.space.city("Sydney"), Sky.weather(None, storm_soon=True)
+        got = a.sky(1e9)
+        self.assertEqual([k for k, *_ in got], ["sun", "sun", "storm"])
+        self.assertEqual(a.sky(1e9 + 60), [])
+        self.assertEqual(w.want.call_args[0][0][0], "Sydney")
+        w.place = self.space.city("London")                                         # you are looking at London: its storms are not yours
+        a.told.clear()
+        self.assertNotIn("storm", [k for k, *_ in a.sky(1e9)])
+
+
+class BackupTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.lists, self.to = os.path.join(self.d, "channels"), os.path.join(self.d, "out")
+        os.makedirs(self.lists)
+        for p in (mock.patch.object(record, "HOME", os.path.join(self.d, "files")), mock.patch("shutil.disk_usage", lambda p: mock.Mock(free=1e12))):
+            p.start()
+            self.addCleanup(p.stop)
+        with open(os.path.join(self.lists, "10 Test.csv"), "w") as f:
+            f.write("one")
+        self.h = history.History(self.d)
+
+    def tearDown(self):
+        self.h.close()
+        shutil.rmtree(self.d)
+
+    def test_there_and_back(self):
+        from spectrumdeck import backup
+        self.h.set_comment("Main", "100.0000", "A station", "My comment")
+        self.h.q.join()
+        os.makedirs(record.folder("Pictures"), exist_ok=True)
+        pic = os.path.join(record.folder("Pictures"), "a.png")
+        open(pic, "wb").write(b"x")
+        path = backup.make(self.lists, {"volume": 0.3}, self.h.path, self.to, ("history", "pictures"))
+        (p, _, size, what, auto), = backup.listing(self.to)
+        self.assertEqual((p, auto), (path, False))
+        self.assertIn("pictures", what)
+        os.remove(pic)
+        open(os.path.join(self.lists, "10 Test.csv"), "w").write("two")
+        self.h.set_comment("Main", "100.0000", "A station", "")
+        self.h.q.join()
+        self.assertEqual(backup.restore(path, self.lists, self.h), {"volume": 0.3})
+        self.h.q.join()
+        self.assertEqual(open(os.path.join(self.lists, "10 Test.csv")).read(), "one")
+        self.assertTrue(os.path.exists(pic))
+        self.assertIn("My comment", str(self.h.commented()))
+        self.assertEqual([n for n in os.listdir(self.to) if n.startswith(".")], [])       # nothing half made is left
+
+    def test_only_its_own_backups_go(self):
+        from spectrumdeck import backup
+        mine = backup.make(self.lists, {}, self.h.path, self.to)
+        auto = [backup.make(self.lists, {}, self.h.path, self.to, (), True) for _ in range(4)]
+        for i, p in enumerate(auto):
+            os.utime(p, (1e9 + i, 1e9 + i))
+        self.assertEqual(backup.tidy(self.to, 0), [])
+        self.assertEqual(set(backup.tidy(self.to, 2)), set(auto[:2]))
+        self.assertTrue(os.path.exists(mine))
+        other = os.path.join(self.to, "other.zip")
+        zipfile.ZipFile(other, "w").close()
+        with self.assertRaises(ValueError):
+            backup.restore(other, self.lists, self.h)
+
+    def test_when_it_is_due(self):
+        from spectrumdeck import backup
+        self.assertFalse(backup.due({}, 1e9))
+        self.assertTrue(backup.due({"backup_every": 86400}, 1e9))
+        self.assertFalse(backup.due({"backup_every": 86400, "backup_last": 1e9 - 3600}, 1e9))
+
+
+class SystemTest(unittest.TestCase):
+    POWER = dict(cpu=50.0, board=33.0, volts=3.9, amps=-1.5, percent=70)
+
+    def test_the_log_goes_on_in_the_same_file(self):
+        from spectrumdeck import system
+        d = tempfile.mkdtemp()
+        now = lambda t: dict(t=1.7e9 + t, busy=50 + t, all=100 + 2 * t, own=10 + t / 2, total=8000.0, free=6000.0, mine=200.0, read=t * 0.5, write=None)
+        try:
+            with mock.patch.object(record, "HOME", d):
+                for start in (0, 1000):                                             # the second one is after a restart
+                    m = system.Meter()
+                    m.logging = True
+                    for t in range(start, start + 100, 5):
+                        v = m.take(self.POWER, "internal", now(t))
+                p, = os.listdir(record.folder("Logs"))
+                rows = open(os.path.join(record.folder("Logs"), p)).read().splitlines()
+        finally:
+            shutil.rmtree(d)
+        self.assertEqual((round(v["cpu"]), round(v["own"]), v["read"], v["write"], v["used"]), (50, 25, 0.5, None, 2000.0))
+        self.assertEqual(rows[0], ",".join(system.COLUMNS))
+        self.assertEqual(len(rows), 1 + 2 * 4)
+        self.assertEqual(len({r.count(",") for r in rows}), 1)
+
+
+class Themes(unittest.TestCase):
+    def tearDown(self):
+        from spectrumdeck import theme
+        theme.use("Amber")
+        theme.paint("")
+
+    def test_every_theme_can_be_read(self):
+        from spectrumdeck import theme
+
+        def light(c):
+            v = [int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+            return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] + 0.05
+        for name in theme.THEMES:
+            theme.use(name)
+            for back in (theme.BG, theme.PANEL):
+                for front, least in ((theme.TEXT, 7), (theme.DIM, 4.5), (theme.AMBER, 3)):
+                    a, b = light(front), light(back)
+                    self.assertGreater(max(a, b) / min(a, b), least, (name, front, back))
+        theme.use("nonsense")
+        self.assertIn(theme.NAME, theme.THEMES)
+
+    def test_waterfall_colours_change_in_place(self):
+        from spectrumdeck import theme, ui
+        seen = set()
+        for name in theme.MAPS:
+            theme.paint(name)
+            self.assertIs(ui.CMAP, theme.CMAP)
+            seen.add(int(ui.CMAP[180]))
+        self.assertEqual(len(seen), len(theme.MAPS))
+
+    def test_the_signal_pictures_stay_as_drawn(self):
+        """They once pointed at memory that was already given back, and turned into noise."""
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PyQt6.QtWidgets import QApplication
+        from spectrumdeck import learn
+        self.app = QApplication.instance() or QApplication(["x"])
+        make, w, h = learn.sample.__wrapped__, 119, 173
+        drawn = [make(k, w, h, 0) for k in ("WFM", "AM", "SSB", "CW", "Data", "LoRa")]
+        junk = [bytes([k]) * (w * h * 4) for k in range(40)]         # takes any memory that is free
+        first = [d.toImage().copy() for d in drawn]
+        self.assertTrue(all(a != b for i, a in enumerate(first) for b in first[:i]))
+        self.assertTrue(all(make(k, w, h, 0).toImage().copy() == a for k, a in zip(("WFM", "AM", "SSB", "CW", "Data", "LoRa"), first)))
+        self.assertEqual(len(junk), 40)
+
+
 class Window(unittest.TestCase):
     """The channel list with an SDR that can't reach all of it. No SDR is needed."""
     def setUp(self):
@@ -2695,7 +2965,7 @@ class Window(unittest.TestCase):
         with open(os.path.join(self.dir, "10 Test.csv"), "w") as f:
             f.write("Frequency (MHz),Name,Demod\n0.531,Gippsland,AM\n0.621,National,AM\n0.203,Beacon A,AM\n0.218,Beacon B,AM\n0.774,Melbourne,AM\n")
         ch.RANGE[:] = [500e3, 1766e6]
-        self.w = MainWindow(Engine(), self.dir, {"gps_port": "/dev/none", "iss": False})
+        self.w = MainWindow(Engine(), self.dir, {"gps_port": "/dev/none", "alerts": {"iss": 0, "passes": 0, "sun": 0, "storm": 0}, "dim": False})
         self.w.reload()
         self.w.go(0)
 
@@ -2707,6 +2977,225 @@ class Window(unittest.TestCase):
         self.w.sig.map.stop()                                   # as closing the window does: its thread must not outlive the map
         ch.RANGE[:] = self.was
         shutil.rmtree(self.dir)
+
+    def open_box(self, page, part=None):
+        from spectrumdeck.setup import SetupBox
+        b = self.w.setup = SetupBox(self.w, page, part)
+        b.show()
+        self.app.processEvents()
+        self.addCleanup(lambda: (b.close(), setattr(self.w, "setup", None)))
+        return b
+
+    def test_every_page_of_setup(self):
+        """Each page opens, its buttons have their own keys, are one size, and no word touches its key. The letters that switch pages are free."""
+        from spectrumdeck import setup
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        with mock.patch.object(w.watch_sky, "want", lambda *a, **k: False), mock.patch.object(devices, "choices", lambda: []):
+            b = self.open_box("General")
+            pages = [(n, None) for n in setup.PAGES]
+            pages += [("Propagation", p) for p in setup.learn.PROPAGATION] + [("Radio guide", p) for p in setup.learn.GUIDE] + [("Lists", "Edit")]
+            for name, part in pages:
+                b.show_page(name, part)
+                self.app.processEvents()
+                page = b.now.now if isinstance(b.now, setup.Tabs) else b.now
+                keys = [x.key() for x in page.row]
+                self.assertTrue(all(keys), (name, part, [x.text() for x in page.row]))
+                self.assertEqual(len(keys), len(set(keys)), (name, part, keys))
+                self.assertFalse(set(keys) & set("OLC?1234"), (name, part, keys))
+                self.assertIn("Esc", keys)
+                self.assertEqual(len({(x.width(), x.maximumWidth()) for x in page.row}), 1, (name, part, [x.width() for x in page.row]))
+                for x in page.row:
+                    self.assertLessEqual(x.need(x.text()), x.width(), (name, part, x.text()))
+                b.grab()
+            self.assertLessEqual(b.minimumSizeHint().height(), 658)
+            self.assertLessEqual(b.minimumSizeHint().width(), 1280)
+        w.hide()
+
+    def test_shift_letters_open_setup(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import setup
+        w, K, shift = self.w, Qt.Key, Qt.KeyboardModifier.ShiftModifier
+        self.assertEqual(len(set(setup.SHIFTED.values())), len(setup.SHIFTED))
+        w.show()
+        w.activateWindow()
+        w.setFocus()
+        with mock.patch.object(w, "open_setup") as box:
+            for at in (0, 1):
+                w.pages.setCurrentIndex(at)
+                for letter, page in setup.SHIFTED.items():
+                    QTest.keyClick(w, K(ord(letter)), shift)
+                    self.assertEqual(box.call_args[0][0], page)
+                QTest.keyClick(w, K.Key_S, shift)
+                self.assertIsNone(box.call_args[0][0])
+            w.pages.setCurrentIndex(0)
+            n = box.call_count
+            w.search.setFocus()
+            QTest.keyClick(w.search, K.Key_P, shift)
+            self.assertEqual((box.call_count, w.search.text()), (n, "p"))
+            w.search.clear()
+            w.setFocus()
+            for key, want in ((K.Key_L, ("Lists", "Channels")), (K.Key_C, ("Files",)), (K.Key_O, ("SDR",)), (K.Key_Question, ("Keys",))):
+                QTest.keyClick(w, key)
+                self.assertEqual(box.call_args[0], want)
+        w.hide()
+
+    def test_keys_inside_setup(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        K, shift = Qt.Key, Qt.KeyboardModifier.ShiftModifier
+        with mock.patch.object(self.w.watch_sky, "want", lambda *a, **k: False), mock.patch.object(devices, "choices", lambda: []):
+            b = self.open_box("General")
+            QTest.keyClick(b.now, K.Key_P, shift)
+            self.assertEqual(b.side.now, "Propagation")
+            QTest.keyClick(b.now.now, K.Key_3)
+            self.assertIs(b.now.now, b.now.made["Bands"] if hasattr(b.now, "made") else b.now.now)
+            QTest.keyClick(b.now.now, K.Key_C)
+            self.assertEqual(b.side.now, "Files")
+            QTest.keyClick(b.now, K.Key_Escape)
+            self.assertFalse(b.isVisible())
+
+    def test_another_place_and_back(self):
+        from spectrumdeck import space
+        w = self.w
+        w.sig.place = lambda *a: (-33.87, 151.21)
+        w.watch_sky.sun = dict(days=[], flux=140, kp=[], kp_now=2, at=time.time())
+        with mock.patch.object(w.watch_sky, "want", return_value=False) as want:
+            p = self.open_box("Propagation", "Weather").now.now
+            self.assertEqual(want.call_args[0][0][0], "Sydney")
+            p.region.setCurrentText("Europe")
+            p.pick_region()
+            self.assertEqual((want.call_args[0][0][0], p.city.currentText()), ("London", "London"))
+            p.city.setCurrentText("Lisbon")
+            p.pick_city()
+            self.assertEqual(want.call_args[0][0][0], "Lisbon")
+            self.assertEqual(w.elsewhere, space.city("Lisbon"))
+            p.home()
+            self.assertEqual((want.call_args[0][0][0], w.elsewhere, p.region.currentIndex()), ("Sydney", None, 0))
+            w.settings["hide_place"] = True
+            p.look()
+            p.shown = None
+            p.look()
+            self.assertNotIn("Sydney", p.city.currentText())
+
+    def test_a_channel_with_its_own_squelch_and_width(self):
+        w = self.w
+        w.set_sql(9)
+        a, b = w.chans[w.order[0]], w.chans[w.order[1]]
+        w.set_own(a.freq, sql=20, bw=5000)
+        w.go(w.order[1])
+        self.assertEqual(w.sql, 9)
+        w.go(w.order[0])
+        self.assertEqual((w.sql, w.lent), (20, 9))
+        w.go(w.order[1])
+        self.assertEqual((w.sql, w.lent), (9, None))                                # Main's own again
+        w.go(w.order[0])
+        w.set_sql(12)                                                               # you turned it yourself: it stays
+        w.go(w.order[1])
+        self.assertEqual(w.sql, 12)
+        w.set_own(a.freq)
+        self.assertEqual(w.own(a.freq), {})
+        w.set_own(b.freq, skip=True)
+        w.reload()
+        self.assertTrue(next(c for c in w.chans if c.freq == b.freq).skip)
+
+    def test_an_alert_shows_and_goes(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w = self.w
+        w.show()
+        with mock.patch.object(w.alerts.log, "add") as add, mock.patch.object(w, "beep") as beep:
+            w.settings["alert_stay"] = 10
+            w.alert("sun", "A magnetic storm", "Propagation")
+            self.assertTrue(w.note_bar.isVisible())
+            add.assert_called_once_with("sun", "A magnetic storm")
+            beep.assert_not_called()
+            w.note_until = time.time() - 1
+            w.tick()
+            self.assertFalse(w.note_bar.isVisible())
+            w.settings.update(alert_stay=0, alert_beep=True)
+            w.engine.volume, w.engine.muted = 0.5, False
+            w.alert("sun", "Again", "Propagation")
+            w.tick()
+            self.assertTrue(w.note_bar.isVisible())                                 # until you click
+            with mock.patch.object(w, "open_setup") as box:
+                QTest.mouseClick(w.note_text, Qt.MouseButton.LeftButton)
+                box.assert_called_once_with("Propagation", "Now")
+            self.assertFalse(w.note_bar.isVisible())
+        w.hide()
+
+    def test_favourites_are_measured_only_when_wanted(self):
+        w = self.w
+        w.lists[ch.FAVS] = [ch.Channel("Fav", 0.774e6, "AM")]
+        w.watch_levels()
+        self.assertEqual(len(w.engine.watch), len(w.chans))
+        w.alerts.put("fav", 1)
+        w.watch_levels()
+        self.assertEqual(len(w.engine.watch), len(w.chans) + 1)
+        n = len(w.chans)
+        with mock.patch.object(w, "alert") as told, mock.patch.object(w.view, "range", lambda: (0.7e6, 0.8e6)):
+            for _ in range(4):
+                w.watch_favs({"near": {n: 30.0, 0: 30.0}, "freq": 0.531e6})
+            told.assert_called_once()
+        w.alerts.live.clear()
+        with mock.patch.object(w, "alert") as told, mock.patch.object(w.view, "range", lambda: (0.9e6, 1.0e6)):
+            for _ in range(4):
+                w.watch_favs({"near": {n: 30.0}, "freq": 0.531e6})
+            told.assert_not_called()                                                # outside the screen
+
+    def test_dims_and_comes_back(self):
+        from spectrumdeck import system
+        w, light = self.w, {"a": 6}
+        w.settings["dim"] = True
+        with mock.patch.object(system, "screens", lambda: [(d, v, 9) for d, v in light.items()]), mock.patch.object(system, "light", light.__setitem__):
+            w.rest()
+            w.rest()
+            self.assertEqual(light["a"], 6)
+            w.touched = time.time() - 400
+            w.rest()
+            self.assertEqual(light["a"], 1)
+            w.touched = time.time()
+            w.rest()
+            self.assertEqual((light["a"], w.dimmed), (6, []))
+            w.touched = time.time() - 400
+            w.rest()
+            light["a"] = 4                                                          # you changed it with the keys: it stays
+            w.touched = time.time()
+            w.rest()
+            self.assertEqual(light["a"], 4)
+
+    def test_the_radio_rests_when_idle(self):
+        w = self.w
+        w.rest()
+        w.settings["idle_off"] = 10
+        w.engine.radio_on, w.active, w.inst.fr = True, 0.0, None
+        with mock.patch.object(w, "toggle_power") as off:
+            w.touched = time.time() - 300
+            w.rest()
+            off.assert_not_called()
+            w.touched = time.time() - 700
+            w.active = time.time() - 60                                             # there was a signal a minute ago
+            w.rest()
+            off.assert_not_called()
+            w.active = 0.0
+            w.engine.scan = object()
+            w.rest()
+            off.assert_not_called()
+            w.engine.scan, w.active = None, 0.0
+            w.rest()
+            off.assert_called_once_with()
+
+    def test_waterfall_speed(self):
+        f = self.w.fall
+        psd = np.zeros(64, np.float32)
+        for how, want in (("slow", 2), ("normal", 6), ("fast", 12)):
+            f.speed, f.sums = how, None
+            f.rows.clear()
+            for _ in range(6):
+                f.take(psd, 1e6, 2.4e6, -90.0, (psd, psd))
+            self.assertEqual(len(f.rows), want, how)
 
     def test_every_button_has_its_own_key_and_the_key_presses_it(self):
         from PyQt6.QtCore import Qt
@@ -2757,7 +3246,7 @@ class Window(unittest.TestCase):
             b.show()
             b.activateWindow()
             QTest.qWaitForWindowActive(b)
-            QTest.keyClick(b.tables[0], Qt.Key.Key_E)
+            QTest.keyClick(b.tables[0], Qt.Key.Key_X)
             self.assertEqual(saved.call_count, 1)
             QTest.keyClick(b, Qt.Key.Key_Slash)
             QTest.keyClicks(b.find, "ea")
@@ -3282,8 +3771,7 @@ class Window(unittest.TestCase):
         for b in self.w.findChildren(KeyButton):
             b.grab()                                                # draws every kind without failing
 
-    def test_the_three_top_buttons_are_even(self):
-        from PyQt6.QtWidgets import QGridLayout
+    def test_buttons_are_even(self):
         w = self.w
         w.resize(1280, 658)
         w.show()
@@ -3293,16 +3781,13 @@ class Window(unittest.TestCase):
         for text in ("Radio on (P)", "Turn on (P)", "Record (R)", "188:88 (R)"):
             self.assertLessEqual(w.b_rec.need(text) + 2, w.b_rec.width(), text)
         w.labels(None)
-        grid = next(g for g in w.findChildren(QGridLayout) if g.indexOf(w.b_zoom) >= 0)
-        six = [grid.itemAtPosition(r, c).widget() for r in (0, 1) for c in (0, 1, 2)]
-        self.assertEqual([b.text().split()[0] for b in six], ["Lists", "Files", "Edit", "Keys", "SDR", "Span"])
-        self.assertLessEqual(max(b.width() for b in six) - min(b.width() for b in six), 1)
-        row = (w.b_scan, w.b_mode, w.b_band, w.b_width, w.b_gain, w.b_type, w.b_sql)
+        row = (w.b_setup, w.b_zoom, w.b_scan, w.b_mode, w.b_band, w.b_width, w.b_gain, w.b_type, w.b_sql)
         self.assertEqual([b.x() for b in row], sorted(b.x() for b in row))
-        self.assertEqual({b.width() for b in row}, {90})
+        self.assertEqual({b.width() for b in row}, {103})
         for text in ("Next (N)", "Skip (X)", "Scan (Spc)", "HF input", "Squelch off", "Squelch 30", "BW Auto (,)", "BW 12.5k (,)", "BW 200k (,)", "BW 500 (,)", "Gain 102 (G)", *(p[1] + " (D)" for p in ch.PICKS), *(m + " (M)" for m in ch.MODES)):
-            self.assertLessEqual(w.b_gain.need(text) + 4, 90, text)
-        self.assertLessEqual(w.b_zoom.need("Span 2.4M (Z)") + 4, w.b_zoom.width())
+            self.assertLessEqual(w.b_gain.need(text) + 4, 103, text)
+        self.assertLessEqual(max(w.b_zoom.need("Span 2.4M (Z)"), w.b_setup.need("Setup (⇧S)")) + 4, 103)
+        self.assertEqual(w.b_setup.mapTo(w, w.b_setup.rect().topLeft()).x(), 8)         # from the left edge, under the list too
         w.hide()
 
     def test_band_button(self):
@@ -4124,7 +4609,7 @@ class Window(unittest.TestCase):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
         w, s, t = self.w, self.w.sig, time.time()
-        w.settings["iss"] = True
+        w.alerts.put("iss", 10)
         try:
             with mock.patch.object(w.iss, "look", lambda *a: (t, "ISS in 6 min")):
                 w.show()
@@ -4148,7 +4633,7 @@ class Window(unittest.TestCase):
                 w.show_iss()
                 self.assertTrue(w.iss_bar.isHidden())               # for the rest of this pass
         finally:
-            w.settings["iss"], w.iss_off = False, 0
+            w.iss_off = w.alerts.put("iss", 0) or 0
             w.go_tab(None)
             w.hide()
 

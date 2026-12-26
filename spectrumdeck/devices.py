@@ -124,6 +124,10 @@ class RtlSdr:
             if self.dev and not self.hf and not self.closing:
                 self.lib.rtlsdr_set_tuner_gain(self.dev, self.gain)
 
+    def set_bias(self, on):
+        with self.lock:
+            return bool(self.dev) and not self.closing and self.lib.rtlsdr_set_bias_tee(self.dev, int(on)) == 0
+
     def read(self, callback, nbytes):
         """Blocks until cancel() or the device goes away."""
         def cb(buf, n, _):
@@ -147,7 +151,7 @@ class RtlSdr:
 
 
 class HackRf:
-    """HackRF One, 1 MHz to 6 GHz. No transmit call exists here; amplifier and antenna power stay off."""
+    """HackRF One, 1 MHz to 6 GHz. No transmit call exists here. The amplifier stays off, and antenna power too until you turn it on."""
 
     class Transfer(C.Structure):
         _fields_ = [("device", C.c_void_p), ("buffer", C.POINTER(C.c_ubyte)), ("buffer_length", C.c_int),
@@ -219,6 +223,10 @@ class HackRf:
                 lna, vga = self.split(tenths)
                 self.lib.hackrf_set_lna_gain(self.dev, lna)
                 self.lib.hackrf_set_vga_gain(self.dev, vga)
+
+    def set_bias(self, on):
+        with self.lock:
+            return bool(self.dev) and not self.closing and self.lib.hackrf_set_antenna_enable(self.dev, int(on)) == 0
 
     def read(self, callback, nbytes):
         left = [b""]

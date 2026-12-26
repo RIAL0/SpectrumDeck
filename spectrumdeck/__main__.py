@@ -82,6 +82,8 @@ def main():
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QApplication
 
+    from . import theme
+    theme.use(settings.get("theme", "Amber"))     # before the windows copy the colours
     from .ui import MainWindow
     app = QApplication(sys.argv[:1])
     app.setApplicationName("SpectrumDeck")

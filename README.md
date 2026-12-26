@@ -4,7 +4,20 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 33 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+**New here? Read the [user guide (PDF, 42 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+
+## Why SpectrumDeck?
+
+Most SDR apps are powerful, but they open with a wall of settings. If you're a curious listener rather than a radio engineer, it's easy to spend the evening adjusting options and chasing signals that lead nowhere.
+
+SpectrumDeck starts from the other end: **what do you want to hear?**
+
+- **Your lists come first.** Build lists of the channels that matter to you, pick one, and it plays.
+- **Few settings.** The app chooses sensible ones for you, and the rest stay out of the way.
+- **Less guessing.** Names on the spectrum tell you what a signal is likely to be.
+- **One place for it all.** Planes, ships, satellites, sensors and more each have their own tab, in plain words.
+
+It isn't meant to replace the big SDR programs. It's for spending less time setting up and more time listening.
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -93,6 +106,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 | Channel lists | CSV files: CHIRP, a radio CPS export or a plain frequency table, grouped by band. Every channel inside the visible span shows a live level bar |
 | Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, DSB, USB, LSB, CW. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
 | HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
+| Setup | `Shift+S` opens one window for the rest: the SDR, alerts, lists, files, logbook, propagation, antennas, a radio guide, colours, system readings and backups. See [Setup](#setup) |
 | Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
 | Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise. The droop an RTL-SDR's own filter causes at both edges is evened out in the picture; readings are not changed |
 | Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box with how often, how long and how well the channel was heard, the antenna length for it, and what the SDR is doing. Mode, band and step are beside the frequency |
@@ -105,9 +119,9 @@ Levels are in dBFS and are not calibrated to dBm.
 
 ## Channel lists
 
-Lists are CSV files in `~/.config/spectrumdeck/channels/`, one per list. A number at the start of the file name sets the order and is not shown. Everything can be done in the app with `L`: import, export, open, remove, backups.
+Lists are CSV files in `~/.config/spectrumdeck/channels/`, one per list. A number at the start of the file name sets the order and is not shown. Everything can be done in the app with `L`: import, export, open, remove, earlier versions. `E` edits the channels of a list, and a channel can keep its own bandwidth and squelch.
 
-To edit in bulk: Export, change the file in a spreadsheet, save it as CSV, Import it and choose the list to replace. The old version goes to `~/.config/spectrumdeck/backups/`. A file saved straight into the channels folder is picked up within a few seconds.
+To edit in bulk: Export, change the file in a spreadsheet, save it as CSV, Import it and choose the list to replace. The old version goes to `~/.config/spectrumdeck/backups/`, and shows under Old ones. A file saved straight into the channels folder is picked up within a few seconds.
 
 Columns are found by the names in the first row. Order doesn't matter and unknown columns are ignored, but they are kept when SpectrumDeck edits a file, so an export can go back into the radio's software.
 
@@ -332,7 +346,7 @@ In the sky view, the edge is the horizon and the middle is straight up, with nor
 
 ![Pic Passes. The times are made up](screenshot-passes.png)
 
-A small message at the bottom of the screen tells you from 10 minutes before the space station passes over, when it gets at least 10° high. Click it to open this tab with the ISS picked, or press its × to hide it for that pass. `I` in this tab switches these messages off and on. It needs your position, which stays on the uConsole.
+A small message at the bottom of the screen tells you from 10 minutes before the space station passes over, when it gets at least 10° high. Click it to open this tab with the ISS picked, or press its × to hide it for that pass. `I` in this tab switches these messages off and on, and Alerts in Setup has more kinds. It needs your position, which stays on the uConsole.
 
 **Monitor mode** listens to every Wi-Fi frame on 35 channels in turn, longer on the busy ones. An orange banner shows that it is on, with live counts. Pick a network or device to stay on its channel. A hidden network's name is filled in when one of its own devices joins while this is listening, and stays filled in on the normal list until SpectrumDeck closes. "Same box as" is a guess from the address. It never transmits. It keeps only addresses, names and counts, not the contents, unless you press Record capture. While it is on, the USB adapter is off normal Wi-Fi; the built-in adapter keeps your connection. With several USB adapters it takes the one picked in the menu, or the AC1200 first, and never one that is carrying your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
 
@@ -372,7 +386,7 @@ The space station, some small satellites and radio amateurs send pictures as sou
 - SpectrumDeck tunes to it, waits for the satellite to rise, and records until it sets. The line at the bottom says what it is doing. The sound is off meanwhile, because the signal is only a hiss. Tuning away ends the recording, and pictures are made from what there is.
 - SatDump then makes the pictures. The best one appears in the corner of the waterfall, and up to four, in different colours, are saved in `~/Documents/SpectrumDeck/Pictures`.
 - Choose a pass that climbs above about 30°, and stay outside with a clear view. An antenna for 137 MHz helps most: a V-dipole with two arms of about 52 cm, 120° apart and lying flat.
-- Tested with a made-up signal only so far, from the raw samples to the finished pictures. Not yet with a real pass.
+- Tested with a made-up signal only so far, from the raw samples to the finished pictures. No picture from a real pass has been received yet.
 
 ## History
 
@@ -380,9 +394,9 @@ SpectrumDeck remembers what it hears between sessions: networks, Bluetooth devic
 
 **Sorting.** Click a column's name to sort the list by it, click it again to reverse the order, and a third time for the tab's own order. A small triangle shows which column it is. Numbers and times sort by size, empty cells go last, and the order holds while new signals come in. Save table saves the rows in the order you see.
 
-**Comments.** Pick something in a tab's list, and the panel on the right has a line for your own comment. Click it (or press `T`) to view, add or change it. The comment belongs to the signal, not to the row, so it is there again whenever that signal comes back. Save table adds a Comment column, and the history and its exports have one too. Recordings carry the comment on their frequency, or for a raw recording the one on the picked row, as it is when the recording stops. Files saved earlier are not changed. Your comments stay when the history is off or cleared; the "Comments" list in the History window shows them all, and a double-click there changes one.
+**Comments.** Pick something in a tab's list, and the panel on the right has a line for your own comment. Click it (or press `T`) to view, add or change it. The comment belongs to the signal, not to the row, so it is there again whenever that signal comes back. Save table adds a Comment column, and the history and its exports have one too. Recordings carry the comment on their frequency, or for a raw recording the one on the picked row, as it is when the recording stops. Files saved earlier are not changed. Your comments stay when the history is off or cleared; "Comments" in the Logbook shows them all, and a double-click there changes one.
 
-Press Files (`C`), then History, to look through it. "Signals" has one row for each thing heard, "Messages" has every packet, airband transmission and decoded message. You can search it, export the list you see or everything to CSV, switch it off, or clear it. Pager messages are kept as a number, a frequency and a length, never their text.
+Open the Logbook (`Shift+L`) to look through it. "Signals" has one row for each thing heard, with its type and band, and "Messages" has every packet, airband transmission and decoded message. Choose the time, the tab or the strength, click a bar to see only that hour, search, or press Tune to it. Export the list you see or everything to CSV, or clear it. Keep a history, in Setup under General, switches it off. Pager messages are kept as a number, a frequency and a length, never their text.
 
 The APRS and LoRa tabs show their last 500 messages from the history when the app starts, the newest on top, with the date. With the history off they start empty, and clearing it takes the old ones out of the lists.
 
@@ -390,9 +404,9 @@ The history is one file on your computer, `~/.local/share/spectrumdeck-history/h
 
 ## Power and heat
 
-SpectrumDeck checks the battery, the power chip and the temperatures every 5 seconds. An orange bar warns you. A red one means it has switched the radio off, because the uConsole is too hot (processor 82 °C, power chip 70 °C), the battery is down to 3.2 V, or the main board has stopped answering, which can mean that the compute module has come loose. It also writes a line every 30 seconds to `~/.cache/spectrumdeck/power.log`, so there is something to read after a crash. The battery warning goes by the voltage and the current, because the percentage the uConsole reports can be far too high.
+SpectrumDeck checks the battery, the power chip and the temperatures every 5 seconds. An orange bar warns you. A red one means it has switched the radio off, because the uConsole is too hot (processor 82 °C, power chip 70 °C), the battery is down to 3.2 V, or the main board has stopped answering, which can mean that the compute module has come loose. It also writes a line every 30 seconds to `~/.cache/spectrumdeck/power.log`, so there is something to read after a crash. The battery warning goes by the voltage and the current, because the percentage the uConsole reports can be far too high. Alerts in Setup chooses when it comes. System in Setup shows the readings of the last hour.
 
-The HackRF's amplifier and antenna power are always off. Its gain is set for you, first stage first.
+The HackRF's amplifier is always off. Power to the antenna plug (bias tee) is off at every start, for every SDR. A switch in Setup, SDR, turns it on after a warning. It has not been tried with real equipment yet. Its gain is set for you, first stage first.
 
 ## Tuning
 
@@ -420,6 +434,36 @@ The same known frequencies are a list on the left, called "Known frequencies". C
 
 ![Known frequencies as a list](screenshot-known.png)
 
+## Setup
+
+Press `Shift+S`, or the Setup button. The pages are on the left, and the Shift keys work from every tab.
+
+| Page | Key | What is in it |
+|---|---|---|
+| SDR | `O` | which SDR, gain, 1.2 or 2.4 MHz, frequency correction with Measure, antenna power, radio off when idle |
+| Alerts | `Shift+N` | messages about satellites that send pictures, the space station, a favourite becoming active, a plane or ship you choose, solar flares and magnetic storms, conditions for far away VHF, thunderstorms and the battery. Choose which, for how long, and with a beep or not. The ones there have been are listed |
+| Lists | `L`, `E` | your channel lists, and a page to edit their channels |
+| Files | `C` | recordings, pictures, captures and tables, with a preview and comments |
+| Logbook | `Shift+L` | everything heard. See [History](#history) |
+| Propagation | `Shift+P` | the sun, shortwave bands through the day, and what the weather is good and not good for, here or in another part of the world |
+| Antennas | `Shift+A` | which antenna for what, how long, and where to put it |
+| Radio guide | `Shift+R` | the spectrum, how waves travel, signal types and the words, for people new to radio |
+| General | `Shift+G` | six themes, waterfall colours and speed, hide my position, what the app opens with, history on or off, dim the screen |
+| System | `Shift+Y` | processor, temperature, memory, battery, disk and radio over the last hour, and a log |
+| Backup | `Shift+B` | lists, favourites, comments, settings and more in one zip file, by hand, every day or every week, also to a USB drive. Restore puts one back |
+| Keys, Links and About | `?`, `Shift+K` | all the keys, useful websites, and a check for new versions that never installs anything |
+
+![Alerts in Setup. The alerts are made up](screenshot-alerts.png)
+
+![Propagation in Setup, for Sydney with made-up numbers](screenshot-propagation.png)
+
+- **Internet.** Solar numbers come from [NOAA](https://www.swpc.noaa.gov) and the weather from [Open-Meteo](https://open-meteo.com) (CC BY 4.0). The app asks for the weather of the listed city nearest to you, not of your exact position. Without internet, the rest works as before. The thunderstorm and solar alerts are on at first, so it asks about every 30 minutes; switch them off in Alerts to stop that.
+- **Propagation is an estimate** from the sun's height and today's solar numbers, not a measurement.
+- **A favourite becomes active** only works while the channel is in the part of the band on screen, or while scanning.
+- **Backups** can show where you have been and the names of other people's devices, so keep them private.
+
+![Four of the themes: Blue, Green, Black & White and Sunlight](screenshot-themes.png)
+
 ## Favourites
 
 Click the small star before a channel's mode to make it a favourite, and click it again to take it out. The star under the Receiving sign (`*`) does the same for what you are tuned to. If you tuned to it by hand and it is in no list, it asks for a name and keeps the mode you are using. The Fav button (`J`) shows your favourites, and pressing it again goes back to the list you were in. They are an ordinary list, `02 Favourites.csv`, so you can scan them, edit them and export them like any other.
@@ -439,24 +483,26 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | W | 1.2 / 2.4 MHz |
 | G, A | gain menu, automatic gain |
 | J, * | show favourites or go back, make this channel a favourite |
-| L, S, E | lists, save this frequency, edit or delete this channel |
+| S, E | save this frequency, edit or delete this channel |
 | K, I | the big frequency in MHz or down to the hertz, how fast the peak trace falls |
 | Space, in a tab | listen to the picked row, in the tabs where a double-click does: Band sweep, Finder, ACARS, Satellites and Int.Rdo |
 | Enter, in Band sweep | open or close the details of the picked row |
 | T, in a tab | your comment on the picked signal |
 | A, in ADS-B | show ACARS, or go back to ADS-B |
 | A, in APRS | listen for the space station (ISS), or go back to stations on the ground |
-| P, O | radio on / off, choose the SDR |
-| R, Q, C | record audio, record the raw signal, recordings |
+| P | radio on / off |
+| R, Q | record audio, record the raw signal |
+| Shift+S; O, L, C, ? on Main | Setup; its SDR, Lists, Files and Keys pages |
+| Shift+N, L, P, A, R, G, Y, B, K | the other pages of [Setup](#setup), from any tab. In Setup, 1 to 4 are the tabs along the top |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
 | F1 to F12, Esc | the tabs from Wi-Fi to LoRa, back to Main. On the uConsole that is Fn and the number row |
 | `` ` `` | the Int.Rdo tab (there, Enter listens or disconnects, S changes between receivers and stations, / finds one by name, and R records. With a receiver, digits type a frequency, Left / Right tunes, and M and D are mode and band) |
 | Y, U | the tab to the left, to the right |
-| F, ? | full screen, key list |
+| F | full screen |
 
 ## Settings
 
-They are in `~/.config/spectrumdeck/settings.json`. Edit the file while the app is closed. `ppm` corrects the SDR crystal: tune a known station, read "Off frequency", and set ppm to minus that error in Hz divided by the frequency in MHz. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. `gps_port` sets another serial port for the GPS.
+Most are in the app, under [Setup](#setup). To correct the SDR's crystal, tune to a strong station you trust, then press Measure in Setup, SDR. A few more are in `~/.config/spectrumdeck/settings.json`. Edit the file while the app is closed. `deemphasis_us` is 50 (Australia, Europe); set 75 in the Americas, which also limits the FM search to odd tenths. `gps_port` sets another serial port for the GPS.
 
 On a CM4 the GPS shares its port with the serial console. If the GPS tab stays empty, remove `console=serial0,115200` from `/boot/firmware/cmdline.txt` and restart.
 
@@ -464,7 +510,7 @@ If the app ever closes by itself, the reason is at the end of `~/.cache/spectrum
 
 ## Other RTL-SDR dongles
 
-Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switches to HF by itself below 24 MHz. A dongle that SpectrumDeck doesn't recognise is listed twice: from 24 MHz, and "with HF direct sampling" from 100 kHz. Choose the second one if yours has HF on the Q input; the NESDR Nano 3 doesn't, so pick the first for it. Some dongles give only the name of their chip and show up as "USB RTL-SDR". To give yours its real name, close the app and add for example `"usb_sdr_name": "NESDR Nano 3"` to `settings.json`. It applies to every dongle that gives no name of its own, and with NESDR in the name the HF entry is left out. SpectrumDeck never turns a bias tee on.
+Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switches to HF by itself below 24 MHz. A dongle that SpectrumDeck doesn't recognise is listed twice: from 24 MHz, and "with HF direct sampling" from 100 kHz. Choose the second one if yours has HF on the Q input; the NESDR Nano 3 doesn't, so pick the first for it. Some dongles give only the name of their chip and show up as "USB RTL-SDR". To give yours its real name, close the app and add for example `"usb_sdr_name": "NESDR Nano 3"` to `settings.json`. It applies to every dongle that gives no name of its own, and with NESDR in the name the HF entry is left out. SpectrumDeck never turns a bias tee on by itself.
 
 ## Limits
 

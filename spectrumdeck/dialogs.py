@@ -10,13 +10,15 @@ from types import SimpleNamespace
 
 import numpy as np
 from PyQt6.QtCore import QEvent, Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap, QShortcut, QTextCursor
-from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QShortcut, QTextCursor
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                              QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollBar, QScroller,
-                             QSlider, QStyle, QStyleOptionButton, QStyleOptionSlider, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
+                             QSlider, QStyle, QStyleOptionButton, QStyleOptionSlider, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import about, devices, hints, history, record, sats
+from . import about, hints, history, record, sats, theme
+from .parts import Bars, Seg, framed, veil
+from .theme import AMBER, CYAN, DIM, PANEL, TEXT
 
 YES = QMessageBox.StandardButton.Yes
 MINE = "My channels"
@@ -114,6 +116,8 @@ class JumpSlider(QSlider):
 
 class Table(QTableWidget):
     """Rows are picked whole, so bringing one into sight never moves the list sideways."""
+    gap = 0                                 # px between columns, more than usual
+
     def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
         bar = self.horizontalScrollBar()
         x = bar.value()
@@ -152,7 +156,7 @@ def fit(t):
     h = t.horizontalHeader()
     for c in range(t.columnCount()):
         if h.sectionResizeMode(c) == QHeaderView.ResizeMode.Interactive and not (h.stretchLastSection() and c == t.columnCount() - 1):
-            wide = min(h.maximumSectionSize(), max(h.sectionSizeHint(c), t.sizeHintForColumn(c)))
+            wide = min(h.maximumSectionSize(), max(h.sectionSizeHint(c), t.sizeHintForColumn(c)) + t.gap)
             if wide > h.sectionSize(c) or not t.rowCount():
                 h.resizeSection(c, wide)
 
@@ -226,9 +230,9 @@ def open_table(path):
 
 class KeyButton(QPushButton):
     """A button that shows its shortcut key, as in "Lists (L)": the name in the middle, the key small in the bottom right corner."""
-    KEY = re.compile(r"(.+) (\((?:[A-Z?,;`/]|F\d+|Esc|Enter|Spc|Ctrl\+(?:Enter|[A-Z]))\))")
+    KEY = re.compile(r"(.+) (\((?:⇧?[A-Z?,;`/1-9]|Del|F\d+|Esc|Enter|Spc|Ctrl\+(?:Enter|[A-Z]))\))")
     KEY_SIZE, GAP, EDGE = 10, 2, 3          # pixels: the key's letters, and the least room between the two and to the edges
-    LIT, CHECKED = "#ffb03a", "#1a1206"     # the key, and everything on a lit button
+    LIT, CHECKED = AMBER, "#1a1206"     # the key, and everything on a lit button
 
     def key(self):
         """The shortcut it shows, such as "L", or "" without one."""
@@ -279,7 +283,7 @@ class KeyButton(QPushButton):
         x = max(self.EDGE, min((self.width() - wide) / 2, at - self.GAP - wide))        # in the middle, unless the key is in the way
         m = QFontMetrics(f)
         p.setFont(f)
-        p.setPen(QColor(off or (self.CHECKED if self.isChecked() else "#eceae4")))
+        p.setPen(QColor(off or (self.CHECKED if self.isChecked() else TEXT)))
         p.drawText(round(x), round((self.height() + m.ascent() - m.descent()) / 2) - 1, name)
         p.setFont(small)
         p.setPen(QColor(off or (self.CHECKED if self.isChecked() else self.LIT)))
@@ -287,6 +291,9 @@ class KeyButton(QPushButton):
 
 
 class Box(QDialog):
+    """A window over the app. It can also be a page of Setup, which then is its host: closing it closes Setup."""
+    host = head = None
+    under = ""
     ENTER = False                           # whether Enter presses the button that shows it. A box with a text line does that itself
 
     def __init__(self, win, title, w=860, h=520):
@@ -300,6 +307,17 @@ class Box(QDialog):
 
     def showEvent(self, ev):
         super().showEvent(ev)
+        self.even()
+        QTimer.singleShot(0, self.refit)
+        if not self.host:
+            veil(self, theme.NAME == "Night")
+
+    def refit(self):
+        self.even()                             # both were measured before the window had its letters
+        for t in self.findChildren(Table):
+            fit(t)
+
+    def even(self):
         for b in self.row:                  # one size, as everywhere in the app
             b.ensurePolished()
         for b in self.row:
@@ -316,13 +334,42 @@ class Box(QDialog):
             b.setAutoDefault(False)
             b.clicked.connect(lambda _, f=it[1]: f())
             key = b.key()                   # the key on the button is the key that presses it. Esc closes every box by itself
-            for k in ("Return", "Enter") if key == "Enter" and self.ENTER else () if key in ("", "Esc", "Enter") else (key.replace("Enter", "Return"),):
+            for k in ("Return", "Enter") if key == "Enter" and self.ENTER else () if key in ("", "Esc", "Enter") else (key.replace("Enter", "Return").replace("⇧", "Shift+"),):
                 QShortcut(QKeySequence(k), self, b.click)
             row.addWidget(b)
             out.append(b)
         self.row += out
         self.v.addLayout(row)
         return out
+
+    def inside(self, host, title=True):
+        """Become a page, with its title at the top."""
+        self.host = host
+        self.setWindowFlags(Qt.WindowType.Widget)
+        self.v.setContentsMargins(0, 0, 0, 0)
+        if title:
+            self.head = QLabel()
+            self.v.insertWidget(0, self.head)
+            self.sub(self.under)
+        return self
+
+    def sub(self, words):
+        """The small words beside the title."""
+        self.under = words
+        if self.head:
+            self.head.setText(f"<span style='font-size:21px; font-weight:600'>{self.windowTitle()}</span>&nbsp; <span style='font-size:13px; color:{DIM}'>{html.escape(words)}</span>")
+
+    def accept(self):
+        self.host.accept() if self.host else super().accept()
+
+    def reject(self):
+        self.host.reject() if self.host else super().reject()
+
+    def entering(self):
+        """The page is shown."""
+
+    def leaving(self):
+        """The page is no longer shown."""
 
     def ask(self, title, text):
         return QMessageBox.question(self, title, text) == YES
@@ -332,46 +379,79 @@ class Box(QDialog):
 
 
 class KeysBox(Box):
-    """The key list. Scrolls with the arrows, Page Up/Down, the trackball or a finger."""
+    """The key list, in parts. Scrolls with the arrows, Page Up/Down, the trackball or a finger."""
 
-    def __init__(self, win, html):
-        super().__init__(win, "Keys", 720, 560)
-        t = paged(QTextBrowser())
-        t.setHtml(html)
-        t.setStyleSheet("QTextBrowser { border:0; font-size:16px }")
+    def __init__(self, win, keys, words=""):
+        """keys: {part: [(key, what it does)]}. words: what else to know, as HTML."""
+        super().__init__(win, "Keys", 860, 560)
+        self.keys, self.words = keys, words
+        top = QHBoxLayout()
+        self.part, self.find = Seg(["All", *keys], "All", lambda _: self.show_keys()), QLineEdit()
+        self.find.setPlaceholderText("Search  ( / )")
+        self.find.textChanged.connect(lambda _: self.show_keys())
+        QShortcut(QKeySequence("/"), self, self.find.setFocus)
+        top.addWidget(self.part)
+        top.addWidget(self.find, 1)
+        self.v.addLayout(top)
+        t = self.text = paged(QTextBrowser())
+        t.setStyleSheet("QTextBrowser { border:0; font-size:15px }")
         QScroller.grabGesture(t.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
-        self.text = t
         self.v.addWidget(t, 1)
         self.buttons(None, ("Close (Esc)", self.accept))
+        self.show_keys()
         t.setFocus()
+
+    def show_keys(self):
+        want, part, out = self.find.text().lower().split(), self.part.value(), []
+        for name, rows in self.keys.items():
+            if part not in ("All", name):
+                continue
+            hit = [r for r in rows if all(w in f"{r[0]} {r[1]}".lower() for w in want)]
+            half = (len(hit) + 1) // 2
+            cell = lambda r: f"<td width='14%' style='color:{AMBER}; font-weight:600'>{html.escape(r[0])}</td><td width='36%'>{html.escape(r[1])}</td>"
+            if hit:
+                out.append(f"<h3 style='color:{DIM}'>{name}</h3><table width='100%' cellspacing=0 cellpadding=4>" +
+                           "".join(f"<tr>{cell(hit[i])}{cell(hit[half + i]) if half + i < len(hit) else '<td></td><td></td>'}</tr>" for i in range(half)) + "</table>")
+        self.text.setHtml("".join(out) + (self.words if part == "All" and not want else "") or f"<p style='color:{DIM}'>No key does that.</p>")
 
 
 class ListsBox(Box):
     ENTER = True
 
     def __init__(self, win):
-        super().__init__(win, "Channel lists")
-        self.t = table(["List", "Channels", "File", "Changed"])
+        super().__init__(win, "Lists")
+        self.t = table(["List", "Channels", "On your SDR", "In All lists", "File", "Changed"])
         self.t.cellDoubleClicked.connect(lambda *_: self.show_it())
         self.v.addWidget(self.t, 1)
         self.note = QLabel(f"Lists are CSV files in {win.folder}\nTo edit in bulk: Export, change the file in a "
-                           "spreadsheet, then Import it over the same list. The old version is kept as a backup.")
+                           "spreadsheet, then Import it over the same list. The old version is kept. Find FM listens from 87.5 to 108 MHz and makes a list of the stations you receive.")
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
-        self.buttons(("Import (I)", self.import_), ("Export (E)", self.export), ("Open file (O)", self.edit), None,
-                     ("Remove (R)", self.remove), ("Backups (B)", self.backups))
-        self.buttons(("Open folder (D)", lambda: open_folder(win.folder)), ("Find FM (F)", self.fm), None,
-                     ("Show list (Enter)", self.show_it), ("Close (Esc)", self.accept))
+        self.buttons(("Import (I)", self.import_), ("Export (X)", self.export), ("Edit file (W)", self.edit), None,
+                     ("Old ones (B)", self.backups), ("Folder (D)", lambda: open_folder(win.folder)), ("Remove (Del)", self.remove))
+        self.buttons(("Find FM (F)", self.fm), ("All lists (A)", self.in_all), None, ("Open (Enter)", self.show_it), ("Close (Esc)", self.accept))
         self.refresh()
+        self.t.setFocus()
 
     def refresh(self, select=None):
-        files = ch.files(self.win.folder)
-        self.names = list(files)
-        fill(self.t, [(n, len(self.win.lists.get(n, [])) or "unreadable", os.path.basename(p),
-                       time.strftime("%d %b %Y %H:%M", time.localtime(os.path.getmtime(p)))) for n, p in files.items()])
-        if self.names:
-            k = self.names.index(select) if select in self.names else max(0, self.t.currentRow())
-            self.t.setCurrentCell(min(k, len(self.names) - 1), 0)
+        files, w = ch.files(self.win.folder), self.win
+        self.names = [*files, hints.LIST]
+        rows = []
+        for n in self.names:
+            p, chans = files.get(n), w.lists.get(n, []) if n in files else w.menu.get(n, [])
+            rows.append((n, len(chans) or "unreadable", sum(c.receivable for c in chans), "" if n not in files else "No, copies" if n == ch.FAVS else "No" if n in w.out() else "Yes",
+                         os.path.basename(p) if p else "Built in", time.strftime("%d %b %Y %H:%M", time.localtime(os.path.getmtime(p))) if p else ""))
+        fill(self.t, rows)
+        k = self.names.index(select) if select in self.names else max(0, self.t.currentRow())
+        self.t.setCurrentCell(min(k, len(self.names) - 1), 0)
+
+    def in_all(self):
+        """Leave the picked list out of All lists, or put it back."""
+        name, src = self.chosen()
+        if src and name != ch.FAVS:
+            self.win.switch_all(name)
+            self.refresh(name)
+            self.note.setText(f"{name} is {'no longer' if name in self.win.out() else 'now'} part of All lists, and of its scan.")
 
     def chosen(self):
         r = self.t.currentRow()
@@ -390,11 +470,11 @@ class ListsBox(Box):
             self.warn("Not imported", f"{os.path.basename(path)}: {e}")
             return
         name, new = ch.title(path), f'As a new list, "{ch.title(path)}"'
-        opts = [f'Replace "{x}"' for x in self.names]
-        if name not in self.names:
+        opts = [f'Replace "{x}"' for x in self.names if x != hints.LIST]
+        if name not in self.names[:-1]:
             opts.insert(0, new)
         pick, ok = QInputDialog.getItem(self, "Import", f"{os.path.basename(path)} has {n} channels. Import it:", opts,
-                                        self.names.index(name) if name in self.names else 0, False)
+                                        self.names.index(name) if name in self.names[:-1] else 0, False)
         if not ok:
             return
         target = name if pick == new else pick[len('Replace "'):-1]
@@ -434,7 +514,7 @@ class ListsBox(Box):
 
     def remove(self):
         name, src = self.chosen()
-        if src and self.ask("Remove list?", f'Remove "{name}" from SpectrumDeck? A copy stays in Backups.'):
+        if src and self.ask("Remove list?", f'Remove "{name}" from SpectrumDeck? A copy stays under Old ones.'):
             kept = ch.backup(src)
             os.remove(src)
             self.win.reload()
@@ -565,28 +645,108 @@ class ChannelBox(Box):
 
 
 class RecordingsBox(Box):
+    """Everything the app has saved."""
+    ENTER = True
+    KINDS = {"All": None, "Audio": "Audio", "Pictures": "Pictures", "Raw signals": "Signals", "Wi-Fi": "Captures", "Tables and logs": "Logs"}
+    WORDS = {"Audio": "Audio", "Pictures": "Picture", "Signals": "Raw signal", "Captures": "Wi-Fi capture", "Logs": "Table or log"}
+
     def __init__(self, win):
-        super().__init__(win, "Recordings")
+        super().__init__(win, "Files", 1040, 580)
+        self.player, self.items, self.shown = None, [], None
+        top = QHBoxLayout()
+        self.kind, self.find = Seg(self.KINDS, None, lambda _: self.refresh()), QLineEdit()
+        self.find.setPlaceholderText("Search  ( / )")
+        self.find.textChanged.connect(lambda _: self.refresh())
+        QShortcut(QKeySequence("/"), self, self.find.setFocus)
+        top.addWidget(self.kind)
+        top.addWidget(self.find, 1)
+        self.v.addLayout(top)
+        both, side = QHBoxLayout(), framed(QWidget())
         self.t = table(["Name", "Kind", "Size", "Recorded", "Comment"])
         self.t.cellDoubleClicked.connect(lambda *_: self.play())
-        self.v.addWidget(self.t, 1)
-        self.note = QLabel(f"Saved in {record.HOME}\nAudio is WAV. Pictures are PNG. Raw signals are SigMF, which SDR++, GNU Radio and "
-                           "inspectrum can open. Wi-Fi captures are for Wireshark. Logs are CSV.")
+        self.t.currentCellChanged.connect(lambda *_: self.look())
+        both.addWidget(self.t, 1)
+        side.setFixedWidth(300)
+        inner = QVBoxLayout(side)
+        self.view, self.facts = QLabel(), QLabel()
+        self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.view.setStyleSheet(f"background:{PANEL}")
+        self.facts.setStyleSheet(f"background:{PANEL}; font-size:14px")
+        self.facts.setWordWrap(True)
+        self.facts.setAlignment(Qt.AlignmentFlag.AlignTop)
+        inner.addWidget(self.view)
+        inner.addWidget(self.facts, 1)
+        both.addWidget(side)
+        self.v.addLayout(both, 1)
+        self.note = QLabel()
         self.note.setWordWrap(True)
-        self.v.addWidget(self.note)
-        self.player = None
-        self.buttons(("History (H)", lambda: HistoryBox(win).exec()), ("Open (P)", self.play), ("Export (E)", self.export), ("Delete (D)", self.delete), None,
-                     ("Open folder (O)", lambda: open_folder(record.HOME)), ("Close (Esc)", self.accept))
+        low = QHBoxLayout()
+        low.addWidget(self.note, 1)
+        low.addWidget(QLabel("Delete old raw signals"))
+        low.addWidget(Seg({"Never": 0, "After 7 days": 7, "After 30 days": 30}, win.settings.get("raw_days", 0), self.age, 13, 28))
+        self.v.addLayout(low)
+        self.buttons(("Comment (T)", self.comment), ("Export (X)", self.export), ("Folder (D)", lambda: open_folder(record.HOME)), ("Delete (Del)", self.delete), None,
+                     ("Open (Enter)", self.play), ("Close (Esc)", self.accept))
+        self.refresh()
+        self.t.setFocus()
+
+    def age(self, days):
+        old = record.old_raw(days)
+        if old and not self.ask("Delete old raw signals?", f"{len(old)} raw signal{'s are' if len(old) > 1 else ' is'} older than {days} days and will be deleted now. Later ones go when they get that old. This can't be undone."):
+            self.sender().put(self.win.settings.get("raw_days", 0))
+            return
+        self.win.settings["raw_days"] = days
+        self.win.tidy_raw()
         self.refresh()
 
     def refresh(self):
-        self.items = record.listing()
-        fill(self.t, [(n, {"Audio": "Audio", "Pictures": "Picture", "Signals": "Raw signal", "Captures": "Wi-Fi capture", "Logs": "Log"}[k],
-                       f"{s / 1e6:.1f} MB" if s > 1e5 else f"{s / 1e3:.0f} kB", time.strftime("%d %b %H:%M", time.localtime(t)),
-                       " ".join(record.comment_in(p).split())[:60])
-                      for k, n, p, s, t in self.items])
+        every, kind, words = record.listing(), self.kind.value(), self.find.text().lower().split()
+        comments = {x[2]: " ".join(record.comment_in(x[2]).split()) for x in every}
+        self.items = [x for x in every if kind in (None, x[0]) and all(w in f"{x[1]} {comments[x[2]]}".lower() for w in words)]
+        fill(self.t, [(n, self.WORDS[k], self.size_of(s), time.strftime("%d %b %H:%M", time.localtime(t)), comments[p][:60]) for k, n, p, s, t in self.items])
+        try:
+            free = f", {shutil.disk_usage(record.HOME).free / 1e9:.0f} GB free"
+        except OSError:
+            free = ""
+        self.note.setText(f"{len(every)} files, {self.size_of(sum(x[3] for x in every))}{free}, in {record.HOME}")
         if self.items:
             self.t.setCurrentCell(max(0, min(self.t.currentRow(), len(self.items) - 1)), 0)
+        self.look()
+
+    @staticmethod
+    def size_of(s):
+        return f"{s / 1e9:.1f} GB" if s > 1e9 else f"{s / 1e6:.1f} MB" if s > 1e5 else f"{s / 1e3:.0f} kB"
+
+    def look(self):
+        """What the picked file is, with a picture when it is one."""
+        it = self.chosen()
+        self.view.setPixmap(QPixmap())
+        self.view.setVisible(bool(it) and it[0] == "Pictures")
+        if not it:
+            self.facts.setText("Nothing here yet." if not self.items else "")
+            return
+        if it[0] == "Pictures":
+            r = QImageReader(it[2])
+            size = r.size()
+            if size.isValid():                                  # read it small: some are 30 megapixels
+                r.setScaledSize(size.scaled(274, 230, Qt.AspectRatioMode.KeepAspectRatio))
+                self.view.setPixmap(QPixmap.fromImage(r.read()))
+        more = {"Audio": "Sound you can play here, or in any other player.", "Signals": "For SDR++, GNU Radio or inspectrum, which can play it as if it were received now.", "Captures": "For Wireshark.",
+                "Logs": "Opens in a spreadsheet.", "Pictures": "Press Enter to see it large."}[it[0]]
+        said = record.comment_in(it[2])
+        self.facts.setText(f"<p style='color:{AMBER}; font-weight:600'>{html.escape(it[1])}</p><p>{self.size_of(it[3])}, {time.strftime('%A %d %B %Y, %H:%M', time.localtime(it[4]))}</p>"
+                           + (f"<p>{html.escape(said)}</p>" if said else "") + f"<p style='color:{DIM}'>{more}</p>")
+
+    def comment(self):
+        it = self.chosen()
+        if not it:
+            return
+        if it[0] not in ("Audio", "Signals"):
+            self.note.setText("Only sound and raw signals can hold a comment.")
+        elif self.player and self.player.poll() is None:
+            self.note.setText("Stop it first: press Open again.")
+        elif FileCommentBox(self.win, it).exec():
+            self.refresh()
 
     def chosen(self):
         r = self.t.currentRow()
@@ -606,7 +766,7 @@ class RecordingsBox(Box):
             self.player = subprocess.Popen([shutil.which("pw-play") or "paplay", it[2]], stderr=subprocess.DEVNULL)
             self.note.setText(f"Playing {it[1]}. Press Open again to stop. Turn SpectrumDeck's volume down to hear it alone.")
         elif it[0] == "Logs":
-            open_table(it[2])
+            self.note.setText(f"Opened {it[1]}" if open_table(it[2]) else "No program was found to open it.")
         elif it[0] == "Pictures":
             SoundPictureBox(self.win, lambda: (None, it[2])).exec()
         elif it[0] == "Captures":
@@ -631,11 +791,14 @@ class RecordingsBox(Box):
 
     def delete(self):
         it = self.chosen()
-        if it and self.ask("Delete recording?", f"Delete {it[1]}? This can't be undone."):
+        if it and self.ask("Delete this file?", f"Delete {it[1]}? This can't be undone."):
             self.halt()
             for p in record.parts(it[2]):
                 os.remove(p)
             self.refresh()
+
+    def leaving(self):
+        self.halt()
 
     def done(self, r):
         self.halt()
@@ -686,7 +849,7 @@ class SoundPictureBox(Box):
         for x in (self.view, self.text):
             x.setTextFormat(Qt.TextFormat.PlainText)
             x.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.view.setStyleSheet("background:#1c1f26")
+        self.view.setStyleSheet(f"background:{PANEL}")
         self.v.addWidget(self.view, 1)
         self.v.addWidget(self.text)
         self.buttons(None, ("Open folder (O)", lambda: open_folder(record.folder("Pictures"))), ("Close (Esc)", self.accept))
@@ -716,11 +879,11 @@ class SoundPictureBox(Box):
 class CommentBox(Box):
     """View, add, change or remove your comment on one signal."""
 
-    def __init__(self, win, tab, key, name):
+    def __init__(self, win, tab, key, name, old=None):
         super().__init__(win, "Comment", 560, 300)
         self.who = tab, key, name
-        old = win.history.comment(tab, key)
-        head = QLabel(f"{name}  ({tab})")
+        old = win.history.comment(tab, key) if old is None else old
+        head = QLabel(f"{name}  ({tab})" if tab else name)
         head.setTextFormat(Qt.TextFormat.PlainText)             # names come from strangers
         head.setWordWrap(True)
         self.v.addWidget(head)
@@ -739,6 +902,21 @@ class CommentBox(Box):
             self.warn("Not saved", self.win.history.note)
 
 
+class FileCommentBox(CommentBox):
+    """The comment inside a recording. The one on its frequency stays as it is."""
+
+    def __init__(self, win, item):
+        self.path = item[2]
+        super().__init__(win, "", "", item[1], record.comment_in(item[2]))
+
+    def save(self, text=None):
+        try:
+            record.set_comment(self.path, self.text.toPlainText() if text is None else text)
+        except (OSError, ValueError) as e:
+            return self.warn("Not saved", getattr(e, "strerror", None) or str(e))
+        self.accept()
+
+
 class PictureBox(Box):
     """The picture of an aircraft, ship or satellite, as large as it goes."""
 
@@ -750,8 +928,8 @@ class PictureBox(Box):
         for x in (self.view, self.by):
             x.setTextFormat(Qt.TextFormat.PlainText)
             x.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.view.setStyleSheet("background:#1c1f26; color:#9aa0ab")
-        self.by.setStyleSheet("font-size:14px; color:#9aa0ab")
+        self.view.setStyleSheet(f"background:{PANEL}; color:{DIM}")
+        self.by.setStyleSheet(f"font-size:14px; color:{DIM}")
         self.v.addWidget(self.view, 1)
         self.v.addWidget(self.by)
         self.b_site, _ = self.buttons(None, ("Web page (W)", self.open_site), ("Close (Esc)", self.accept))
@@ -788,7 +966,7 @@ class PictureBox(Box):
 def heading(name):
     head = QLabel(name)
     head.setTextFormat(Qt.TextFormat.PlainText)                 # names come from strangers
-    head.setStyleSheet("font-size:20px; font-weight:600; color:#ffb03a")
+    head.setStyleSheet(f"font-size:20px; font-weight:600; color:{AMBER}")
     return head
 
 
@@ -817,9 +995,9 @@ class DetailsBox(Box):
                 x.setFixedWidth(self.WIDE)
                 side.addWidget(x)
             self.view.setFixedHeight(self.HIGH)
-            self.view.setStyleSheet("background:#1c1f26; color:#9aa0ab")
+            self.view.setStyleSheet(f"background:{PANEL}; color:{DIM}")
             self.view.installEventFilter(self)
-            self.by.setStyleSheet("font-size:13px; color:#9aa0ab")
+            self.by.setStyleSheet(f"font-size:13px; color:{DIM}")
             if self.below:
                 self.map = self.below.map
                 self.map.setFixedWidth(self.WIDE)
@@ -832,7 +1010,7 @@ class DetailsBox(Box):
                 side.addStretch()
             row.addLayout(side)
         self.text = paged(QTextBrowser())
-        self.text.setStyleSheet("QTextBrowser { background:#1c1f26; border:0; padding:8px; font-size:16px }")
+        self.text.setStyleSheet(f"QTextBrowser {{ background:{PANEL}; border:0; padding:8px; font-size:16px }}")
         row.addWidget(self.text, 1)
         self.asker = about.Asker(*lookup) if lookup else None
         items = [("Comment (T)", self.edit)] if comment else []
@@ -879,8 +1057,8 @@ class DetailsBox(Box):
 
     @staticmethod
     def part(title, pairs):
-        rows = "".join(f"<tr><td style='color:#9aa0ab; padding-right:14px'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>" for k, v in pairs if str(v))
-        return f"<p style='color:#ffb03a; font-weight:600; margin:0 0 2px 0'>{title}</p><table cellspacing=0 cellpadding=3>{rows}</table><br>" if rows else ""
+        rows = "".join(f"<tr><td style='color:{DIM}; padding-right:14px'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>" for k, v in pairs if str(v))
+        return f"<p style='color:{AMBER}; font-weight:600; margin:0 0 2px 0'>{title}</p><table cellspacing=0 cellpadding=3>{rows}</table><br>" if rows else ""
 
     def look(self):
         got = self.asker.got if self.asker and self.asker.done else None
@@ -897,7 +1075,7 @@ class DetailsBox(Box):
             wait = [("", "Looking it up…")] if self.asker and got is None else [("", got["trouble"])] if got and got.get("trouble") and not any(v for _, v in facts) else []
             bar = self.text.verticalScrollBar()
             at = bar.value()
-            self.text.setHtml((f"<p style='color:#ffb03a; font-weight:600; margin:0 0 2px 0'>Message</p><p style='font-size:19px; margin:0 0 14px 3px'>{html.escape(str(said_so[0][1]))}</p>" if said_so else "") +
+            self.text.setHtml((f"<p style='color:{AMBER}; font-weight:600; margin:0 0 2px 0'>Message</p><p style='font-size:19px; margin:0 0 14px 3px'>{html.escape(str(said_so[0][1]))}</p>" if said_so else "") +
                               (self.part("About it", facts or wait) or self.part("About it", wait) if self.asker else "") +
                               self.part("Your own history", [*([("Your comment", said)] if said else []), *past]) + self.part("Now", [p for p in pairs if p not in past and p not in said_so]))
             bar.setValue(at)
@@ -923,7 +1101,7 @@ class SignalsBox(Box):
         self.signals, self.choice = signals, None
         head = QLabel(name)
         head.setTextFormat(Qt.TextFormat.PlainText)             # names come from strangers
-        head.setStyleSheet("font-size:20px; font-weight:600; color:#ffb03a")
+        head.setStyleSheet(f"font-size:20px; font-weight:600; color:{AMBER}")
         self.v.addWidget(head)
         self.t = table(["Kind", "MHz", "Mode", "Description", "Here"], 3)
         fill(self.t, [(k, f"{f / 1e6:.4f}", mode, text, sats.KINDS[k] if near or k == "Navigation" else "Out of this SDR's range") for k, f, mode, text, near in signals])
@@ -986,7 +1164,7 @@ class PassesBox(Box):
         for r, v in enumerate(self.rows):
             if v["high"] >= 30:                                 # the ones worth going outside for
                 for c in range(self.t.columnCount()):
-                    self.t.item(r, c).setForeground(QColor("#ffb03a"))
+                    self.t.item(r, c).setForeground(QColor(AMBER))
         self.note.setText(f"The next {self.HOURS} hours, from {self.LOW}° up. Orange ones climb above 30° and work best. Weather pictures are nicest by day.")
         self.t.setCurrentCell(0, 0)
 
@@ -999,28 +1177,33 @@ class PassesBox(Box):
 
 class HistoryBox(Box):
     """Everything heard in every tab, also in earlier sessions."""
+    ENTER = True
     ALL, SHOWN = "All tabs", 1000
     HEADS = history.SIGNALS, history.MESSAGES, history.COMMENTS
+    WHEN = {"Any time": 0, "Last 24 hours": 1, "Last 7 days": 7, "Last 30 days": 30}
+    LEAST = {"Any strength": None, "10 dB or more": 10, "20 dB or more": 20}
 
     def __init__(self, win):
-        super().__init__(win, "History: everything heard", 1180, 600)
-        self.h = win.history
+        super().__init__(win, "Logbook", 1180, 600)
+        self.h, self.hour, self.first = win.history, None, 0
         win.remember(True)
         self.h.q.join()
         top = QHBoxLayout()
-        self.what, self.tab, self.find = QComboBox(), QComboBox(), QLineEdit()
+        self.what, self.tab, self.find, self.when, self.strong, self.noted = QComboBox(), QComboBox(), QLineEdit(), QComboBox(), QComboBox(), QComboBox()
         self.what.addItems(["Signals", "Messages", "Comments"])
         self.tab.addItems([self.ALL, "Main", *win.sig.sources(), "Satellites", "Int.Rdo"])
-        self.find.setPlaceholderText("Search names, addresses, comments and details  ( / )")
-        self.keep = QCheckBox("Keep a history")
-        self.keep.setChecked(self.h.on)
-        self.keep.toggled.connect(self.switch)
-        for w in (self.what, self.tab):
+        self.when.addItems(self.WHEN)
+        self.strong.addItems(self.LEAST)
+        self.noted.addItems(["Comment or not", "With a comment"])
+        self.find.setPlaceholderText("Search  ( / )")
+        for w in (self.what, self.when, self.tab, self.strong, self.noted):
             top.addWidget(w)
-            w.currentIndexChanged.connect(self.refresh)
+            w.currentIndexChanged.connect(self.all_hours)
         top.addWidget(self.find, 1)
-        top.addWidget(self.keep)
         self.v.addLayout(top)
+        self.bars = Bars("Heard each hour, the last 3 days. Click a bar to see only that hour", 96, True)
+        self.bars.picked.connect(self.pick_hour)
+        self.v.addWidget(self.bars)
         self.wait = QTimer(self)
         self.wait.setSingleShot(True)
         self.wait.timeout.connect(self.refresh)
@@ -1032,7 +1215,8 @@ class HistoryBox(Box):
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
-        self.buttons(("Export list (E)", self.export), ("Export all (A)", self.export_all), None, ("Clear history (C)", self.clear), ("Close (Esc)", self.accept))
+        self.buttons(("Comment (T)", lambda: self.edit(self.tables[self.what.currentIndex()].currentRow(), 0)), ("Export (X)", self.export), ("Export all (A)", self.export_all), ("Clear (Del)", self.clear), None,
+                     ("Tune to it (Enter)", self.tune), ("Close (Esc)", self.accept))
         QShortcut(QKeySequence("/"), self, self.find.setFocus)
         self.tables[0].setFocus()                   # so that a letter is a shortcut until you go to the search line
         self.refresh()
@@ -1040,26 +1224,68 @@ class HistoryBox(Box):
     def picked(self):
         return "" if self.tab.currentText() == self.ALL else self.tab.currentText(), self.find.text()
 
+    def limits(self):
+        """What is asked of the history besides the tab and the words."""
+        if self.hour is not None:
+            since, until = self.hour * 3600, (self.hour + 1) * 3600
+        else:
+            days = self.WHEN[self.when.currentText()]
+            since, until = time.time() - days * 86400 if days else 0, 0
+        return dict(since=since, until=until, least=self.LEAST[self.strong.currentText()], noted=self.noted.currentIndex() == 1)
+
+    def all_hours(self, *_):
+        self.hour = None
+        self.refresh()
+
+    def pick_hour(self, i):
+        self.hour = None if self.hour == self.first + i else self.first + i
+        self.refresh()
+
     def refresh(self, *_):
         i = self.what.currentIndex()
         for k, t in enumerate(self.tables):
             t.setVisible(k == i)
-        rows, self.keys = self.reader(i)(*self.picked(), self.SHOWN, True)
+        self.strong.setEnabled(i == 0)
+        self.noted.setEnabled(i == 0)
+        self.first = int(time.time() // 3600) - 71
+        n = self.h.hours(self.picked()[0], self.first * 3600)
+        clock = lambda h: time.localtime(h * 3600)
+        self.bars.put([(n.get(self.first + k, 0) ** 0.5, CYAN) for k in range(72)], marks=[(k, time.strftime("%a %H:00", clock(self.first + k))) for k in range(72) if clock(self.first + k).tm_hour % 12 == 0],
+                      lit=None if self.hour is None else self.hour - self.first)
+        rows, self.keys = self.reader(i)(*self.picked(), self.SHOWN, True, **self.limits())
         fill(self.tables[i], rows)
+        if rows and self.tables[i].currentRow() < 0:
+            self.tables[i].setCurrentCell(0, 0)
         n, m = self.h.count()
         self.note.setText((f"The newest {self.SHOWN} are shown. Export saves them all. " if len(rows) == self.SHOWN else "") +
-                          f"{n:,} signals and {m:,} messages, {self.h.size() / 1e6:.1f} MB, on this computer only, in {self.h.path}. " + self.h.note + ("" if i == 1 else "Double-click a row to change its comment."))
+                          f"{n:,} signals and {m:,} messages, {self.h.size() / 1e6:.1f} MB, on this computer only, in {self.h.path}. " + self.h.note)
 
     def reader(self, i):
         return (self.h.signals, self.h.messages, self.h.commented)[i]
 
     def edit(self, r, _):
-        """A double-click on a signal or a comment."""
-        if r < len(self.keys) and self.keys[r][0] not in ("Main", "GPS") and CommentBox(self.win, *self.keys[r]).exec():
+        """The comment on a signal."""
+        if not 0 <= r < len(self.keys):
+            return
+        if self.keys[r][0] in ("Main", "GPS"):
+            self.note.setText("Comments go on what the tabs hear. A channel on Main has its own, in Lists, Edit." if self.keys[r][0] == "Main" else "GPS satellites have no comments.")
+        elif CommentBox(self.win, *self.keys[r]).exec():
             self.refresh()
 
-    def switch(self, on):
-        self.h.on = self.win.settings["history"] = on
+    def tune(self):
+        """Go to the picked signal's frequency on Main."""
+        i = self.what.currentIndex()
+        r = self.tables[i].currentRow()
+        if i or not 0 <= r < len(self.keys):
+            self.note.setText("Pick one under Signals to tune to it.")
+            return
+        f = history.number(self.tables[0].item(r, history.SIGNALS.index("MHz")).text())[0]
+        if not f or not ch.RANGE[0] <= f * 1e6 <= ch.RANGE[1]:
+            self.note.setText(f"This SDR covers {self.win.reach()}." if f else "Its frequency isn't known.")
+            return
+        self.win.go_tab(None)
+        self.win.tune_free(round(f * 1e6), ch.map_mode("", f * 1e6))
+        self.accept()
 
     def save(self, *what):
         paths = []
@@ -1069,33 +1295,21 @@ class HistoryBox(Box):
         except OSError as e:
             self.warn("Not exported", e.strerror)
             return
-        self.note.setText(f"Saved {' and '.join(paths)} in {record.folder('Logs')}. They are also in the Recordings list.")
+        self.note.setText(f"Saved {' and '.join(paths)} in {record.folder('Logs')}. They are also under Files.")
 
     def export(self):
         i, (tab, text) = self.what.currentIndex(), self.picked()
         name = f"History {self.what.currentText().lower()} {tab}".strip()
-        self.save((name, self.HEADS[i], self.reader(i)(tab, text)))
+        self.save((name, self.HEADS[i], self.reader(i)(tab, text, **self.limits())))
 
     def export_all(self):
         self.save(("History signals", history.SIGNALS, self.h.signals()), ("History messages", history.MESSAGES, self.h.messages()),
                   *([("History comments", history.COMMENTS, self.h.commented())] if self.h.comments else []))
 
     def clear(self):
-        if self.ask("Clear history?", "Delete everything in the history, from every tab? This can't be undone. Your comments and the files you exported stay."):
+        if self.ask("Clear the logbook?", "Delete everything that was heard, in every tab? This can't be undone. Your comments and the files you exported stay."):
             self.h.clear()
             self.win.sig.aprs.forget()
             self.win.sig.lora.forget()
             self.win.heard.clear()
             self.refresh()
-
-
-def pick_source(win):
-    opts = devices.choices()
-    keys = [k for k, _ in opts]
-    cur = keys.index(win.engine.source) if win.engine.source in keys else 0
-    pick, ok = QInputDialog.getItem(win, "Choose the SDR", "Receive with (plug an external SDR in first):",
-                                    [t for _, t in opts], cur, False)
-    if ok:
-        k = keys[[t for _, t in opts].index(pick)]
-        if k != win.engine.source:
-            win.change_source(k)

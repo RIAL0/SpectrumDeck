@@ -290,6 +290,8 @@ def _fill(row, c, cps):
             row["Comment"] = c.comment
     else:
         row.update({"Name": c.name, "Frequency": f"{c.freq / 1e6:.6f}", "Mode": c.mode})
+        if "Skip" in row:
+            row["Skip"] = "S" if c.skip else ""
         if "Comment" in row:
             row["Comment"] = c.comment
 

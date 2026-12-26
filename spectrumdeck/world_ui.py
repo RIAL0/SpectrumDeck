@@ -7,7 +7,7 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from . import world
-from .ui import AMBER, BG, CMAP, DIM, LINE, MONO, PANEL, TEXT, FreqLabel, font, heat, heat_brush, polyline, to_pixels, trace
+from .ui import AMBER, BG, CMAP, DIM, LINE, MONO, PANEL, TEXT, FreqLabel, font, heat, heat_brush, polyline, tint, to_pixels, trace
 
 TOP = 30e6                  # Hz: as far as a KiwiSDR goes
 
@@ -106,7 +106,7 @@ class WorldPlot(QWidget):
             _, low, high, _ = self.src.modes.get(self.src.mode) or world.WEB_MODES[self.src.mode]
             at = self.src.freq - (self.src.tone if self.src.mode == "CW" else 0)
             x0, x1 = self.x_of(at + low), self.x_of(at + high)
-            p.fillRect(QRectF(x0, 0, max(2.0, x1 - x0), cut - 16), QColor(255, 176, 58, 60))
+            p.fillRect(QRectF(x0, 0, max(2.0, x1 - x0), cut - 16), tint(60))
         if self.rows and self.avg is not None:
             s = self.line(*self.rows[0][:2], self.avg, w)
             y = lambda db: (cut - 18) * (1 - np.clip((db - self.floor + 4) / 60, 0, 1))

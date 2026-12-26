@@ -14,6 +14,7 @@ from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .gps import home as gps_home
 from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TrackBox, TripChart
+from .theme import AMBER, DIM, LINE, PANEL
 from .dialogs import CommentBox, DetailsBox, PassesBox, PictureBox, SignalsBox, fill, fit, paged, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
@@ -55,7 +56,7 @@ class WifiChart(QWidget):
         w, h = self.width(), self.height()
         if self.mon:                            # it must be plain that this is not the normal scan
             (devs, aps, frames, rate), where = self.mon
-            p.fillRect(QRectF(0, 0, w, 30), QColor("#ffb03a"))
+            p.fillRect(QRectF(0, 0, w, 30), QColor(AMBER))
             p.setPen(QColor("#15171b"))
             p.setFont(font(15, bold=True))
             p.drawText(QRectF(10, 0, w - 20, 30), Qt.AlignmentFlag.AlignVCenter, f"MONITOR MODE ON   {devs} devices   {aps} access points   {frames:,} frames, {rate:.0f} a second")
@@ -291,7 +292,7 @@ class SignalsPage(QWidget):
         low.addWidget(self.holder, 1)
         self.facts = paged(QTextBrowser())
         self.facts.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.facts.setStyleSheet("QTextBrowser { background:#1c1f26; border:0; padding:6px; font-size:14px }")
+        self.facts.setStyleSheet(f"QTextBrowser {{ background:{PANEL}; border:0; padding:6px; font-size:14px }}")
         self.panel, side = QWidget(), QVBoxLayout()             # your comment, then the details
         self.panel.setLayout(side)
         self.panel.setFixedWidth(400)
@@ -307,7 +308,7 @@ class SignalsPage(QWidget):
         self.vol_box = QWidget()                # the same volume as on Main, in the tabs that play sound
         self.vol_box.setObjectName("volume")
         self.vol_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.vol_box.setStyleSheet("#volume { background:#1c1f26; border:1px solid #343944; border-radius:4px }")
+        self.vol_box.setStyleSheet(f"#volume {{ background:{PANEL}; border:1px solid {LINE}; border-radius:4px }}")
         row = QHBoxLayout(self.vol_box)
         row.setContentsMargins(6, 4, 4, 4)
         self.vol_l, self.vol = win.slider(row, 0, 100, win.vol.setValue)
@@ -1092,7 +1093,7 @@ class SignalsPage(QWidget):
         self.panel.setVisible(self.tab in DETAILED or self.tab == 12)     # Int.Rdo has the volume in it
         self.b_comment.hide()
         if not self.panel.isHidden():
-            self.facts.setHtml(f"<p style='color:#9aa0ab'>{'Pick a row to see its details.' if self.tab == 12 else 'Details appear here as soon as something is heard.'}</p>")
+            self.facts.setHtml(f"<p style='color:{DIM}'>{'Pick a row to see its details.' if self.tab == 12 else 'Details appear here as soon as something is heard.'}</p>")
         for t in self.tables.values():
             t.setCurrentCell(-1, -1)
 
@@ -1117,7 +1118,7 @@ class SignalsPage(QWidget):
             bars = self.facts.verticalScrollBar(), self.facts.horizontalScrollBar()
             at = [b.value() for b in bars]
             self.facts.setHtml("<table cellspacing=0 cellpadding=3>" + "".join(
-                f"<tr><td style='color:#9aa0ab'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>"
+                f"<tr><td style='color:{DIM}'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>"
                 for k, v in pairs if str(v)) + "</table>")
             self.panel.show()
             self.show_comment()
@@ -1184,7 +1185,7 @@ class SignalsPage(QWidget):
             line = line.replace("&", "&&") if text else "Add a comment (T)"
             if self.b_comment.text() != line:
                 self.b_comment.setText(line)
-                self.b_comment.setStyleSheet(f"QPushButton {{ text-align:left; font-size:14px; color:{'#ffb03a' if text else '#9aa0ab'} }}")
+                self.b_comment.setStyleSheet(f"QPushButton {{ text-align:left; font-size:14px; color:{AMBER if text else DIM} }}")
 
     def edit_comment(self):
         who = self.whose() if self.tab in (3, 5) or not self.panel.isHidden() else None
@@ -1573,7 +1574,7 @@ class SignalsPage(QWidget):
         bad = bool(s and s.failed)
         if bad != self.alarm:                   # a tab that stopped by itself must not look like one that hears nothing
             self.alarm = bad
-            self.note.setStyleSheet("background:#ffb03a; color:#15171b; border-radius:4px; padding:5px 8px; font-weight:600" if bad else f"color:{DIM}")
+            self.note.setStyleSheet(f"background:{AMBER}; color:#15171b; border-radius:4px; padding:5px 8px; font-weight:600" if bad else f"color:{DIM}")
         self.b_run.setText("Stop (O)" if self.active() else "Start (O)")
         self.b_rec.setChecked(e.wav.on)
         self.show_capture()

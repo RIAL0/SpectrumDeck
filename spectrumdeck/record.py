@@ -49,6 +49,33 @@ def put_comment(path, text):
         f.write(struct.pack("<I", size - 8))
 
 
+def set_comment(path, text):
+    """Replace the comment in a finished recording. Only sound and raw signals can hold one."""
+    text = text.strip()
+    if path.endswith(".sigmf-data"):
+        with open(path[:-4] + "meta") as f:
+            meta = json.load(f)
+        meta["global"].pop("spectrumdeck:comment", None)
+        if text:
+            meta["global"]["spectrumdeck:comment"] = text
+        with open(path[:-4] + "meta.part", "w") as f:
+            json.dump(meta, f, indent=1)
+        os.replace(path[:-4] + "meta.part", path[:-4] + "meta")
+    elif path.endswith(".wav"):
+        with open(path, "r+b") as f:
+            end = 44 + struct.unpack("<I", f.read(44)[40:44])[0]
+            f.seek(end)
+            if f.read(4) not in (b"LIST", b""):         # something another program added: leave it alone
+                raise OSError(22, "This file can't take a comment")
+            f.truncate(end)
+            f.seek(4)
+            f.write(struct.pack("<I", end - 8))
+        if text:
+            put_comment(path, text)
+    else:
+        raise OSError(22, "Only sound and raw signals can hold a comment")
+
+
 def comment_in(path):
     """The comment saved in a recording, or an empty text."""
     try:
@@ -232,6 +259,11 @@ def listing():
             s = os.stat(p)
             out.append((kind, n, p, s.st_size, s.st_mtime))
     return sorted(out, key=lambda x: -x[4])
+
+
+def old_raw(days, now=None):
+    """The raw signals that are older than this many days."""
+    return [p for kind, _, p, _, t in listing() if kind == "Signals" and t < (now or time.time()) - days * 86400] if days else []
 
 
 def parts(path):

@@ -11,6 +11,8 @@ import sqlite3
 import threading
 import time
 
+from . import channels as ch
+
 FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "spectrumdeck-history")
 AWAY = 600                                  # silent for this many seconds, then heard: it came back
 EVERY = 5                                   # seconds between looks at the tabs
@@ -46,6 +48,30 @@ def packet(tab, row):
     if tab == "LoRa":
         return None if row[2] in ("", "?") else (row[2], row[2], "", row[7])
     return row[2], row[2], "", ""           # APRS
+
+
+def kind_words(tab, name, details):
+    """What sort of signal it is, in a few words."""
+    if tab == "Main":
+        return {"WFM": "FM radio", "FM": "Voice, FM", "NFM": "Voice, FM", "AM": "Voice, AM", "USB": "Voice, SSB", "LSB": "Voice, SSB", "DSB": "Voice, DSB", "CW": "Morse"}.get(details.get("Mode"), "Radio")
+    if tab == "Finder":
+        return details.get("Kind") or "Data"
+    return {"Wi-Fi": "Wi-Fi network", "Wi-Fi monitor": "Wi-Fi device", "BT": "Bluetooth device", "ADS-B": "Aircraft", "ACARS": "Aircraft messages", "AIS": "Ship", "ATC": "Voice, AM",
+            "GPS": "Navigation satellite", "Sub-GHz": "Sensor or remote", "Band sweep": "Unknown", "APRS": "APRS packets", "LoRa": "LoRa mesh", "Satellites": "Satellite", "Int.Rdo": "Internet"}.get(tab, "")
+
+
+def band_words(tab, mhz):
+    """The band it was heard in."""
+    fixed = {"Wi-Fi monitor": "Wi-Fi", "BT": "Bluetooth", "ADS-B": "1090 MHz", "ACARS": "Airband", "AIS": "Marine", "GPS": "L band", "APRS": "2 m", "LoRa": "LoRa 915", "Int.Rdo": "Internet"}
+    if tab in fixed:
+        return fixed[tab]
+    f = number(mhz)[0]
+    if not f:
+        return ""
+    if tab == "Wi-Fi":
+        return "2.4 GHz" if f < 3000 else "5 GHz" if f < 5925 else "6 GHz"
+    band = ch.pick_of(f * 1e6)
+    return band[1] if band else next(w for top, w in ((0.3, "Long wave"), (3, "Medium wave"), (30, "HF"), (300, "VHF"), (3000, "UHF"), (1e9, "SHF")) if f < top)
 
 
 def finder_key(key):
@@ -294,35 +320,73 @@ class History:
         """When it was last heard on its visit before this one, or None. An older history has no such column until something is saved."""
         return next(iter(self.read("select prev from signals where tab=? and key=?", (tab, key))), (None,))[0]
 
-    def where(self, tab, text, also="details"):
+    def where(self, tab, text, also="details", at="last", since=0, until=0):
+        """at: the column that says when. since and until: seconds since 1970, or 0."""
         sql, args = [], []
+        for way, x in ((">=", since), ("<", until)):
+            if x:
+                sql.append(f"{at} {way} ?")
+                args.append(x)
         if tab:
-            sql, args = ["tab = ?"], [tab]
+            sql.append("tab = ?")
+            args.append(tab)
         for word in text.split():
             sql.append("(name like ? escape '!' or details like ? escape '!' or tab like ? escape '!' or " + also + " like ? escape '!')")
             args += ["%" + re.sub(r"([%_!])", r"!\1", word) + "%"] * 4
         return " where " + " and ".join(sql) if sql else "", args
 
-    def signals(self, tab="", text="", most=-1, keys=False):
-        """keys: also (tab, key, name) of every row, as a second list."""
-        w, a = self.where(tab, text, "comment")
+    def signals(self, tab="", text="", most=-1, keys=False, since=0, until=0, least=None, noted=False):
+        """keys: also (tab, key, name) of every row, as a second list. least: only what reached this many dB above the noise. noted: only with a comment."""
+        w, a = self.where(tab, text, "comment", "last", since, until)
+        for more, x in (("unit = 'dB' and best >= ?", least), ("comment <> ''", None)):
+            if x is not None or noted and more.startswith("comment"):
+                w += (" and " if w else " where ") + more
+                a += [x] if x is not None else []
         got = self.read(f"""select tab, key, name, mhz, first, last, visits, days, best, unit, details, comment from (select s.*, coalesce(c.text, '') as comment
             from signals s left join comments c on c.key = s.key and c.tab = case when s.key like 'aircraft|%' then 'ACARS'
             when s.tab = 'Wi-Fi monitor' then 'Wi-Fi' else s.tab end){w} order by last desc limit ?""", (*a, most))
-        rows = [(t, n, f, date(x), date(y), v, d, f"{b:.0f} {u}".strip() if b is not None else "", c, self.words(j)) for t, _, n, f, x, y, v, d, b, u, j, c in got]
+        rows = [(t, n, kind_words(t, n, json.loads(j)), f, band_words(t, f), date(x), date(y), v, d, f"{b:.0f} {u}".strip() if b is not None else "", c, self.words(j))
+                for t, _, n, f, x, y, v, d, b, u, j, c in got]
         return (rows, [r[:3] for r in got]) if keys else rows
 
-    def commented(self, tab="", text="", most=-1, keys=False):
-        w, a = self.where(tab, text, "details")
+    def commented(self, tab="", text="", most=-1, keys=False, since=0, until=0, **_):
+        w, a = self.where(tab, text, "details", "changed", since, until)
         got = self.read(f"select tab, key, name, details, changed from (select tab, key, name, text as details, changed from comments){w} order by changed desc limit ?", (*a, most))
         rows = [(t, n, c, date(x)) for t, _, n, c, x in got]
         return (rows, [r[:3] for r in got]) if keys else rows
 
-    def messages(self, tab="", text="", most=-1, keys=False):
-        w, a = self.where(tab, text)
+    def messages(self, tab="", text="", most=-1, keys=False, since=0, until=0, **_):
+        w, a = self.where(tab, text, "details", "t", since, until)
         rows = [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), b, n, self.words(j))
                 for t, b, n, j in self.read(f"select t, tab, name, details from messages{w} order by t desc limit ?", (*a, most))]
         return (rows, []) if keys else rows
+
+    def hours(self, tab, since):
+        """{hour since 1970: how much was heard in it}, for the bars of the logbook."""
+        out = {}
+        for sql in ("select cast(t / 3600 as int), count(*) from messages where t >= ?{} group by 1", "select cast(last / 3600 as int), count(*) from signals where last >= ?{} group by 1"):
+            for h, n in self.read(sql.format(" and tab = ?" if tab else ""), (since, *([tab] if tab else []))):
+                out[h] = out.get(h, 0) + n
+        return out
+
+    def take_back(self, path):
+        """Put the comments of a backup back, and its signals and messages when it has them. Raises OSError when that fails."""
+        def job(db):
+            old = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                have = {r[0] for r in old.execute("select name from sqlite_master where type = 'table'")}
+                for name, columns in (("comments", "tab, key, name, text, changed"), ("signals", "tab, key, name, mhz, first, last, visits, days, best, unit, details, prev"), ("messages", "t, tab, name, details")):
+                    if name in have:
+                        db.execute(f"delete from {name}")
+                        db.executemany(f"insert into {name} ({columns}) values ({', '.join('?' * (columns.count(',') + 1))})", old.execute(f"select {columns} from {name}"))
+            finally:
+                old.close()
+        self.q.put(job)
+        self.q.join()
+        if self.note:
+            raise OSError(5, self.note)
+        self.sent.clear()
+        self.comments = {(t, k): c for t, k, c in self.read("select tab, key, text from comments")}
 
     @staticmethod
     def words(j):
@@ -335,6 +399,6 @@ class History:
         return sum(os.path.getsize(self.path + x) for x in ("", "-wal") if os.path.exists(self.path + x))
 
 
-SIGNALS = ("Tab", "Name", "MHz", "First heard", "Last heard", "Times", "Days", "Best signal", "Comment", "Details")
+SIGNALS = ("Tab", "Name", "Type", "MHz", "Band", "First heard", "Last heard", "Times", "Days", "Best signal", "Comment", "Details")
 COMMENTS = ("Tab", "Name", "Comment", "Changed")
 MESSAGES = ("Time", "Tab", "From", "Message")

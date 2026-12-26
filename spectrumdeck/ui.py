@@ -8,71 +8,46 @@ from dataclasses import replace
 
 import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PyQt6.QtGui import QBrush, QColor, QCursor, QFont, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow, QMenu, QPushButton, QSizePolicy, QStackedWidget,
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import dialogs, hints, history, power, record, sats, wxsat
+from . import alerts, backup, dialogs, hints, history, power, record, sats, space, system, theme, wxsat
 from .devices import RtlSdr
 from .dsp import FFT_N, flatten
 from .fmfind import find_fm
+from .parts import veil
+from .theme import AMBER, BG, CMAP, CYAN, DIM, GREEN, LINE, NOISE, PANEL, RAISED, RED, TEXT
 
-BG, PANEL, RAISED, LINE = "#15171b", "#1c1f25", "#272b33", "#343944"
-TEXT, DIM, AMBER, CYAN, GREEN, RED = "#eceae4", "#a0a5ae", "#ffb03a", "#6cc7dc", "#7bd88f", "#ff6b5e"
 SANS, MONO = "Lato", "DejaVu Sans Mono"
 SPANS = [None, 500e3, 200e3, 50e3]
 GAINS = 14                              # most steps in the gain menu, so it fits the screen
 ALL = "All lists"
-HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
-<tr><td><b>Up / Down</b></td><td>previous / next channel this SDR can receive</td></tr>
-<tr><td><b>H</b></td><td>hide or show the channels it can't receive</td></tr>
-<tr><td><b>Left / Right</b></td><td>tune down / up one step</td></tr>
-<tr><td><b>Tab</b></td><td>next channel list</td></tr>
-<tr><td><b>0-9 and .</b></td><td>type a frequency in MHz, then Enter. <b>T</b> opens a box for it</td></tr>
-<tr><td><b>K</b></td><td>show the big frequency in MHz, or from gigahertz to hertz</td></tr>
-<tr><td><b>Space</b></td><td>start / stop scanning this list</td></tr>
-<tr><td><b>N</b></td><td>scanning: move on now, and check this channel again next time round</td></tr>
-<tr><td><b>X</b></td><td>scanning: skip this channel until the scan restarts</td></tr>
-<tr><td><b>[ &nbsp; ]</b></td><td>squelch down / up (0 is always open). <b>;</b> picks a level</td></tr>
-<tr><td><b>Enter</b></td><td>show the picture coming in large (SSTV, from satellites and radio amateurs)</td></tr>
-<tr><td><b>- &nbsp; =</b></td><td>volume down / up</td></tr>
-<tr><td><b>V</b></td><td>mute / unmute (recording carries on)</td></tr>
-<tr><td><b>M / D</b></td><td>pick a mode / pick a band</td></tr>
-<tr><td><b>,</b></td><td>pick the bandwidth. Auto fits it to the signal. Or drag an edge of the yellow band on the spectrum. Another channel goes back to the usual one</td></tr>
-<tr><td><b>Z</b></td><td>pick how much the spectrum shows</td></tr>
-<tr><td><b>I</b></td><td>pick how fast the peak trace falls: normal, slow or hold. Or right-click the spectrum</td></tr>
-<tr><td><b>W</b></td><td>1.2 / 2.4 MHz of spectrum</td></tr>
-<tr><td><b>G / A</b></td><td>pick the gain / automatic gain</td></tr>
-<tr><td><b>/</b></td><td>search channels; Up and Down go through the results</td></tr>
-<tr><td><b>S / E</b></td><td>save this frequency to a list / edit or delete this channel</td></tr>
-<tr><td><b>J / *</b></td><td>show your favourites, or go back / make this channel a favourite</td></tr>
-<tr><td><b>L</b></td><td>channel lists: import, export, backups</td></tr>
-<tr><td><b>P</b></td><td>radio on / off</td></tr>
-<tr><td><b>R</b></td><td>record what you hear</td></tr>
-<tr><td><b>Q</b></td><td>record the raw signal (about 140 MB a minute)</td></tr>
-<tr><td><b>C</b></td><td>recordings</td></tr>
-<tr><td><b>B</b></td><td>the decoder for this channel, or the last tab you used. <b>B</b> again comes back</td></tr>
-<tr><td><b>O</b></td><td>choose the SDR: internal, USB RTL-SDR or HackRF</td></tr>
-<tr><td><b>F</b></td><td>full screen</td></tr>
-<tr><td><b>F1 to F12</b></td><td>the tabs from Wi-Fi to LoRa, from anywhere. <b>`</b> opens Int.Rdo, internet radio. <b>Esc</b> goes back to Main</td></tr>
-<tr><td><b>Y / U</b></td><td>the tab to the left / right</td></tr></table>
-<p>Click the top half of a digit in the big frequency to raise it, the bottom half to lower it, or scroll on it.
+KEYS = {            # what the Keys page of Setup shows
+    "Main": [("Up, Down", "previous, next channel this SDR can receive"), ("Left, Right", "tune one step down, up"), ("Tab", "next channel list"), ("0 to 9 and .", "type a frequency in MHz, then Enter"),
+             ("T", "a box to type a frequency in"), ("/", "search channels. Up and Down go through the results"), ("H", "hide or show the channels this SDR can't receive"),
+             ("K", "the big frequency in MHz, or down to the hertz"), ("Space", "start or stop scanning this list"), ("N, X", "scanning: move on now, or skip this channel until the scan restarts"),
+             ("[ and ]", "squelch down, up. 0 is always open"), (";", "pick a squelch level"), ("M, D", "pick a mode, pick a band"), (",", "pick the bandwidth. Or drag an edge of the lit part of the spectrum"),
+             ("Z, W", "how much the spectrum shows, 1.2 or 2.4 MHz"), ("G, A", "pick the gain, automatic gain"), ("I", "how fast the peak trace falls. Or right-click the spectrum"),
+             ("S, E", "save this frequency to a list, edit this channel"), ("J, *", "show your favourites or go back, make this a favourite"), ("P", "radio on, off"),
+             ("R, Q", "record what you hear, or the raw signal (about 140 MB a minute)"), ("B", "the decoder for this channel, or the last tab you used. B again comes back"), ("Enter", "show the picture coming in large")],
+    "Everywhere": [("Esc", "back to Main"), ("F1 to F12", "the tabs from Wi-Fi to LoRa"), ("`", "Int.Rdo, internet radio"), ("Y, U", "the tab to the left, to the right"), ("- and =", "volume down, up"),
+                   ("V", "mute. Recording carries on"), ("F", "full screen")],
+    "Setup": [("Shift+S", "Setup, where you last were"), ("O", "SDR"), ("Shift+N", "Alerts"), ("L", "Lists"), ("E", "Lists, edit a channel"), ("C", "Files"), ("Shift+L", "Logbook"), ("Shift+P", "Propagation"),
+              ("Shift+A", "Antennas"), ("Shift+R", "Radio guide"), ("Shift+G", "General"), ("Shift+Y", "System"), ("Shift+B", "Backup"), ("?", "Keys"), ("Shift+K", "Links and About"),
+              ("1 to 4", "in Setup: the tabs along the top"), ("Del", "in Setup: remove what is picked")],
+    "Other tabs": [("Up, Down", "pick a row and show its details"), ("Left, Right", "LoRa and Sub-GHz: move along the band"), ("T", "your comment on the picked row"), ("C", "the pick list at the bottom left"),
+                   ("O", "stop, start"), ("L", "save the table"), ("Space", "Band sweep, Finder, ACARS, Satellites, Int.Rdo: listen to the picked row"), ("Enter", "Band sweep: details. Int.Rdo: listen or disconnect"),
+                   ("N, X", "ATC: move on, skip. Finder: N goes to the next kind of signal"), ("A", "ADS-B: aircraft, or their messages (ACARS)"), ("D, M", "ADS-B: photo and everything known, its route"),
+                   ("S", "Satellites: everything it sends. Int.Rdo: receivers or stations"), ("N, I", "Satellites: coming passes with pictures, messages about the ISS on or off"),
+                   ("Page Up, Page Down", "zoom the map"), ("J, W", "map: fit everything in, make it wide")],
+}
+KEYS_MORE = """<p>Click the top half of a digit in the big frequency to raise it, the bottom half to lower it, or scroll on it.
 Click the spectrum or waterfall to tune there. Drag it left or right to move along the band.</p>
-<p>In the other tabs: <b>Left / Right</b> or dragging moves along the band in the LoRa and Sub-GHz tabs, <b>B</b> or
-<b>Esc</b> goes back to the main screen. On a map, drag to move, scroll to zoom, and press <b>Maps</b> to
-download maps that work without internet. In the Satellites tab, double-click a row to tune to it.
-In Band sweep, Finder, ACARS, Satellites and Int.Rdo, <b>Space</b> listens to the picked row, like a double-click.
-In Band sweep, <b>Enter</b> opens and closes the details of the picked row.
-<b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. Click a column's name to sort by it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
-work as they do here.
-In the Int.Rdo tab, <b>Enter</b> listens or disconnects, <b>S</b> changes between receivers and stations, and <b>/</b> finds one by name.
-In the ADS-B tab, <b>A</b> changes between aircraft and their messages (ACARS), <b>D</b> shows a photo with everything about the aircraft, and <b>M</b> its route.
-In the Satellites tab, <b>S</b> lists everything the picked satellite sends, <b>N</b> lists the coming passes of satellites that send pictures, and <b>I</b> switches the messages about the ISS passing over on or off.
-In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>
-<p>Every other button in the tabs and boxes shows its own key, such as <b>O</b> to stop or start and <b>L</b> to save the list. <b>C</b> opens the pick list
-at the bottom left. On a map, <b>Page Up</b> and <b>Page Down</b> zoom, <b>J</b> fits everything in and <b>W</b> makes it wide. In a receiver's spectrum, <b>[</b> and <b>]</b> zoom.</p>"""
+<p>Every button in the tabs and boxes shows its own key. Double-click a satellite to tune to it. On a map, drag to move and scroll to zoom, and press Maps
+to download maps that work without internet. Click a column's name to sort by it.</p>"""
 
 
 def font(size, mono=False, bold=False):
@@ -82,18 +57,14 @@ def font(size, mono=False, bold=False):
     return f
 
 
-STOPS = [(0, (12, 14, 20)), (38, (22, 34, 74)), (82, (24, 92, 150)), (122, (32, 168, 160)), (160, (126, 211, 96)),
-         (196, (255, 202, 58)), (228, (255, 112, 60)), (255, (255, 240, 226))]
 FULL_DB = 36.0              # signal above the noise floor that reaches the top of the colour scale
 
 
-def _colormap():
-    xs = [s[0] for s in STOPS]
-    rgb = [np.interp(np.arange(256), xs, [s[1][k] for s in STOPS]).astype(np.uint32) for k in range(3)]
-    return (0xFF << 24 | rgb[0] << 16 | rgb[1] << 8 | rgb[2]).astype(np.uint32)
-
-
-CMAP = _colormap()
+def tint(alpha):
+    """The theme's own colour, seen through."""
+    c = QColor(AMBER)
+    c.setAlpha(alpha)
+    return c
 
 
 def morse_line(got):
@@ -113,7 +84,7 @@ def heat_brush(y, floor, alpha=255):
         v = int(CMAP[int((1 - k / 12) ** 0.8 * 255)])
         c = QColor(v >> 16 & 255, v >> 8 & 255, v & 255, alpha)
         if k >= 10:                         # keep the noise itself readable on the dark panel
-            c = QColor(58, 110, 150, alpha)
+            c = QColor(*NOISE, alpha)
         g.setColorAt(k / 12, c)
     return QBrush(g)
 
@@ -473,7 +444,7 @@ class SpectrumPlot(Tunable):
             f += step
         # tuned channel
         x0, x1 = self.edges()
-        p.fillRect(QRectF(x0, 0, max(2, x1 - x0), axis), QColor(255, 176, 58, 46))
+        p.fillRect(QRectF(x0, 0, max(2, x1 - x0), axis), tint(46))
         if self.avg is not None:
             ba, bb = self.view.bins()
             pk = to_pixels(self.peak + 200, ba, bb, w) - 200
@@ -525,6 +496,7 @@ class Waterfall(Tunable):
     def __init__(self, view):
         super().__init__(view)
         self.rows, self.img, self.key, self.floor, self.top = deque(maxlen=self.KEEP), None, None, -90.0, 0
+        self.speed, self.sums = "normal", None
 
     @staticmethod
     def pack(psd):
@@ -542,6 +514,23 @@ class Waterfall(Tunable):
         if b <= 0 or a >= row.shape[-1]:
             return np.zeros((*row.shape[:-1], w), np.uint8)
         return self.shade(to_pixels(row, a, b, w))
+
+    SLOW = 3                                # spectra in one row, when it moves slowly
+
+    def take(self, psd, lo, fs, floor, halves=None):
+        """One spectrum, as the speed asks: several in one row, one row, or a row for each half of it."""
+        if self.speed == "slow":
+            s = self.sums
+            if s and s[0] == (lo, fs):
+                s[1], s[2] = s[1] + psd, s[2] + 1
+            else:
+                s = self.sums = [(lo, fs), psd.copy(), 1]
+            if s[2] >= self.SLOW:
+                self.sums = None
+                self.feed(s[1] / s[2], lo, fs, floor)
+            return
+        for p in halves if self.speed == "fast" and halves else (psd,):
+            self.feed(p, lo, fs, floor)
 
     def feed(self, psd, lo, fs, floor):
         self.floor += (floor - self.floor) * (1.0 if not self.rows or self.rows[0][0] != lo else 0.1)
@@ -572,7 +561,7 @@ class Waterfall(Tunable):
             if self.top:
                 p.drawImage(QPoint(0, h - self.top), ring, QRect(0, 0, w, self.top))
         x = self.x_of(self.view.freq)
-        p.setPen(QPen(QColor(255, 176, 58, 150), 1))
+        p.setPen(QPen(tint(150), 1))
         p.drawLine(QPointF(x, 0), QPointF(x, 10))
 
 
@@ -857,7 +846,7 @@ class FreqLabel(QLabel):
         p.setFont(font(self.FULL_PX, mono=True, bold=True))
         lead = len(text) - len(text.lstrip("0."))
         for i, (x, w) in enumerate(self.cells()):
-            p.setPen(QColor("#30353e" if i < lead else "#8f672b" if i >= len(text) - 4 else AMBER))
+            p.setPen(QColor("#30353e") if i < lead else QColor(AMBER).darker(178) if i >= len(text) - 4 else QColor(AMBER))
             p.drawText(QRectF(x - 20, 0, w + 40, self.height()), Qt.AlignmentFlag.AlignCenter, text[i])
         p.end()
 
@@ -959,6 +948,12 @@ class MainWindow(QMainWindow):
         self.finding, self.ticks, self.walked = False, 0, False
         self.favs, self.on_star, self.before_favs = set(), False, None
         self.heard, self.was_open, self.sig_files = {}, False, None
+        self.setup, self.setup_at, self.elsewhere, self.extra = None, "SDR", None, []
+        self.done, self.touched, self.mouse, self.dimmed = deque(), time.time(), None, []        # answers from beside(); when you last did something; the screens dimmed since
+        self.painted = theme.NAME if theme.NAME != "Night" else "Amber"         # the colours the windows were built with
+        self.watch_sky = space.Watch()
+        self.alerts = alerts.Alerts(self, self.watch_sky)
+        theme.paint(settings.get("fall_colours", ""))
         self.passing = deque()              # answers for show_passing, from another thread
         self.notice, self.notice_ticks = "", 0
         self.setWindowTitle("SpectrumDeck")
@@ -978,6 +973,9 @@ class MainWindow(QMainWindow):
         self.banner.clicked.connect(self.banner.hide)
         self.banner.hide()
         self.told = 0, ""
+        self.iss_told = 0
+        if settings.pop("iss", True) is False:              # from before there were alerts
+            settings.setdefault("alerts", {}).setdefault("iss", 0)
         self.iss, self.iss_off = sats.IssWatch(), 0          # the station's passes, and the pass you clicked away
         self.iss_bar = QFrame(self)
         self.iss_bar.setObjectName("iss")
@@ -997,6 +995,20 @@ class MainWindow(QMainWindow):
         self.iss_x.setFixedWidth(34)
         self.iss_x.setStyleSheet("QPushButton { font-size:19px; padding:0 }")
         self.iss_bar.hide()
+        self.note_bar, self.note_text, self.note_until, self.note_do = QFrame(self), QPushButton(), 0, None
+        self.note_bar.setObjectName("iss")
+        self.note_bar.setStyleSheet(self.iss_bar.styleSheet())
+        row, x = QHBoxLayout(self.note_bar), QPushButton("×")
+        row.setContentsMargins(1, 1, 1, 1)
+        row.setSpacing(0)
+        for b, slot in ((self.note_text, self.open_alert), (x, self.note_bar.hide)):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _, f=slot: f())
+            row.addWidget(b)
+        x.setFixedWidth(34)
+        x.setStyleSheet("QPushButton { font-size:19px; padding:0 }")
+        self.note_bar.hide()
         self.picture, self.pictures = PictureCorner(self), deque()         # finished ones wait here to be saved
         self.engine.pictures.done = lambda p: self.pictures.append((self.engine.seen[0] if self.engine.seen else 0, self.engine.label, p))
         self.iss_clock = QTimer(self)
@@ -1010,10 +1022,23 @@ class MainWindow(QMainWindow):
         self.history.tidy()
         engine.wav.about = self.about
         self.guard = power.Guard(lambda: (engine.source, engine.radio_on))
+        self.guard.warn = settings.get("battery_warn", 3.4)
+        self.guard.meter.dropped = lambda: engine.dropped
+        self.guard.meter.logging = bool(settings.get("system_log"))
+        self.set_fall_speed()
+        self.watch_levels()
         self.guard.start()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(40)
+        self.slow = QTimer(self)                    # what only needs a look now and then
+        self.slow.timeout.connect(self.now_and_then)
+        self.slow.start(15000)
+        self.idle = QTimer(self)
+        self.idle.timeout.connect(self.rest)
+        self.idle.start(500)
+        QTimer.singleShot(1500, self.open_with)
+        veil(self, theme.NAME == "Night")
 
     # ---- layout ----
     def build(self):
@@ -1062,12 +1087,14 @@ class MainWindow(QMainWindow):
         whole.addWidget(self.pages, 1)
         self.setCentralWidget(frame)
         self.pages.addWidget(root)
-        outer = QHBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
+        page, outer = QVBoxLayout(root), QHBoxLayout()
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(6)
         outer.setSpacing(0)
+        page.addLayout(outer, 1)
 
         left = QVBoxLayout()
-        left.setContentsMargins(8, 8, 0, 8)
+        left.setContentsMargins(8, 8, 0, 0)
         left.setSpacing(6)
         self.pick = QComboBox()
         self.pick.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1086,20 +1113,9 @@ class MainWindow(QMainWindow):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.list.itemClicked.connect(self.clicked)
-        files = QGridLayout()
-        files.setSpacing(5)
-        for k, (text, slot) in enumerate((("Lists (L)", self.open_lists), ("Files (C)", self.open_recordings),
-                                          ("Edit (E)", self.edit_channel),
-                                          ("Keys (?)", self.help), ("SDR (O)", self.open_source), ("", self.open_spans))):
-            b = self.b_zoom = self.button(text, slot)           # the last one is Span
-            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # all equally wide
-            b.setStyleSheet("QPushButton { padding:6px 1px }")
-            files.addWidget(b, k // 3, k % 3)
-        self.b_zoom.setToolTip("How much of the band the spectrum shows")
         for w in (self.pick, self.search):
             left.addWidget(w)
         left.addWidget(self.list, 1)
-        left.addLayout(files)
         lw = QWidget()
         lw.setLayout(left)
         lw.setFixedWidth(312)
@@ -1181,6 +1197,10 @@ class MainWindow(QMainWindow):
 
         ctl = QHBoxLayout()
         ctl.setSpacing(6)
+        self.b_setup = self.button("Setup (⇧S)", self.open_setup)
+        self.b_setup.setToolTip("SDR, alerts, lists, files, logbook, propagation, guides and settings")
+        self.b_zoom = self.button("", self.open_spans)
+        self.b_zoom.setToolTip("How much of the band the spectrum shows")
         self.b_scan = self.button("Scan (Spc)", self.toggle_scan)
         self.b_scan.setCheckable(True)
         self.b_next = self.button("Next (N)", self.scan_next)
@@ -1195,8 +1215,8 @@ class MainWindow(QMainWindow):
         self.b_type.setToolTip("Type a frequency")
         self.b_sql = self.button("", self.open_squelch)
         self.b_sql.setToolTip("How strong a signal must be, in dB, before you hear it. [ and ] lower and raise it")
-        for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_width, self.b_gain, self.b_type, self.b_sql):
-            b.setFixedWidth(90)                     # all even, and they stay put when the words change
+        for b in (self.b_setup, self.b_zoom, self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_width, self.b_gain, self.b_type, self.b_sql):
+            b.setFixedWidth(103)                    # all even, and they stay put when the words change
             b.setStyleSheet("QPushButton { padding:6px 2px }")
             ctl.addWidget(b)
         self.b_gain.setToolTip("Gain in dB. Auto: the app sets it")
@@ -1204,9 +1224,8 @@ class MainWindow(QMainWindow):
         self.b_mute = self.mute_button()
         ctl.addWidget(self.b_mute)
         ctl.setContentsMargins(8, 0, 8, 8)
-        upper, rest = QHBoxLayout(), QVBoxLayout()  # the controls run under the spectrum and the meters, to the edge
+        upper = QHBoxLayout()
         upper.setSpacing(0)
-        rest.setSpacing(6)
         upper.addLayout(mid, 1)
         self.inst = Instruments(self)
         side = QWidget()                            # three buttons, then the meters
@@ -1223,9 +1242,8 @@ class MainWindow(QMainWindow):
         right.addLayout(pair)
         right.addWidget(self.inst, 1)
         upper.addWidget(side)
-        rest.addLayout(upper, 1)
-        rest.addLayout(ctl)
-        outer.addLayout(rest, 1)
+        outer.addLayout(upper, 1)
+        page.addLayout(ctl)                         # the controls run under everything, from edge to edge
         from .signals_ui import SignalsPage
         self.sig = SignalsPage(self)
         self.pages.addWidget(self.sig)
@@ -1280,6 +1298,10 @@ class MainWindow(QMainWindow):
     def reload(self, want=None):
         self.sig_files = self.stamp()
         self.lists, bad = ch.load_dir(self.folder)
+        for f, own in self.settings.get("own", {}).items():        # its file has no column for this
+            if own.get("skip") is not None:
+                for c in (c for v in self.lists.values() for c in v if round(c.freq) == int(f)):
+                    c.skip = own["skip"]
         if bad:
             self.say("Channel files: " + "; ".join(bad[:3]) + (f" and {len(bad) - 3} more" if len(bad) > 3 else ""), 250)
         if not self.lists:
@@ -1291,7 +1313,7 @@ class MainWindow(QMainWindow):
             self.menu[n] = v
             for g, members in ch.scan_lists(n, v).items():
                 self.menu[g if g not in self.menu else f"{g} ({n})"] = members
-        mine = [c for n, v in self.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v]
+        mine = [c for n, v in self.lists.items() if n not in self.out() for c in v]
         self.hints = hints.unlisted(mine)
         self.menu.setdefault(hints.LIST, [self.known(h) for h in self.hints])
         spare = {h.freq for h in self.hints}                            # a favourite that is only well known stays in the second row
@@ -1299,6 +1321,27 @@ class MainWindow(QMainWindow):
         self.pick.addItems(list(self.menu) + ([ALL] if len(self.lists) > 1 else []))       # favourites are copies, so All lists leaves them out
         names = [self.pick.itemText(i) for i in range(self.pick.count())]
         self.show_list(want if want in names else (names[0] if names else ""))
+
+    def out(self):
+        """The lists that All lists leaves out: the favourites, which are copies, and the ones you chose."""
+        return {ch.FAVS, *self.settings.get("not_in_all", [ch.FAR])}
+
+    def switch_all(self, name):
+        now = self.out() - {ch.FAVS}
+        self.settings["not_in_all"] = sorted(now - {name} if name in now else now | {name})
+        self.reload(self.pick.currentText())
+
+    def own(self, f):
+        """What you set for one frequency only: bw, sql and skip."""
+        return self.settings.get("own", {}).get(str(round(f)), {})
+
+    def set_own(self, f, **what):
+        every = self.settings.setdefault("own", {})
+        what = {k: v for k, v in what.items() if v is not None}
+        if what:
+            every[str(round(f))] = what
+        else:
+            every.pop(str(round(f)), None)
 
     def known(self, h):
         """A well-known frequency as a channel. The comment is what makes B open its tab, also from the list you add it to."""
@@ -1312,15 +1355,21 @@ class MainWindow(QMainWindow):
     def show_list(self, name):
         self.stop_scan()
         self.pick.setCurrentText(name)
-        self.chans = [c for n, v in self.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v] if name == ALL else list(self.menu.get(name, []))
+        self.chans = [c for n, v in self.lists.items() if n not in self.out() for c in v] if name == ALL else list(self.menu.get(name, []))
         self.chans_sorted = sorted(self.chans, key=lambda c: c.freq)
         self.plan = ch.plan_windows(self.chans, self.engine.fs)
         self.yours = hints.yours(self.mine, self.chans if name not in (hints.LIST, ch.FAVS) else ())
         self.near = {}
         self.b_fav.setChecked(name == ch.FAVS)
-        self.engine.watch = [(c.freq, ch.MODE_BW[c.mode], {"USB": 1, "LSB": -1}.get(c.mode, 0)) for c in self.chans]
+        self.watch_levels()
         self.match()
         self.fill()
+
+    def watch_levels(self):
+        """The channels whose strength the radio measures: this list, then the favourites when they give alerts."""
+        some = [c for c in self.lists.get(ch.FAVS, ()) if c.mode != "WFM"] if self.alerts.value("fav") else []
+        self.extra = some
+        self.engine.watch = [(c.freq, ch.MODE_BW[c.mode], {"USB": 1, "LSB": -1}.get(c.mode, 0)) for c in [*self.chans, *some]]
 
     def fill(self):
         words = self.search.text().lower().split()
@@ -1422,7 +1471,20 @@ class MainWindow(QMainWindow):
         self.current = i
         lo = next((lo for lo, group in self.plan if i in group), None)
         self.engine.tune(c.freq, c.mode, lo=lo, fresh=True)
+        self.use_own(c)
         self.reveal()
+
+    def use_own(self, c=None):
+        """A channel's own bandwidth and squelch, or the ones of Main again."""
+        own = self.own(c.freq) if c else {}
+        if own.get("bw"):
+            self.set_width(own["bw"])
+        old = self.lent
+        if own.get("sql") is not None:
+            self.lent = self.sql if old is None else old
+            self.set_sql(own["sql"], True)
+        elif old is not None:
+            self.set_sql(old)
 
     @staticmethod
     def reach():
@@ -1443,6 +1505,8 @@ class MainWindow(QMainWindow):
             self.say(f"This SDR covers {self.reach()}.")
             return
         self.engine.tune(f, mode or self.engine.mode)
+        if self.lent is not None:
+            self.use_own()
         self.current = None
         self.match()
         self.reveal()
@@ -1474,6 +1538,7 @@ class MainWindow(QMainWindow):
             self.stop_scan()
             self.current = i
             self.engine.tune(near.freq, near.mode, fresh=True)
+            self.use_own(near)
             self.reveal()
             return
         grid = 100e3 if self.engine.mode == "WFM" else (100 if self.engine.mode in ("DSB", "USB", "LSB") else
@@ -1745,7 +1810,11 @@ class MainWindow(QMainWindow):
         else:
             self.pop(self.b_gain, self.gain_menu())
 
-    def set_sql(self, v):
+    lent = None                             # Main's own squelch, while a channel uses another
+
+    def set_sql(self, v, lent=False):
+        if not lent:
+            self.lent = None
         self.sql = int(min(max(v, 0), 30))
         self.engine.squelch.threshold = float(self.sql)
         self.b_sql.setText(f"Squelch {self.sql} (;)" if self.sql else "Squelch off (;)")
@@ -1788,6 +1857,8 @@ class MainWindow(QMainWindow):
             self.b_scan.setChecked(False)
             self.say("The radio is off. Press P to turn it on.")
             return
+        if self.lent is not None:
+            self.use_own()
         self.engine.start_scan(self.plan, self.chans)
 
     def stop_scan(self):
@@ -1813,22 +1884,37 @@ class MainWindow(QMainWindow):
     def edit_channel(self):
         self.stop_scan()
         c = self.chan()
-        if c and not c.path:                        # a well-known one: it can only be added to a list
+        if c and c.path:
+            self.open_setup("Lists", "Edit")
+        elif c:                                     # a well-known one: it can only be added to a list
             self.save_channel()
-        elif c:
-            dialogs.ChannelBox(self, c, True).exec()
         else:
             self.say("This frequency is not in the list. Press S to save it.")
 
+    def open_setup(self, page=None, part=None):
+        """The Setup window, on a page, or where you last were."""
+        from .setup import SetupBox
+        if self.setup:
+            self.setup.show_page(page or self.setup_at, part)
+            return
+        if page == "Lists":
+            self.stop_scan()
+        self.setup = SetupBox(self, page or self.setup_at, part)
+        try:
+            self.setup.exec()
+        finally:
+            box, self.setup = self.setup, None
+            self.setup_at, self.touched = box.side.now, time.time()
+            box.deleteLater()
+
     def open_lists(self):
-        self.stop_scan()
-        dialogs.ListsBox(self).exec()
+        self.open_setup("Lists", "Channels")
 
     def open_recordings(self):
-        dialogs.RecordingsBox(self).exec()
+        self.open_setup("Files")
 
     def open_source(self):
-        dialogs.pick_source(self)
+        self.open_setup("SDR")
 
     def open_signals(self):
         self.stop_scan()
@@ -1874,7 +1960,12 @@ class MainWindow(QMainWindow):
 
     def show_iss(self):
         """A small line while the space station is about to pass over, or does."""
-        say = self.iss.look(self.sig.shown_place()) if self.settings.get("iss", True) else None
+        lead = self.alerts.value("iss")
+        self.iss.SOON = lead * 60
+        say = self.iss.look(self.sig.shown_place()) if lead else None
+        if say and say[0] != self.iss_told:
+            self.iss_told = say[0]
+            self.alerts.log.add("iss", say[1])
         if not say or say[0] == self.iss_off:
             self.iss_bar.hide()
             return
@@ -1883,9 +1974,9 @@ class MainWindow(QMainWindow):
         self.iss_bar.move(self.iss_place(self.iss_bar.width()))
         if self.iss_bar.isHidden():
             self.iss_bar.show()
-            self.iss_bar.raise_()
+            self.lift(self.iss_bar)
         if self.banner.isVisible():                     # a battery warning goes on top
-            self.banner.raise_()
+            self.lift(self.banner)
 
     def show_picture(self):
         """A picture coming in as sound, small, in the corner of the waterfall. Whole ones are saved."""
@@ -1926,7 +2017,8 @@ class MainWindow(QMainWindow):
         self.iss_bar.hide()
 
     def switch_iss(self):
-        on = self.settings["iss"] = not self.settings.get("iss", True)
+        on = not self.alerts.value("iss")
+        self.alerts.put("iss", 10 if on else 0)
         self.sig.tell(f"Messages about the ISS passing over are {'on' if on else 'off'}. Press I to change that.", 6)
         self.show_iss()
 
@@ -1947,7 +2039,12 @@ class MainWindow(QMainWindow):
             self.banner.setText(f"{text}   (click to hide)")
             self.banner.setStyleSheet(f"QPushButton {{ background:{'#c8372d' if level == 2 else AMBER}; color:{'#ffffff' if level == 2 else '#15171b'}; font-weight:bold; border:0 }}")
             self.banner.setGeometry(0, self.pages.y(), self.width(), 40)       # below the tabs, so they still work
-            self.banner.raise_()
+            self.lift(self.banner)
+            if text != self.warned:
+                self.warned = text
+                self.alerts.log.add("battery", text)
+
+    warned = ""
 
     def toggle_power(self):
         on = not self.engine.radio_on
@@ -2006,6 +2103,18 @@ class MainWindow(QMainWindow):
             h["on"] += min(1.0, t - h["t"]) if self.was_open == key else 0
             h["t"], h["best"], h["sum"], h["frames"] = t, max(h["best"], fr["snr"]), h["sum"] + fr["snr"], h["frames"] + 1
         self.was_open = key if live else False
+
+    def watch_favs(self, fr):
+        """Alerts for favourites: only the ones on the screen, or that a scan comes by."""
+        a, b = self.view.range()
+        n, scan = len(self.chans), bool(self.engine.scan)
+        seen = {}
+        for i, snr in fr["near"].items():
+            c = self.extra[i - n] if n <= i < n + len(self.extra) else None
+            if c and (scan or a <= c.freq <= b):
+                seen[c.freq, c.name] = snr
+        for kind, text, f in self.alerts.favourites(seen, self.engine.squelch.threshold or 6, fr["freq"], time.time()):
+            self.alert(kind, text, f)
 
     def remember(self, all_of_it=False):
         """Pass what every tab has heard on to the history."""
@@ -2084,7 +2193,201 @@ class MainWindow(QMainWindow):
             self.say(f"Found {len(found)} FM stations.")
 
     def help(self):
-        dialogs.KeysBox(self, HELP).exec()
+        self.open_setup("Keys")
+
+    # ---- alerts, and what the app does by itself ----
+    def alert(self, kind, text, do=None):
+        """A message over the app, whichever tab is open. do: what a click on it opens."""
+        self.alerts.log.add(kind, text)
+        stay = self.settings.get("alert_stay", 30)
+        self.note_until, self.note_do = time.time() + stay if stay else 0, do
+        self.note_text.setText(text)
+        self.note_bar.adjustSize()
+        self.note_bar.resize(min(self.note_bar.width(), self.width() - 40), self.note_bar.height())
+        self.note_bar.move((self.width() - self.note_bar.width()) // 2, self.height() - 104)     # over the waterfall or the end of a table, clear of the ISS line
+        self.note_bar.show()
+        self.lift(self.note_bar)
+        if self.settings.get("alert_beep") and not self.engine.quiet:
+            self.beep()
+
+    def lift(self, w):
+        """To the front, but for the Night theme, which goes over everything."""
+        w.raise_()
+        veil(self, theme.NAME == "Night")
+
+    def beep(self):
+        path = os.path.join(os.path.dirname(power.LOG), "beep.wav")
+        try:
+            if not os.path.exists(path):
+                import wave
+                t = np.arange(int(48000 * 0.34)) / 48000
+                sound = np.sin(2 * np.pi * np.where(t < 0.17, 880, 1174) * t) * np.minimum(1, np.minimum(t, 0.34 - t) * 60) * 9000
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with wave.open(path, "wb") as f:
+                    f.setnchannels(1)
+                    f.setsampwidth(2)
+                    f.setframerate(48000)
+                    f.writeframes(sound.astype("<i2").tobytes())
+        except OSError:
+            return
+        dialogs.start("pw-play", path) or dialogs.start("paplay", path)
+
+    def open_alert(self):
+        do = self.note_do
+        self.note_bar.hide()
+        if isinstance(do, float):
+            c = next((c for c in self.lists.get(ch.FAVS, ()) if c.freq == do), None)
+            self.go_tab(None)
+            self.tune_free(do, c.mode if c else None)
+        elif do == "passes":
+            self.go_tab(10)
+        elif do in ("ADS-B", "AIS"):
+            self.go_tab(6 if do == "ADS-B" else 8)
+        elif do in ("Propagation", "Weather"):
+            self.open_setup("Propagation", "Now" if do == "Propagation" else do)
+
+    def now_and_then(self):
+        """Every 15 seconds: alerts, and backups and old files when they are due."""
+        for kind, text, do in self.alerts.look():
+            self.alert(kind, text, do)
+        if backup.due(self.settings) and not self.engine.wav.on and not self.engine.iq.on and not self.engine.wx.on:
+            self.back_up(True)
+        day = history.day(time.time())
+        if getattr(self, "tidied", "") != day:
+            self.tidied = day
+            self.tidy_raw()
+        if self.settings.get("check_new") and time.time() - self.settings.get("checked_new", 0) > self.settings["check_new"] * 86400:
+            from .setup import newest
+            self.settings["checked_new"] = time.time()
+            self.beside(newest, lambda words: self.say(words, 300) if " is out" in words else None)
+
+    def tidy_raw(self):
+        """Delete the raw signals that are older than you want to keep them."""
+        for p in record.old_raw(self.settings.get("raw_days", 0)):
+            for x in record.parts(p):
+                try:
+                    os.remove(x)
+                except OSError:
+                    pass
+
+    def beside(self, work, then):
+        """Do something slow on another thread, and hand what it gives to `then` on this one."""
+        threading.Thread(target=lambda: self.done.append((then, work())), daemon=True).start()
+
+    making = False
+
+    def back_up(self, auto=False, done=None):
+        """Make a backup beside the app. done gets what to tell. False when one is being made already."""
+        if self.making:
+            return False
+        self.making = True
+        s = self.settings
+        if auto:
+            s["backup_last"] = time.time()              # also when it fails, so that it doesn't try all the time
+        self.keep_settings()
+        frozen, extra, to, keep = dict(s), tuple(s.get("backup_also", ["history"])), backup.folder(s), s.get("backup_keep", 5)
+
+        def work():
+            try:
+                path = backup.make(self.folder, frozen, self.history.path, to, extra, auto)
+                if auto:
+                    backup.tidy(to, keep)
+                return f"Backed up to {path}"
+            except (OSError, ValueError, history.sqlite3.Error) as e:
+                return f"The backup wasn't made: {getattr(e, 'strerror', None) or e}"
+
+        def told(words):
+            self.making = False
+            if done:
+                done(words)
+            elif "wasn't" in words:
+                self.say(words, 300)
+        self.beside(work, told)
+        return True
+
+    def put_back(self, path, done):
+        """Save everything as it is now, then put a backup back."""
+        def go(words):
+            if "wasn't" in words:
+                done(f"Nothing was restored, because what you have now couldn't be saved first. {words}")
+                return
+            try:
+                got = backup.restore(path, self.folder, self.history)
+            except (OSError, ValueError, KeyError) as e:
+                self.reload(self.pick.currentText())
+                done(f"Not restored: {e}")
+                return
+            self.settings.update({k: v for k, v in got.items() if k not in ("place", "source", "sdrs", "backup_to", "backup_last")})      # where you are and what is plugged in stay as they are
+            self.reload(self.pick.currentText())
+            self.save_settings()
+            done("Restored. The lists and comments are back now, and the settings when the app starts again. What you had is the newest backup.")
+        if not self.back_up(done=go):
+            done("A backup is being made. Try again in a moment.")
+
+    def set_fall_speed(self):
+        how = self.settings.get("fall_speed", "normal")
+        for f in (self.fall, self.sig.fall):
+            f.speed, f.sums = how, None
+        self.engine.fine = how == "fast"
+
+    def repaint_falls(self, name):
+        """Other waterfall colours, also for what is on it already."""
+        theme.paint(name)
+        for f in (self.fall, self.sig.fall):
+            f.key = None
+        for w in (self.plot, self.sig.plot, self.fall, self.sig.fall):
+            w.update()
+
+    def open_with(self):
+        """What you want to start with. The last channel is there already."""
+        how = self.settings.get("opens", "last")
+        if how == "fav" and self.lists.get(ch.FAVS):
+            self.show_list(ch.FAVS)
+            if self.order:
+                self.go(self.first())
+        elif how == "scan" and self.engine.radio_on:
+            self.toggle_scan()
+            self.b_scan.setChecked(bool(self.engine.scan))
+
+    DIM_AFTER = 300                         # seconds
+
+    def rest(self):
+        """Twice a second: dim the screen, or switch the radio off, when nothing has happened for a while."""
+        now, at, e = time.time(), QCursor.pos(), self.engine
+        if at != self.mouse:
+            self.mouse, self.touched = at, now
+        quiet = now - self.touched
+        if self.dimmed and quiet < 1:
+            self.light_up()
+        elif not self.dimmed and quiet > self.DIM_AFTER and self.settings.get("dim", True):
+            self.dimmed = [(d, v) for d, v, _ in system.screens() if v > 1]
+            for d, _ in self.dimmed:
+                system.light(d, 1)
+            self.dimmed = self.dimmed or [("", 0)]      # nothing to dim: look again after the next key
+        busy = self.pages.currentIndex() or e.scan or e.wav.on or e.iq.on or e.wx.on or self.finding or (self.inst.fr and self.inst.fr["open"])
+        if busy:
+            self.active = now
+        limit = self.settings.get("idle_off", 0) * 60
+        if limit and e.radio_on and quiet > limit and now - max(self.active, self.touched) > limit:
+            self.toggle_power()
+            self.active = now
+            self.say(f"The radio went off after {limit // 60} minutes without a signal. Press P to turn it on.", 1500)
+
+    active = 0.0
+
+    def light_up(self):
+        now = {d: v for d, v, _ in system.screens()}
+        for d, v in self.dimmed:
+            if now.get(d) == 1:                         # unless you changed it yourself
+                system.light(d, v)
+        self.dimmed = []
+
+    def keep_settings(self):
+        """What is on now, for the settings file and for backups."""
+        e = self.engine
+        self.settings.update(source=e.source, list=self.pick.currentText(), freq=e.freq, mode=e.mode, volume=self.vol.value() / 100,
+                             squelch=self.sql if self.lent is None else self.lent, gain_mode=e.gain_mode, gain=e.gain, rate=e.fs)
+
 
     def say(self, text, ticks=120):
         self.notice, self.notice_ticks = text, ticks
@@ -2110,10 +2413,13 @@ class MainWindow(QMainWindow):
             psd = last["psd"] + self.level[1]           # for the picture only
             plot.feed(psd, last["floor"])
             plot.rds = last.get("rds") or morse_line(last.get("morse"))
-            fall.feed(psd, last["lo"], last["fs"], last["floor"])
+            halves = last.get("halves")
+            fall.take(psd, last["lo"], last["fs"], last["floor"], halves and [h + self.level[1] for h in halves])
             self.inst.feed(last)
             self.sig.voice_frame(last)
             self.note_heard(last)
+            if self.extra and page is self:
+                self.watch_favs(last)
         if page is self and e.scan and e.scan["i"] is not None and e.scan["i"] != self.current:
             self.current = e.scan["i"]
             self.reveal()
@@ -2133,6 +2439,14 @@ class MainWindow(QMainWindow):
             c = self.chan()
             e.label = c.name if c and abs(c.freq - e.freq) < 1 else "Manual"
         self.labels(last)
+        while self.done:
+            then, got = self.done.popleft()
+            try:
+                then(got)
+            except RuntimeError:                        # the window that asked is closed
+                pass
+        if self.note_until and time.time() > self.note_until and self.note_bar.isVisible():
+            self.note_bar.hide()
         self.beat = (getattr(self, "beat", 0) + 1) % 50
         if not self.beat:
             self.watch_files()
@@ -2212,8 +2526,15 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, ev):
         k, t = ev.key(), ev.text()
         K = Qt.Key
+        self.touched = time.time()
         if self.finding:
             return
+        if ev.modifiers() & Qt.KeyboardModifier.ShiftModifier and K.Key_A <= k <= K.Key_Z and (self.pages.currentIndex() or not self.search.hasFocus()):
+            from .setup import SHIFTED
+            page = SHIFTED.get(chr(k))
+            if (page or k == K.Key_S) and not ev.isAutoRepeat():
+                self.open_setup(page)
+                return
         if K.Key_F1 <= k <= K.Key_F12:              # works from every tab, and while you type in the search box
             if not ev.isAutoRepeat():
                 self.go_tab(TABS[k - K.Key_F1 + 2][1])
@@ -2351,13 +2672,14 @@ class MainWindow(QMainWindow):
     def closeEvent(self, ev):
         e = self.engine
         self.guard.halt.set()
-        self.iss_clock.stop()
+        for t in (self.iss_clock, self.slow, self.idle):
+            t.stop()
+        self.light_up()
         self.remember(True)
         self.history.close()
         self.sig.close_page()
         self.sig.gps.close()
         self.sig.map.stop()
         self.stop_records()
-        self.settings.update(source=e.source, list=self.pick.currentText(), freq=e.freq, mode=e.mode, volume=self.vol.value() / 100,
-                             squelch=self.sql, gain_mode=e.gain_mode, gain=e.gain, rate=e.fs)
+        self.keep_settings()
         super().closeEvent(ev)

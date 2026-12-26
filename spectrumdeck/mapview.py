@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QWidget
 
 from . import maps, routes, shapes
 from .dialogs import Box, KeyButton, fill, table
+from .theme import AMBER, DIM, PANEL
 
 TILE = 512
 SEA, LAND, GREEN, TOWN, LINE = "#152433", "#23272e", "#25302a", "#2a2e36", "#5a5268"
@@ -648,8 +649,8 @@ class RouteBox(Box):
             x.setTextFormat(Qt.TextFormat.PlainText)            # names come from strangers
             x.setAlignment(Qt.AlignmentFlag.AlignCenter)
             x.setWordWrap(True)
-        self.head.setStyleSheet("font-size:18px; font-weight:600; color:#ffb03a")
-        self.info.setStyleSheet("font-size:14px; color:#9aa0ab")
+        self.head.setStyleSheet(f"font-size:18px; font-weight:600; color:{AMBER}")
+        self.info.setStyleSheet(f"font-size:14px; color:{DIM}")
         self.name, self.map = name, RouteMap(win)
         self.state.setStyleSheet("font-size:16px")
         self.v.addWidget(self.head)
@@ -739,7 +740,7 @@ class TrackBox(Box):
         head = QLabel(name)
         head.setTextFormat(Qt.TextFormat.PlainText)             # names come from strangers
         head.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        head.setStyleSheet("font-size:18px; font-weight:600; color:#ffb03a")
+        head.setStyleSheet(f"font-size:18px; font-weight:600; color:{AMBER}")
         self.map = RouteMap(win)
         self.map.mark, self.map.empty = win.sig.map.mark, "It hasn't sent its position yet"
         self.v.addWidget(head)
