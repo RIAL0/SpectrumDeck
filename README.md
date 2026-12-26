@@ -4,7 +4,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 32 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+**New here? Read the [user guide (PDF, 32 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
 ![The main screen, with made-up signals](screenshot.png)
 
