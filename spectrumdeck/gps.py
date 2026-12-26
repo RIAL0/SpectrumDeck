@@ -305,7 +305,18 @@ class Gps(Source):
 
     def details(self, key):
         r = dict(zip(self.keys(), self.rows())).get(key)
-        return list(zip(self.columns, r)) if r else []
+        if not r:
+            return []
+        out = dict(zip(self.columns, r))
+        with self.lock:
+            s = next((s for s in self.satellites() if (s["system"], s["n"]) == key), {})
+        db, el = s.get("db"), s.get("el")
+        if db:
+            out["Signal"] = f"{db} dB, {'strong' if db >= 40 else 'good' if db >= 30 else 'weak'}"
+        if el is not None:
+            out["Height above horizon"] = f"{el}°, " + ("nearly overhead" if el >= 70 else "high" if el >= 40 else "low" if el >= 15 else "near the horizon")
+        out["Used for position"] = "yes" if s.get("used") else "no"
+        return list(out.items())
 
     def facts(self):
         """[(label, value)] for the panel."""

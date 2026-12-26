@@ -4,7 +4,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 30 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+**New here? Read the [user guide (PDF, 32 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
 ![The main screen, with made-up signals](screenshot.png)
 
@@ -121,15 +121,16 @@ A CPS file also adds the radio's own scan lists as "Scan 1", "Scan 2" and so on,
 
 Lists included:
 
-The lists are for Melbourne and Victoria, Australia. Elsewhere, import your own. No frequency is in two lists.
+The lists are for Melbourne and Victoria, Australia, and one is for the rest of the country. Elsewhere, import your own. No frequency is in two of the Victorian lists.
 
-- `00 SpectrumDeck list.csv`: two-way radio, airband, marine, CB and amateur repeaters, in radio CPS format, trimmed for listening. Channels that only carry data are removed, duplicates merged, marine 68, 69, 71 and 74 added.
+- `00 SpectrumDeck list.csv`: two-way radio, airband, marine, CB and amateur repeaters, in radio CPS format, trimmed for listening. Channels that only carry data are removed, duplicates merged, marine 68, 69, 71 and 74 added. Also rail, community radio, amateur calling channels and FM satellites. An optional last column, Comment, says what a channel is.
 - `05 Additional channels.csv`: long wave navigation beacons, AM radio in Victoria and further away, and short wave. Beacons send a slow Morse identifier. Scans pass over the "band start" markers.
 - `10 Melbourne FM.csv`: 33 stations from Wikipedia's Melbourne list. Find FM (in Lists) writes what your antenna actually picks up to its own list.
 - `15 CFA fireground.csv`: 14 analogue fireground channels around Melbourne, from RadioReference. They are short range, only busy at an incident, and may have been retired.
 - `20 More HF channels.csv`: more Melbourne AM, RNZ Pacific, VKS737, HF aircraft, marine distress, time signals, amateur voice. Shortwave users change frequency with the time of day and season. The aircraft entries come from an old list, and those marked "not verified" have no current source.
 - `30 Signals.csv`: LoRa, APRS, sub-GHz, ADS-B, ACARS, AIS, Wi-Fi and Bluetooth frequencies. On one of these, `B` opens the matching decoder. Scans pass over them.
 - `40 Finder.csv`: the frequencies of the Finder tab, for listening by hand. The comment says which ones are not confirmed for Australia or come from hobby sources.
+- `50 Rest of Australia.csv`: airband and amateur repeaters in every other state and territory, about 550 channels, each state in groups of its own. They are out of reach from Victoria, so All lists, the ATC scan and the names of signals leave them out. Open the list, or pick a group in the ATC menu, to use them.
 
 ## Tabs
 
@@ -142,11 +143,11 @@ The row at the top switches between the main screen and the tabs below. Each tab
 | Wi-Fi, Monitor mode | a USB Wi-Fi adapter whose driver supports it | also the devices on each network (listed first), what networks they look for, the names of hidden networks when a device joins one, frame counts, Wi-Fi generation, load, uptime. Record capture (`R`) saves what it hears for Wireshark |
 | Bluetooth | built-in Bluetooth, a USB adapter's own, or both together | devices: what they probably are, maker, signal, address type, services, beacon and battery data |
 | LoRa mesh | the AIO v2's SX1262, plus the SDR for the waterfall | Meshtastic (ANZ) and MeshCore (Victoria and other Australian settings) packets. Messages on Meshtastic's default channel and MeshCore's Public channel are readable, and so are MeshCore adverts. They stay in the list after you close the app |
-| APRS | SDR and `multimon-ng` | packets on 145.175 MHz, or from the space station on 145.825 MHz while it passes over, with positions and messages. They stay in the list after you close the app |
+| APRS | SDR and `multimon-ng` | packets on 145.175 MHz, or from the space station and other satellites on 145.825 MHz while they pass over. The Message column says in plain words what each one holds: a message, a comment, the weather or a speed. Stations that send their position are on the map. `D`, Enter or a double-click shows everything, with the packet as it was sent. They stay in the list after you close the app |
 | Sub-GHz | SDR and `rtl_433` | sensors, remotes, meters around 315, 433, 868 and 915 MHz. Signals `rtl_433` doesn't know are listed too, with their timing and, where possible, their bits. A constant stream of meaningless pieces, such as from a mobile network next to the band, goes into one line, "Probably interference". Car remotes with a long wake-up signal are recognised as such, without the make Decodes a 1.2 MHz window; drag, or Left / Right, moves it |
 | Finder | SDR, `rtl_433` | names and decodes weather balloons, distress beacons, pager transmitters, tyre sensors, and power, gas and water meters. See below |
 | Band sweep | the SDR stepping across a band wider than it can see at once, or `hackrf_sweep` above 1766 MHz | a whole band, and a list that follows each signal: strength now and at best, width, how often it is on air, its pattern (steady, comes and goes), when it was heard, what is normally there in Australia, and its name if it is in your lists. Five or more steady signals at one even spacing are marked as probable interference, because the uConsole's own electronics look like that. Signals that stop stay in the list. Double-click one to listen. Enter opens the details of the picked one, and closes them |
-| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, the flag of the airline's country (or of the country the aircraft is registered in, when it has no known airline), the airline's logo, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `P` shows a photo of the picked aircraft, and `M` its route on a map. See Flight routes and Aircraft photos below |
+| ADS-B | SDR at 1090 MHz | aircraft: flight, from and to, the flag of the airline's country (or of the country the aircraft is registered in, when it has no known airline), the airline's logo, airline, registration (Australian aircraft), altitude in metres, speed in km/h, heading, squawk, and a map of positions. `D` shows a photo and facts of the picked aircraft, and `M` its route on a map. See Flight routes and Details below |
 | ADS-B, Show ACARS | SDR around 131.6 and 137 MHz, `acarsdec`, `dumpvdl2` | text messages between aircraft and their companies. One SDR can't hear these and 1090 MHz at once, so the button switches between them |
 | ATC | SDR | scans the airband voice channels in your lists, plays them and logs each transmission. Moves on from anything that lasts over 30 s, and passes over steady signals without a voice (usually interference from electronics) for 5 minutes at a time. A green speaker marks the transmission you are hearing. Each row also shows the place, what the channel is used for, how many times it was heard, and the pause before the transmission. |
 | AIS | SDR at 162 MHz | ships: name, type, speed, course, destination, and a map of positions |
@@ -214,6 +215,10 @@ There is no official public list of these frequencies for Australia. The balloon
 
 ![The Finder tab, with made-up signals](screenshot-finder.png)
 
+### Aircraft on the map
+
+An aircraft that sends nothing for two minutes leaves the map. It stays in the list for ten.
+
 ### Flight routes
 
 Aircraft don't send where they come from or go to. Get routes, in the ADS-B tab, downloads a list of over 600,000 flights (about 6 MB, with the airline logos about 9 MB, from [Virtual Radar Server's standing data](https://github.com/vradarserver/standing-data), public domain). After that it works without internet, and nobody learns which aircraft you hear. Hobbyists collect the list, so some flights are missing or out of date. A flight with stops shows its first and last airport in the table, and the stops in the details. Flight names that end in letters often aren't the ticket number, and many of those are not in the list.
@@ -241,15 +246,26 @@ Small pictures in the lists show at a glance what you hear. They are for the scr
 | ATC | tower, radar, weather, pilots among themselves (CTAF), and red for the emergency frequency | the channel's name in your list |
 | Sub-GHz | thermometer, weather, remote, car (tyre sensor), doorbell, alarm, meters and others | the device's name and what it measures |
 
-The flags come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence) and nearly all the icons from [Lucide](https://lucide.dev) (ISC licence). They come with the app. The countries of airlines and ships come from [Wikidata](https://www.wikidata.org) (CC0), and the borders that tell where a receiver is from [Natural Earth](https://www.naturalearthdata.com) (public domain). The types of Australian aircraft are worked out from the [Civil Aviation Safety Authority](https://www.casa.gov.au)'s aircraft register ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)): only the registration, class and model come with the app, no owners.
+The flags come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence) and nearly all the icons from [Lucide](https://lucide.dev) (ISC licence). They come with the app. The countries of airlines and ships come from [Wikidata](https://www.wikidata.org) (CC0), and the borders that tell where a receiver is from [Natural Earth](https://www.naturalearthdata.com) (public domain). The types of Australian aircraft are worked out from the [Civil Aviation Safety Authority](https://www.casa.gov.au)'s aircraft register ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)): only the registration, class, maker, model, engine and year come with the app, no owners.
 
 Aircraft and ships have the same drawings on the map. An aircraft of unknown type is a normal plane there, and a ship of unknown type is a dot.
 
 The Logo column appears once you have pressed Get routes or Update routes, which also downloads the logos of over 200 airlines from [Soaring Symbols](https://github.com/soaring-symbols/soaring-symbols). They then work without internet. The logos are trademarks of the airlines. They only help you tell flights apart, are not in this repository, and are not covered by its licence. Drawing them needs the package `qt6-svg-plugins`, which most systems with Qt 6 already have.
 
-### Aircraft photos
+### Details of an aircraft, ship or satellite
 
-Pick an aircraft in the ADS-B tab and press Photo, or `P`. A small photo of it comes from [Airport-Data.com](https://airport-data.com), where plane spotters share their pictures, with the photographer's name. Full size opens the photo's own page in your browser. This needs internet, and some aircraft have no photo there. The app asks only when you press the button, because the site then sees which aircraft you look at. The photo isn't saved.
+Pick one and press Details (`D`), or click the box on the right. The window shows a picture, a small map, facts, how many times you have detected it, and what it is doing now. Click the picture (`P`) or the map (`M`) to see it large; for an aircraft the map is its route. In the other tabs Details shows the same as the box, larger. `T` adds your comment.
+
+The pictures and facts need internet, and the app asks only when you open the window, because the site then sees what you look at. Nothing is saved. They come from:
+
+| What | Source |
+|---|---|
+| Aircraft photo | [Airport-Data.com](https://airport-data.com), where plane spotters share their pictures. The photographer is named |
+| Aircraft facts | the [Civil Aviation Safety Authority](https://www.casa.gov.au)'s register for Australian aircraft (comes with the app), and [adsbdb](https://www.adsbdb.com) for the others |
+| Ships | [Wikidata](https://www.wikidata.org) and [Wikimedia Commons](https://commons.wikimedia.org). Mostly larger ships are in there |
+| Satellites | [SatNOGS DB](https://db.satnogs.org) (CC BY-SA 4.0), then Wikidata and Wikimedia Commons |
+
+An aircraft that sends nothing for two minutes leaves the map, and the list after ten.
 
 ### Int.Rdo: internet radio
 
@@ -276,11 +292,11 @@ This tab needs an internet connection, but no SDR and no antenna. `S` changes be
 
 **More** opens other places to listen in your browser: LiveATC, the Moorabbin Airport channels from Tristar Aviation, Broadcastify, WebSDR and DXZone's catalogue. LiveATC and Broadcastify don't allow other apps to play their sound. **More** also has Hide your place on the map.
 
-Volume and mute are in a box under the details, here and in the ATC and APRS tabs. It is one volume for the whole app, the same as on Main.
+Volume and mute are in a box under the details, here and in the ATC tab. It is one volume for the whole app, the same as on Main.
 
 ### Offline maps
 
-The ADS-B, AIS, GPS, Satellites and Int.Rdo tabs have a map. Press Maps on it, pick a place and an area, press Check size, then Download. After that the map needs no internet. Download as many areas as you like; the most detailed one is used wherever it reaches.
+The ADS-B, AIS, APRS, GPS, Satellites and Int.Rdo tabs have a map. Press Maps on it, pick a place and an area, press Check size, then Download. After that the map needs no internet. Download as many areas as you like; the most detailed one is used wherever it reaches.
 
 | Area | Detail | Size around Melbourne |
 |---|---|---|
@@ -310,6 +326,10 @@ The map opens on the listed city nearest to you, never on your own position. Pre
 
 In the sky view, the edge is the horizon and the middle is straight up, with north at the top and east on the right. Orange satellites are in sunlight, grey ones in the Earth's shadow. "Visible now" means sunlit, over 10° up, and dark where you are; many are still too faint to see. Click a satellite or a row for its passes and frequencies. Double-click a row to tune to it, corrected for Doppler shift at that moment. The correction does not follow it afterwards.
 
+**Signals** (`S`) lists everything the picked satellite sends, by kind: voice, APRS, Morse beacon, pictures, telemetry or navigation, and what the app can do with each. Enter opens the tab that suits it. Pictures (weather satellites and SSTV) and most telemetry can only be heard or seen on the spectrum.
+
+A small message at the bottom of the screen tells you from 10 minutes before the space station passes over, when it gets at least 10° high. Click it to open this tab with the ISS picked, or press its × to hide it for that pass. `I` in this tab switches these messages off and on. It needs your position, which stays on the uConsole.
+
 **Monitor mode** listens to every Wi-Fi frame on 35 channels in turn, longer on the busy ones. An orange banner shows that it is on, with live counts. Pick a network or device to stay on its channel. A hidden network's name is filled in when one of its own devices joins while this is listening, and stays filled in on the normal list until SpectrumDeck closes. "Same box as" is a guess from the address. It never transmits. It keeps only addresses, names and counts, not the contents, unless you press Record capture. While it is on, the USB adapter is off normal Wi-Fi; the built-in adapter keeps your connection. With several USB adapters it takes the one picked in the menu, or the AC1200 first, and never one that is carrying your connection. It needs administrator rights, so the system asks for your password if `sudo` does. Turning it off, leaving the tab or closing the app puts the adapter back.
 
 **Record capture** (`R`) saves every frame monitor mode hears to a `.pcap` file in `Documents/SpectrumDeck/Captures`, for Wireshark. It is grey while monitor mode is off. Press it again to stop; leaving the tab or turning monitor mode off ends the file too. Most contents are encrypted, but what is sent on open networks can be read, and the file holds the addresses of other people's devices. Only you can open the file on this computer, so don't pass it on.
@@ -318,9 +338,20 @@ An antenna matters for ADS-B (6.5 cm quarter wave) and AIS (46 cm). Aircraft and
 
 Save table writes a CSV of the list you see, to a new file each time. A 2.4 or 5 GHz spectrum needs a HackRF. The LoRa radio is driven over GPIO (18 to 21 and 24 to 26), so no SPI overlay is needed; close meshtasticd first.
 
+### Pictures from space
+
+![A picture coming in on Main. The picture is made up](screenshot-pictures.png)
+
+The space station, some small satellites and radio amateurs send pictures as sound (SSTV). Tune to one on Main in FM, USB or LSB, and the picture appears line by line in the corner of the waterfall. Press Enter, or click it, to see it large. It is saved as PNG in `~/Documents/SpectrumDeck/Pictures`, and listed under Files (`C`). Squelch and mute don't matter.
+
+- For a satellite, pick it in the Satellites tab, press Signals (`S`) and open "Pictures (SSTV)". SpectrumDeck then follows its drift in frequency while it passes. The Reception box shows by how much.
+- It knows Robot 36 and 72, Martin 1 and 2, Scottie 1, 2 and DX, and PD 50 to 290. If the beginning was missed, it finds the format from the rest, which takes about 9 seconds.
+- Tested with made-up signals only so far: every format, with noise, and Robot 36 over a whole pass with its drift. Not yet with a real one.
+- The space station only sends pictures during events, which [ARISS](https://www.ariss.org/upcoming-sstv-events.html) announces.
+
 ## History
 
-SpectrumDeck remembers what it hears between sessions: networks, Bluetooth devices, aircraft, ships, ACARS, airband and Main channels, Sub-GHz devices, Band sweep signals, Finder signals, GPS satellites, APRS and LoRa. The details of a signal then show when it was first heard ever, when its previous visit ended, and how often it came back. It counts as coming back after 10 minutes of silence. Band sweep's First heard column goes back to earlier sessions too. The pick list at the bottom left of each tab also opens with what you picked last.
+SpectrumDeck remembers what it hears between sessions: networks, Bluetooth devices, aircraft, ships, ACARS, airband and Main channels, Sub-GHz devices, Band sweep signals, Finder signals, GPS satellites, APRS and LoRa. The details of a signal then show when it was first heard ever, when its previous visit ended, and how many times it was detected. It counts as coming back after 10 minutes of silence. Band sweep's First heard column goes back to earlier sessions too. The pick list at the bottom left of each tab also opens with what you picked last.
 
 **Sorting.** Click a column's name to sort the list by it, click it again to reverse the order, and a third time for the tab's own order. A small triangle shows which column it is. Numbers and times sort by size, empty cells go last, and the order holds while new signals come in. Save table saves the rows in the order you see.
 
@@ -348,11 +379,17 @@ The Band button, beside the mode, shows the band you are in. Press it (`D`) to p
 
 **CW** is for Morse code: a 500 Hz filter, with the signal in the middle sounding as a 700 Hz tone. Click near a Morse signal and it goes to the strongest one there. **DSB** takes both sidebands, with or without a carrier. It finds the carrier itself when the tuning is up to 300 Hz off, so the sound doesn't fade in and out.
 
+In CW, a line above the spectrum shows the Morse as text, with the speed. It needs a clear signal, and makes mistakes with weak or hand-sent Morse. It goes away after 10 seconds without any.
+
 **The big frequency** can also go from gigahertz to hertz, such as 0.093.200.000. Press `K`, or right-click it, to switch. The hertz are dimmed, and every digit can still be clicked.
 
 **RDS:** many FM stations send their name, a line of text such as the song that is playing, and the type of programme. When the signal is good enough to read them, they appear in a banner across the top of the spectrum. The banner is only there while there is something to show, and a weak station can take several seconds. Letters that arrive damaged are left out, not guessed.
 
 **The peak trace** is the thin line above the spectrum. Press `I`, or right-click the spectrum, to choose how fast it falls: normal, slow or hold. In slow and hold it is yellow.
+
+### Names on the spectrum
+
+The first row of names is the list you have open. The second row, underneath, shows what else is known there: channels of your other lists, and about 130 well-known frequencies such as the ISS, distress channels, FT8, time signals and weather charts. Click a blue name to open the tab that suits it, with the satellite picked if it is one. Click a grey one to tune to it. "Rest of Australia" is left out, because it would fill the row.
 
 ## Favourites
 
@@ -367,7 +404,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | Tab, / | next list, search |
 | digits, then Enter, or T | tune to a frequency in MHz |
 | Space, N, X | scan, next, skip |
-| [ ] and - =, V | squelch (also a menu, on its button; 0 is always open; FM broadcast ignores it), volume, mute (recording carries on). The volume and mute keys work in every tab too |
+| [ ] and - =, V | squelch down, up (`;` or its button opens a menu; 0 is always open; FM broadcast ignores it), volume, mute (recording carries on). The volume and mute keys work in every tab too |
 | M, D, Z | menus: mode, band, span |
 | , | bandwidth menu |
 | W | 1.2 / 2.4 MHz |

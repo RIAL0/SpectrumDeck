@@ -8,10 +8,10 @@ from collections import OrderedDict
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QShortcut
-from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QWidget
+from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QWidget
 
 from . import maps, routes, shapes
-from .dialogs import Box, fill, table
+from .dialogs import Box, KeyButton, fill, table
 
 TILE = 512
 SEA, LAND, GREEN, TOWN, LINE = "#152433", "#23272e", "#25302a", "#2a2e36", "#5a5268"
@@ -137,10 +137,11 @@ class MapView(QWidget):
         self.drawn.connect(self.update)
         self.setMouseTracking(False)
         self.bar = []
-        for text, slot, tip in (("+", lambda: self.zoom(2), "Zoom in"), ("−", lambda: self.zoom(0.5), "Zoom out"),
-                                ("Fit", self.follow, "Show everything again"), ("Wide", self.widen, "Hide or show the panel beside the map"),
-                                ("Maps", self.choose, "Download maps for use without internet")):
-            b = QPushButton(text, self)
+        for text, slot, tip in (("+", lambda: self.zoom(2), "Zoom in (Page Up)"), ("−", lambda: self.zoom(0.5), "Zoom out (Page Down)"),
+                                ("Fit (J)", self.follow, "Show everything again"), ("Wide (W)", self.widen, "Hide or show the panel beside the map"),
+                                ("Maps (G)", self.choose, "Download maps for use without internet")):
+            b = KeyButton(text)
+            b.setParent(self)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.setToolTip(tip)
             b.setStyleSheet("QPushButton { padding:4px 9px; font-size:14px }")
@@ -205,6 +206,8 @@ class MapView(QWidget):
     def centre(self):
         return maps.latlon(self.cx, self.cy)
 
+    room = 1.0                      # smaller shows more around what is on the map
+
     def fit(self):
         """Move only when something is outside the view or everything has shrunk into a corner, so the map keeps still."""
         spots = [(q[1], q[2]) for q in self.points]
@@ -217,7 +220,7 @@ class MapView(QWidget):
         x0, x1, y0, y1 = min(a for a, _ in q), max(a for a, _ in q), min(b for _, b in q), max(b for _, b in q)
         least = (40 if len(spots) > 1 or self.points else 12) / 40030 / max(0.1, math.cos(math.radians(spots[0][0])))
         dx, dy = max(x1 - x0, least), max(y1 - y0, least * h / w)
-        scale = min((w - 120) / dx, (h - 70) / dy)
+        scale = max(240.0, min((w - 120) / dx, (h - 70) / dy) * self.room)
         inside = all(30 < self.spot(*s).x() < w - 30 and 24 < self.spot(*s).y() < h - 16 for s in spots)
         if not inside or not 0.5 < scale / self.scale < 2.5:
             self.cx, self.cy, self.scale = (x0 + x1) / 2, (y0 + y1) / 2, min(scale * 0.85, TILE * 2 ** 15)
@@ -497,7 +500,7 @@ class MapsBox(Box):
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
-        self.b_get, self.b_remove, _ = self.buttons(("Check size", self.go), None, ("Remove", self.remove), ("Close", self.accept))
+        self.b_get, self.b_remove, _ = self.buttons(("Check size (G)", self.go), None, ("Remove (R)", self.remove), ("Close (Esc)", self.accept))
         self.hint()
         self.refresh()
         self.clock = QTimer(self)
@@ -515,7 +518,7 @@ class MapsBox(Box):
     def forget(self, *_):
         if not self.job and self.plan:
             self.plan = None
-            self.b_get.setText("Check size")
+            self.b_get.setText("Check size (G)")
             self.hint()
 
     def target(self):
@@ -561,7 +564,7 @@ class MapsBox(Box):
                 s["error"] = f"That didn't work: {getattr(e, 'reason', None) or e}. Check the internet connection and try again."
         self.job = threading.Thread(target=run, daemon=True)
         self.job.start()
-        self.b_get.setText("Cancel")
+        self.b_get.setText("Cancel (G)")
         for w in (self.where, self.area, self.b_remove):
             w.setEnabled(False)
 
@@ -592,7 +595,7 @@ class MapsBox(Box):
             self.view.reload()
             if not self.view.points and not self.view.me:
                 self.view.home()
-        self.b_get.setText("Download" if self.plan else "Check size")
+        self.b_get.setText("Download (G)" if self.plan else "Check size (G)")
 
     def remove(self):
         r = self.t.currentRow()
@@ -634,6 +637,8 @@ class RouteBox(Box):
     """Where a flight comes from and goes to, on a map that follows the aircraft while it is open. An aircraft you receive is near you,
     so the map opens around it, and W shows the whole route."""
 
+    WHAT = "Route"                                              # on the button that opens it
+
     def __init__(self, win, key, name):
         super().__init__(win, "Flight route", 940, 560)
         self.key, self.sig, self.stops, self.shown = key, win.sig, [], 0
@@ -651,8 +656,9 @@ class RouteBox(Box):
         self.v.addWidget(self.state)
         self.v.addWidget(self.map, 1)
         self.v.addWidget(self.info)
-        self.b_whole, self.b_list, _ = self.buttons(None, ("Near plane (W)", self.widen), ("Update routes", self.sig.routes.go), ("Close (Esc)", self.accept))
-        QShortcut(QKeySequence("W"), self, self.b_whole.click)
+        self.b_whole, self.b_list, _ = self.buttons(None, ("Near plane (W)", self.widen), ("Update routes (E)", self.sig.routes.go), ("Close (Esc)", self.accept))
+        for key, do in (("J", self.map.follow), ("PgUp", lambda: self.map.zoom(2)), ("PgDown", lambda: self.map.zoom(0.5))):
+            QShortcut(QKeySequence(key), self, do)
         self.load()
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.look)
@@ -668,7 +674,7 @@ class RouteBox(Box):
                               "This flight isn't in the list. Private and charter flights usually aren't." if call else "This aircraft hasn't sent its flight name yet.")
         else:
             self.head.setText(f"{self.name}:  " + " → ".join(f"{city} ({code})" for city, code, *_ in self.stops))
-        self.b_list.setText("Update routes" if self.shown else "Get routes")
+        self.b_list.setText("Update routes (E)" if self.shown else "Get routes (E)")
         self.look()
 
     def widen(self):
@@ -716,6 +722,44 @@ class RouteBox(Box):
         km = f"The whole route is {t['km']:,.0f} km."
         self.info.setText(km + ("" if how else " The aircraft is far from this line, so the route may be wrong or out of date." if now else
                                 " The aircraft hasn't sent its position yet.") + " The line is the shortest way, not the exact path. Routes are looked up, not sent by the aircraft.")
+
+    def done(self, r):
+        self.clock.stop()
+        self.map.stop()
+        super().done(r)
+
+
+class TrackBox(Box):
+    """Where one satellite or ship is, with its way over the ground, taken from the map of its tab while that goes on."""
+    WHAT = "Map"
+
+    def __init__(self, win, key, name):
+        super().__init__(win, "Map", 940, 560)
+        self.key, self.sig = key, win.sig
+        head = QLabel(name)
+        head.setTextFormat(Qt.TextFormat.PlainText)             # names come from strangers
+        head.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        head.setStyleSheet("font-size:18px; font-weight:600; color:#ffb03a")
+        self.map = RouteMap(win)
+        self.map.mark, self.map.empty = win.sig.map.mark, "It hasn't sent its position yet"
+        self.v.addWidget(head)
+        self.v.addWidget(self.map, 1)
+        self.buttons(None, ("Close (Esc)", self.accept))
+        for key, do in (("J", self.map.follow), ("PgUp", lambda: self.map.zoom(2)), ("PgDown", lambda: self.map.zoom(0.5))):
+            QShortcut(QKeySequence(key), self, do)
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.look)
+        self.clock.start(1000)
+        self.look()
+
+    def look(self):
+        of, m = self.sig.map, self.map
+        mine = [q for q in of.points if q[5] == self.key]
+        if mine:                                                # it stays where it was last seen
+            m.points, m.pick, m.shapes = mine, self.key, of.shapes
+            m.track, m.behind = (of.track or [], of.behind) if of.pick == self.key else ([], 0)
+            m.close = [] if m.track else [mine[0][1:3]]
+        m.update()
 
     def done(self, r):
         self.clock.stop()

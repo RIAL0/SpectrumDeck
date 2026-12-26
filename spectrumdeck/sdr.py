@@ -8,7 +8,7 @@ from collections import deque
 
 import numpy as np
 
-from . import channels, devices
+from . import channels, devices, sstv
 from .channels import MODE_BW
 from .devices import SdrError
 from .record import AudioRecorder, SignalRecorder
@@ -30,6 +30,7 @@ class Audio(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True, name="audio")
         self.q, self.ev, self.alive, self.error = deque(), threading.Event(), True, ""
+        self.muted = False                  # the mute button: let the output go at once
 
     def push(self, block):
         if len(self.q) < 6:                 # full queue: drop, so latency can't grow
@@ -53,7 +54,7 @@ class Audio(threading.Thread):
         lib.pa_simple_free.argtypes = [C.c_void_p]
         h, heard, due = None, 0, 0
         while self.alive:
-            if h and time.monotonic() - heard > self.IDLE:
+            if h and time.monotonic() - heard > (0.1 if self.muted else self.IDLE):
                 lib.pa_simple_free(h)               # with nothing to play the output is let go, or the uConsole's speaker hisses all the time
                 h = None
             if not self.q:
@@ -144,6 +145,9 @@ class Engine(threading.Thread):
         self.quiet = False                  # the mute button; "muted" is for tabs that have nothing to hear
         self.wake = threading.Event()
         self.sweep = None                   # {"los": [Hz], "k": n, "got": {...}} while a band sweep runs
+        self.follow, self.shift = False, 0.0    # a satellite drifts as it passes: go along with it; how far that is now, in Hz
+        self.pictures = sstv.Receiver()
+        self.seen = None                    # the frequency and mode it is listening to
         self.iq_tap = self.audio_tap = None     # decoders: called with (raw bytes, lo, fs) / (demodulated audio)
         self.wav, self.iq = AudioRecorder(AUDIO_RATE), SignalRecorder()
         self.label = ""                     # channel name, for recordings
@@ -196,6 +200,7 @@ class Engine(threading.Thread):
             elif abs(freq - self.lo) > lim:
                 self._set_lo(freq + self.fs / 8)
             self.demod = None
+            self.follow, self.shift = False, 0.0
             self.squelch.open = False
 
     def set_width(self, to):
@@ -467,6 +472,41 @@ class Engine(threading.Thread):
         if self.away:
             self.audio.push((x * (0 if self.quiet else self.volume) * 32000).astype("<i2").tobytes())
 
+    def track(self, shift):
+        """Follow the drift of the satellite just tuned to, which is this many Hz off now."""
+        with self.lock:
+            self.follow, self.shift, self.demod = True, float(shift), None
+
+    def _shift(self, demod, freq, to):
+        reach = freq * 3e-5                 # nothing in orbit drifts more than this
+        to = min(max(to, -reach), reach)
+        demod.shift(to - self.shift)
+        self.shift = to
+
+    def _drift(self, demod, freq, snr, look):
+        """A satellite that isn't where the tuning is: go to where it is, once it is clear. Returns how strong it is there."""
+        if snr > 6:
+            self.lost = 0
+            return snr
+        self.lost = getattr(self, "lost", 0) + 1
+        if self.lost < 10:
+            return snr
+        self.lost = 0
+        top, d = max((look(d), d) for d in np.linspace(-3e-5, 3e-5, 15) * freq)
+        if top > 6 and top > snr + 2:
+            self._shift(demod, freq, d)
+            return top
+        return snr
+
+    def _picture(self, sound, freq, mode, scan):
+        """Look for pictures in the sound of the main tab."""
+        on = mode in ("NFM", "FM", "USB", "LSB") and scan is None and self.audio_tap is None and not self.away
+        if self.seen != (on and (freq, mode)):
+            self.pictures.reset()           # one that was coming in is still told with the old frequency
+            self.seen = on and (freq, mode)
+        if on:
+            self.pictures.feed(sound)
+
     def _dsp_loop(self):
         lut = ((np.arange(256) - 127.4) / 128).astype(np.float32)
         spec, dc, silent = None, 0j, np.zeros(2048)
@@ -485,7 +525,7 @@ class Engine(threading.Thread):
                     self.hush()
                     continue
                 if self.demod is None and not self.data_only:
-                    self.demod = Demod(fs, self.freq - self.lo, self.mode, self.filter,
+                    self.demod = Demod(fs, self.freq + self.shift - self.lo, self.mode, self.filter,
                                        self.deemph_us)
                     if self.fitting:
                         self.demod.follow()
@@ -523,7 +563,9 @@ class Engine(threading.Thread):
                 return db(s), db(s / (floor * bins))
 
             side = {"USB": 1, "LSB": -1}.get(mode, 0)
-            level, snr = measure(freq, bw, side)
+            level, snr = measure(freq + self.shift, bw, side)
+            if self.follow and not side:
+                snr = self._drift(demod, freq, snr, lambda d: measure(freq + d, bw, side)[1])
             self.squelch.hang = 28 if mode == "CW" else 5        # stay open between slow Morse words: 1.2 s
             opened = self.squelch(snr) or mode == "WFM"      # broadcast stations never stop: no squelch
             reach = fs * 0.46
@@ -534,6 +576,9 @@ class Engine(threading.Thread):
                     if demod is self.demod:
                         self.bw = self.filter = demod.bw
             flat = info.pop("flat")
+            if self.follow and flat is not None and snr > 8:
+                self._shift(demod, freq, self.shift + 0.1 * info["ferr"])
+            self._picture(audio if flat is None else flat / 5000, freq, mode, scan)
             if self.audio_tap:
                 self.audio_tap(flat if flat is not None else audio)
             loud = float(np.sqrt(np.mean(np.square(audio)))) if mode == "AM" and scan is not None and scan["i"] is not None and freq == scan["ch"][scan["i"]].freq else None

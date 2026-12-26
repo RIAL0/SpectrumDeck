@@ -559,8 +559,7 @@ class Decoders(unittest.TestCase):
             a.feed(x[k:k + 2048])
         self.until(a, a.rows)
         a.stop()
-        self.assertEqual(a.rows()[0][2:4] + a.rows()[0][5:], ("VK3ABC-9", "APRS", "Position", "-37.8083, 144.9633",
-                                                              "!3748.50S/14457.80E>testing"))
+        self.assertEqual(a.rows()[0][2:7] + a.rows()[0][8:], ("VK3ABC-9", "testing. Car", "Position", "-37.8083, 144.9633", "APRS", "!3748.50S/14457.80E>testing"))
 
     @unittest.skipUnless(shutil.which("rtl_433"), "rtl_433 missing")
     def test_sub_ghz_sensor_through_rtl_433(self):
@@ -611,7 +610,52 @@ class Decoders(unittest.TestCase):
         lora = {c.freq for c in lists["Signals"] if c.comment.startswith("LoRa mesh:")}
         self.assertEqual(lora, {round(p[0]) for p in signals.PRESETS.values()})
         self.assertTrue(all(c.skip for c in lists["Signals"]))          # nothing to hear: scans pass over them
-        self.assertTrue(all(c.receivable for n in ("More HF channels", "SpectrumDeck list", "Additional channels") for c in lists[n]))
+        self.assertTrue(all(c.receivable for n in ("More HF channels", "SpectrumDeck list", "Additional channels", ch.FAR) for c in lists[n]))
+        here = [round(c.freq) for n, v in lists.items() if n != ch.FAR for c in v]
+        self.assertEqual(len(here), len(set(here)))                     # no frequency is in two lists, or twice in one
+        far = lists[ch.FAR]
+        self.assertEqual(len({(c.freq, c.name) for c in far}), len(far))
+        self.assertTrue(all(c.mode == ("AM" if c.freq < 137e6 else "FM") for c in far))
+        self.assertIn("Queensland air: ", " ".join(ch.scan_lists("", far)))
+        rail = next(c for c in lists["SpectrumDeck list"] if c.name == "Dynon Fuel")
+        self.assertEqual((rail.freq, rail.group, rail.comment), (418775000, "12", "Dynon fuel point | VicTrack rail"))        # a CPS list with comments
+
+    def test_aprs_places_in_all_three_forms(self):
+        p = signals.aprs_position
+        self.assertEqual(p("!3352.13S/15112.55E-Sydney"), "-33.8688, 151.2092")
+        self.assertEqual(p("=/5L!!<*e7>7P["), "49.5000, -72.7500")              # the example of the APRS specification
+        self.assertEqual(p("/092345z/5L!!<*e7>{?!"), "49.5000, -72.7500")
+        self.assertEqual(p("`(_fn\"Oj/", "S32UVT"), "33.4273, -112.1290")        # the same, for a Mic-E radio
+        for info, to in ((">just a status", "APRS"), ("`(_", "S32UVT"), ("`(_fn", "APRS"), ("!!", ""), ("", ""), ("T#005,199", "")):
+            self.assertEqual(p(info, to), "", info)
+        a = signals.Aprs()
+        for line in ("VK2AAA-9>APRS:!3352.13S/15112.55E-one", "VK2BBB>APRS:>no place", "VK2AAA-9>APRS:!3353.13S/15112.55E-two", "VK2CCC>APRS:;FAIR     *092345z3354.13S/15112.55E-"):
+            a.line(line)
+        got = a.points()
+        self.assertEqual({q[0]: q[1] for q in got}, {"VK2AAA-9": -33.8855, "FAIR": -33.9022})
+        self.assertTrue({q[5] for q in got} <= set(a.keys()))
+
+    def test_aprs_messages_in_words(self):
+        from spectrumdeck.aprs import words
+        for info, to, say in (
+                (":VK3ABC-7 :See you at the hall{12", "", "To VK3ABC-7: See you at the hall"),
+                (":VK3ABC-7 :ack12", "", "To VK3ABC-7: received message 12"),
+                (":BLN1     :Net tonight at 8", "", "Bulletin: Net tonight at 8"),
+                (">092345zNet at 7 pm", "", "Net at 7 pm"),
+                ("!3352.13S/15112.56E>Demo car", "", "Demo car. Car"),
+                ("/092345z3352.13S/15112.56E>088/036/A=001234on the way", "", "on the way. Car, 67 km/h E, 376 m up"),
+                ("=3345.00S/14950.00E-PHG2360/Home", "", "Home. House"),
+                ("!3352.13S/15112.56E_180/010g015t077r000p000P000h50b10132", "", "25 °C, wind 16 km/h from S, gusts 24 km/h, humidity 50 %, 1013 hPa"),
+                (";FAIR     *092345z3354.13S/15112.55E-Open today", "", "FAIR: Open today. House"),
+                (")GATE!3354.13S/15112.55E-shut", "", "GATE: shut. House"),
+                ("/092345z/5L!!<*e7>{?!hello", "", "hello. Car"),
+                ("}VK2AAA>APRS,TCPIP,VK2BBB*::VK3ABC-7 :hi", "", "From VK2AAA: To VK3ABC-7: hi"),
+                ("`(_fn\"Oj/`\"4T}Hello there_%", "S32UVT", "Hello there. Four-wheel drive, 37 km/h W, 61 m up"),
+                ("T#005,199,000", "", "Readings 005, 199, 000"), ("", "", ""), ("!", "", ""), (":", "", "To "), ("\x00\x01x", "", "x")):
+            self.assertEqual(words(info, to), say, info)
+        for _ in range(20000):                                      # anything can come in over the air
+            n = RNG.integers(0, 40)
+            words("!=/@;)`'}_T?:>"[RNG.integers(14)] + "".join(map(chr, RNG.integers(1, 256, n))), "S32UVT")
 
     def test_wifi_table(self):
         w = signals.Wifi()
@@ -1196,6 +1240,16 @@ class AirSea(unittest.TestCase):
         a = self.adsb([good, hurt])
         self.assertEqual((a.seen["4840D6"]["n"], a.seen["4840D6"]["name"]), (2, "KLM1023"))
 
+    def test_a_silent_aircraft_leaves_the_map_and_stays_in_the_list(self):
+        a, s = airsea.Adsb(), airsea.Ais()
+        now = time.time()
+        for x in (a, s):
+            for key, ago in (("7C0001", 5), ("7C0002", 110), ("7C0003", 130)):
+                x.seen[key] = {"id": key, "first": now - 600, "t": now - ago, "n": 3, "lat": -33.9, "lon": 151.2}
+        self.assertEqual(sorted(p[5] for p in a.points()), ["7C0001", "7C0002"])
+        self.assertEqual(len(a.keys()), 3)
+        self.assertEqual(len(s.points()), 3)            # a ship at anchor only reports every few minutes
+
     def test_flight_name_from_a_radar_reply(self):
         a = self.adsb(["8D4840D6202CC371C32CE0576098"])
         a.seen["4840D6"].pop("name")
@@ -1694,6 +1748,63 @@ class GpsText(unittest.TestCase):
         self.assertEqual(g.rows(), [("GLONASS", 78, "27 dB", "", "", "")])
 
 
+class MorseCode(unittest.TestCase):
+    def key(self, text, speed, noise=0.0, pitch=0.0, sloppy=0.0, seed=1):
+        """A complex signal at 48 kHz that sends the text, and quiet around it."""
+        from spectrumdeck import morse
+        r, back = np.random.default_rng(seed), {v: k for k, v in morse.CODE.items()}
+        dot, x = 1.2 / speed, [np.zeros(48000)]
+        for word in text.split():
+            for c in word:
+                for m in back[c]:
+                    n = [int(48000 * dot * k * (1 + sloppy * r.uniform(-1, 1))) for k in (1 if m == "." else 3, 1)]
+                    x += [np.ones(n[0]), np.zeros(n[1])]
+                x.append(np.zeros(int(48000 * dot * 2)))
+            x.append(np.zeros(int(48000 * dot * 4)))
+        x = np.concatenate([*x, np.zeros(96000)])
+        x = x * np.exp(2j * np.pi * pitch / 48000 * np.arange(len(x)))
+        x = x + noise * (r.normal(size=len(x)) + 1j * r.normal(size=len(x)))
+        return dsp.Fir(dsp.signal.firwin(1201, 250, fs=48000))(x.astype(np.complex64))
+
+    def read(self, x):
+        from spectrumdeck.morse import Morse
+        m, got = Morse(), None
+        for k in range(0, len(x), 2048):
+            got = m.feed(x[k:k + 2048])
+        return got
+
+    def test_reads_every_speed(self):
+        text = "CQ CQ DE VK2AAA VK2AAA PSE K"
+        for speed in (8, 13, 20, 28):
+            got = self.read(self.key(text, speed))
+            self.assertEqual(got["text"], text, speed)
+
+    def test_reads_through_noise_off_pitch_and_by_hand(self):
+        text = "CQ TEST DE VK2AAA 599 QTH SYDNEY 73"
+        for speed, noise, pitch, sloppy in ((18, 1.0, 0, 0), (18, 0.3, 80, 0), (15, 0.3, -60, 0.2)):
+            got = self.read(self.key(text, speed, noise, pitch, sloppy))["text"]
+            self.assertEqual(got.partition(" ")[2], text.partition(" ")[2], (speed, noise, pitch, sloppy))        # the first letters may suffer
+
+    def test_noise_and_a_steady_carrier_say_nothing(self):
+        r = np.random.default_rng(4)
+        n = 48000 * 20
+        noise = (r.normal(size=n) + 1j * r.normal(size=n)).astype(np.complex64)
+        self.assertIsNone(self.read(dsp.Fir(dsp.signal.firwin(1201, 250, fs=48000))(noise)))
+        self.assertIsNone(self.read(np.ones(n, np.complex64) + 0.05 * noise))
+
+    def test_goes_away_when_nobody_sends(self):
+        x = self.key("CQ CQ DE VK2AAA K", 20)
+        self.assertIsNotNone(self.read(x))
+        self.assertIsNone(self.read(np.concatenate([x, np.zeros(48000 * 10, np.complex64)])))
+        again = self.read(np.concatenate([x, np.zeros(48000 * 10, np.complex64), self.key("QRZ DE VK2AAA K", 20)]))
+        self.assertTrue(again["text"].endswith("DE VK2AAA K") and "CQ" not in again["text"], again)
+
+    def test_the_line_above_the_spectrum(self):
+        from spectrumdeck.ui import morse_line
+        self.assertIsNone(morse_line(None))
+        self.assertEqual(morse_line({"text": "VK2AAA", "speed": 18})["type"], "18 words a minute")
+
+
 class Orbits(unittest.TestCase):
     HEAD = ("OBJECT_NAME,OBJECT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,INCLINATION,RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY,EPHEMERIS_TYPE,"
             "CLASSIFICATION_TYPE,NORAD_CAT_ID,ELEMENT_SET_NO,REV_AT_EPOCH,BSTAR,MEAN_MOTION_DOT,MEAN_MOTION_DDOT\n")
@@ -1715,6 +1826,42 @@ class Orbits(unittest.TestCase):
         self.assertAlmostEqual(got[0][1], 12.5)
         self.assertEqual((round(got[1][0], 1), round(got[1][1], 1), got[1][2], got[1][3]), (42.5, 75.0, 8.0, 60.0))
         self.assertEqual(sats.passes(np.array([-1.0, -2]), t[:2]), [])
+
+    def test_iss_message_before_and_during_a_pass(self):
+        class Fake:
+            made = 0
+
+            def __init__(self):
+                Fake.made += 1
+
+            def load(self, texts):
+                assert "25544" in texts[0] and "11111" not in texts[0]
+
+            def passes(self, which, times, place):
+                a = times[0] + 1200
+                return [[(None, a - 600, 50.0, a - 900), (a + 1800, a + 2400, 54.0, a + 2100), (a + 9000, a + 9300, 4.0, a + 9100)]]
+
+            def at(self, which, times, place):
+                return {"az": np.array([[225.0, 315.0, 45.0]])}
+        t = time.time()
+        text = (self.HEAD + "OTHER,x,,,,,,,,,,11111,,,,,\nISS (ZARYA),x,,,,,,,,,,25544,,,,,\n").encode()
+        x = sats.IssWatch(Fake, lambda *_: (text, t, ""))
+        here = -33.87, 151.21, False
+        self.assertIsNone(x.look(None, t))
+        self.assertIsNone(x.look(here, t))
+        end = time.time() + 5
+        while x.busy and time.time() < end:
+            time.sleep(0.01)
+        self.assertEqual((len(x.passes), x.look(here, t + 1000)), (2, None))
+        self.assertIn("ISS in 5 min: from the SW, up to 54° in the NW", x.look(here, t + 1500)[1])
+        self.assertIn("ISS overhead now: highest, 54°", x.look(here, t + 1900)[1])
+        self.assertIn("sets in the NE", x.look(here, t + 2200)[1])
+        self.assertIsNone(x.look(here, t + 2401))
+        self.assertIsNone(x.look(here, t + 9050))                       # too low to bother
+        self.assertEqual(Fake.made, 1)
+        old = sats.IssWatch(Fake, lambda *_: (text, t - 30 * 86400, ""))
+        old.work(here[:2], t)
+        self.assertEqual((old.passes, old.busy, Fake.made), ([], False, 1))     # an old orbit isn't trusted
 
     def test_asks_the_server_politely(self):
         asked = []
@@ -1872,7 +2019,7 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(self.h.known("ATC", "120.5"), (t, t + 86400, 3, 2))
         row = self.h.signals()[0]
         self.assertEqual((row[1], row[7]), ("Tower", "20 dB"))          # the name and the best signal are kept
-        self.assertIn(("Came back", "2 times, heard on 2 days"), self.h.pairs("ATC", "120.5"))
+        self.assertIn(("Detected", "3 times, on 2 days"), self.h.pairs("ATC", "120.5"))
 
     def test_previous_visit(self):
         before = lambda h: dict(h.pairs("ATC", "120.5")).get("Previous visit")
@@ -1886,7 +2033,7 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(before(self.h), history.date(now - 90000))     # stays the same during a visit
         self.signal(now)
         self.assertEqual(before(self.h), history.date(now - 7100))
-        self.assertEqual([k for k, _ in self.h.pairs("ATC", "120.5")], ["First heard ever", "Previous visit", "Came back"])
+        self.assertEqual([k for k, _ in self.h.pairs("ATC", "120.5")], ["First heard ever", "Previous visit", "Detected"])
 
     def test_previous_visit_in_an_older_history(self):
         self.h.close()
@@ -2324,6 +2471,135 @@ class Abroad(unittest.TestCase):
         self.assertEqual(w.book.tried[away.url][0], "Worked")
 
 
+# ---- pictures sent as sound: a sender written from the published formats, not from the decoder
+def sstv_scene(w,h):
+    y,x=np.mgrid[0:h,0:w]/np.array([h,w]).reshape(2,1,1)
+    im=np.stack([255*x,255*y,255*(1-x)],-1)
+    c=(x-.5)**2+(y-.5)**2<.06; im[c]=[250,210,40]
+    im[(np.abs(x-.2)<.02)]=[255,255,255]; im[(np.abs(y-.8)<.02)]=[10,10,10]
+    return im
+def sstv_tones(mode,im,vis=True):
+    """[(Hz, seconds)], written from the published formats and not from the decoder."""
+    out=[]
+    if vis:
+        b=[mode.vis>>i&1 for i in range(7)]; b.append(sum(b)%2)
+        out+=[(1900,.3),(1200,.01),(1900,.3),(1200,.03)]+[(1100 if v else 1300,.03) for v in b]+[(1200,.03)]
+    f=lambda row:(1500+np.clip(row,0,255)/255*800)
+    R,G,B=im[...,0],im[...,1],im[...,2]; Y=.299*R+.587*G+.114*B; Cb=128-.168736*R-.331264*G+.5*B; Cr=128+.5*R-.418688*G-.081312*B
+    def scan(row,d): out.extend((v,d/len(row)) for v in f(row))
+    n=mode.name; H=mode.height
+    if n.startswith('Scottie'): out.append((1200,.009))
+    for l in range(0,H,mode.rows):
+        if n.startswith('Martin'):
+            d={'Martin 1':.146432,'Martin 2':.073216}[n]; out+=[(1200,.004862),(1500,.000572)]
+            for c in (G,B,R): scan(c[l],d); out.append((1500,.000572))
+        elif n.startswith('Scottie'):
+            d={'Scottie 1':.13824,'Scottie 2':.088064,'Scottie DX':.3456}[n]-.0015
+            out.append((1500,.0015)); scan(G[l],d); out.append((1500,.0015)); scan(B[l],d); out+=[(1200,.009),(1500,.0015)]; scan(R[l],d)
+        elif n=='Robot 36':
+            out+=[(1200,.009),(1500,.003)]; scan(Y[l],.088); out+=[(2300 if l%2 else 1500,.0045),(1900,.0015)]; scan((Cb if l%2 else Cr)[l],.044)
+        elif n=='Robot 72':
+            out+=[(1200,.009),(1500,.003)]; scan(Y[l],.138); out+=[(1500,.0045),(1900,.0015)]; scan(Cr[l],.069); out+=[(2300,.0045),(1900,.0015)]; scan(Cb[l],.069)
+        else:
+            p={'PD 50':.286,'PD 90':.532,'PD 120':.19,'PD 160':.382,'PD 180':.286,'PD 240':.382,'PD 290':.286}[n]*1e-3*mode.width
+            out+=[(1200,.02),(1500,.00208)]; scan(Y[l],p); scan((Cr[l]+Cr[l+1])/2,p); scan((Cb[l]+Cb[l+1])/2,p); scan(Y[l+1],p)
+    return out
+def sstv_sound(t,rate=48000,ppm=0,off=0):
+    f=np.array([a for a,_ in t])+off; e=np.cumsum([b for _,b in t])*(1+ppm*1e-6)
+    n=int(e[-1]*rate); k=np.searchsorted(e,np.arange(n)/rate,side='right').clip(0,len(f)-1)
+    return np.sin(2*np.pi*np.cumsum(f[k])/rate)
+
+class SoundPictures(unittest.TestCase):
+    def setUp(self):
+        self.rng = np.random.default_rng(3)
+
+    def run_it(self, x, block=2048):
+        from spectrumdeck import sstv
+        got = []
+        r = sstv.Receiver(got.append)
+        x = np.concatenate([x, np.zeros(48000)])
+        for i in range(0, len(x) - block + 1, block):
+            r.feed(x[i:i + block])
+        r.reset()
+        return got
+
+    def test_every_format(self):
+        from spectrumdeck import sstv
+        for m in sstv.MODES:
+            if m.line * m.height / m.rows > 130:
+                continue
+            im = sstv_scene(m.width, m.height)
+            x = sstv_sound(sstv_tones(m, im), ppm=300) * 0.5                    # a sender's clock is never quite right
+            got = self.run_it(np.concatenate([self.rng.normal(0, 0.02, 30000), x + self.rng.normal(0, 0.05, len(x))]))
+            self.assertEqual([(p.mode.name, p.rows, p.whole) for p in got], [(m.name, m.height, True)])
+            self.assertLess(np.abs(got[0].image().astype(float) - im).mean(), 11, m.name)
+
+    def test_begins_in_the_middle(self):
+        from spectrumdeck import sstv
+        for m, cut in ((sstv.MODES[0], 1212345), (sstv.BY_VIS[95], 48000 * 50 + 77)):
+            im = sstv_scene(m.width, m.height)
+            x = sstv_sound(sstv_tones(m, im))[cut:]
+            p, = self.run_it(x + self.rng.normal(0, 0.2, len(x)))
+            self.assertEqual((p.mode.name, p.whole), (m.name, False))
+            a = p.image().astype(float)[4:-4]
+            miss = min(np.abs(a - im[k:k + len(a)]).mean() for k in range(m.height - len(a)))      # also the colours are the right way round
+            self.assertLess(miss, 32, m.name)
+
+    def test_mistuned_sideband(self):
+        from spectrumdeck import sstv
+        m = sstv.BY_VIS[44]
+        im = sstv_scene(m.width, m.height)
+        p, = self.run_it(sstv_sound(sstv_tones(m, im), off=80))
+        self.assertAlmostEqual(p.off, 80, delta=8)
+        self.assertLess(np.abs(p.image().astype(float) - im).mean(), 11)
+
+    def test_nothing_in_noise_tones_and_morse(self):
+        n = np.arange(48000 * 60)
+        for x in (self.rng.normal(size=len(n)), np.sin(2 * np.pi * 1200 * n / 48000), np.sin(2 * np.pi * 1200 * n / 48000) * (n // 5760 % 2),
+                  np.sin(2 * np.pi * 1900 * n / 48000)):
+            self.assertEqual(self.run_it(x), [])
+
+    def test_follows_a_satellite(self):
+        """The whole way from the SDR: the station rises 10 kHz too high and sets 10 kHz too low, and its picture still comes in."""
+        from spectrumdeck import sstv
+        from spectrumdeck.dsp import Demod
+        from spectrumdeck.sdr import Engine
+        m = sstv.MODES[0]
+        im = sstv_scene(m.width, m.height)
+        x = sstv_sound(sstv_tones(m, im), rate=240000)
+        fs, n = 1200000, 16384 * 6
+        e, got = Engine(), []
+        e.pictures.done = got.append
+        e.tune(437.55e6, "FM")
+        e.lo = 437.4e6
+        e.track(0)
+        demod = Demod(fs, e.freq - e.lo, "FM", 16e3, 50)
+        x = np.repeat(x, 5)
+        hz = 3000 * x + np.linspace(10e3, -10e3, len(x)) + 150e3
+        turns, seen = 0.0, []
+        for k in range(0, len(x) - n, n):
+            ph = turns + np.cumsum(hz[k:k + n]) / fs
+            turns = ph[-1] % 1
+            iq = (0.1 * np.exp(2j * np.pi * ph) + self.rng.normal(0, 0.05, n) + 1j * self.rng.normal(0, 0.05, n)).astype(np.complex64)
+            mid = 150e3 + np.mean(hz[k:k + n]) - 150e3 - 0
+
+            def look(d, mid=mid):                       # how strong it is in a channel d away
+                return 15.0 if abs(mid - 150e3 - d) < 6e3 else 0.0
+            e._drift(demod, e.freq, look(e.shift), look)
+            audio, info = demod(iq)
+            if look(e.shift) > 8:
+                e._shift(demod, e.freq, e.shift + 0.1 * info["ferr"])
+            e._picture(info["flat"] / 5000, e.freq, "FM", None)
+            seen.append(e.shift)
+        e.pictures.reset()
+        self.assertGreater(max(seen), 8e3)
+        self.assertLess(min(seen), -8e3)
+        p, = got
+        self.assertGreater(p.quality, 0.9)
+        k = m.height - p.rows if not p.whole else 0
+        self.assertLess(np.abs(p.image().astype(float)[8:200] - im[k + 8:k + 200]).mean(), 30)
+
+
 class Window(unittest.TestCase):
     """The channel list with an SDR that can't reach all of it. No SDR is needed."""
     def setUp(self):
@@ -2335,7 +2611,7 @@ class Window(unittest.TestCase):
         with open(os.path.join(self.dir, "10 Test.csv"), "w") as f:
             f.write("Frequency (MHz),Name,Demod\n0.531,Gippsland,AM\n0.621,National,AM\n0.203,Beacon A,AM\n0.218,Beacon B,AM\n0.774,Melbourne,AM\n")
         ch.RANGE[:] = [500e3, 1766e6]
-        self.w = MainWindow(Engine(), self.dir, {"gps_port": "/dev/none"})
+        self.w = MainWindow(Engine(), self.dir, {"gps_port": "/dev/none", "iss": False})
         self.w.reload()
         self.w.go(0)
 
@@ -2347,6 +2623,62 @@ class Window(unittest.TestCase):
         self.w.sig.map.stop()                                   # as closing the window does: its thread must not outlive the map
         ch.RANGE[:] = self.was
         shutil.rmtree(self.dir)
+
+    def test_every_button_has_its_own_key_and_the_key_presses_it(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s, K = self.w, self.w.sig, Qt.Key
+        taken = set("BFINQTUVXY")                                       # keys every tab uses itself (N, Q and X have buttons too)
+        with mock.patch.object(s, "begin"), mock.patch.object(s, "halt"):
+            w.pages.setCurrentIndex(1)
+            for i in range(13):
+                for flag in (False, True):
+                    s.texting = s.stationing = flag
+                    s.select(i)
+                    for b in (s.b_next, s.b_skip, s.b_rec, s.b_hold):
+                        b.setVisible(i == 7 or b is s.b_rec and i == 12)          # as begin() does
+                    row = [b for b in s.foot if not b.isHidden()] + ([] if s.map.isHidden() else s.map.bar[2:])
+                    self.assertTrue(all(b.key() for b in row), (i, [b.text() for b in row]))
+                    keys = [b.key() for b in row] + (["M", "D"] if i == 12 else [])
+                    self.assertEqual(len(keys), len(set(keys)), (i, keys))
+                    self.assertFalse((set(keys) - {"N", "Q", "X"} | {"C"}) & taken, (i, keys))
+            s.texting = s.stationing = False
+            s.select(10)
+            for key, b in ((K.Key_E, s.b_orbits), (K.Key_H, s.b_hide), (K.Key_L, s.b_save), (K.Key_P, s.b_place), (K.Key_O, s.b_run), (K.Key_G, s.map.bar[4])):
+                b.blockSignals(True)
+                with mock.patch.object(b, "click") as hit:
+                    QTest.keyClick(w, key)
+                b.blockSignals(False)
+                hit.assert_called_once_with()
+            wide = s.map.scale
+            QTest.keyClick(w, K.Key_PageUp)
+            self.assertGreater(s.map.scale, wide)
+        w.pages.setCurrentIndex(0)
+        s.tab = 0
+
+    def test_every_button_in_a_box_has_a_key(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import dialogs, mapview
+        c = ch.Channel("Demo", 156.8e6)
+        for make in (lambda: dialogs.ListsBox(self.w), lambda: dialogs.RecordingsBox(self.w), lambda: dialogs.HistoryBox(self.w), lambda: dialogs.TuneBox(self.w),
+                     lambda: dialogs.ChannelBox(self.w, c, False), lambda: dialogs.CommentBox(self.w, "APRS", "VK3AAA", "VK3AAA"), lambda: mapview.MapsBox(self.w, self.w.sig.map)):
+            b = make()
+            keys = [x.key() for x in b.row]
+            self.assertTrue(all(keys), [x.text() for x in b.row])
+            self.assertEqual(len(keys), len(set(keys)), keys)
+            b.close()
+        b = dialogs.HistoryBox(self.w)
+        with mock.patch.object(b, "save") as saved:
+            b.show()
+            b.activateWindow()
+            QTest.qWaitForWindowActive(b)
+            QTest.keyClick(b.tables[0], Qt.Key.Key_E)
+            self.assertEqual(saved.call_count, 1)
+            QTest.keyClick(b, Qt.Key.Key_Slash)
+            QTest.keyClicks(b.find, "ea")
+            self.assertEqual((b.find.text(), saved.call_count), ("ea", 1))       # typing is not a shortcut
+        b.close()
 
     def test_digits_of_the_frequency(self):
         from PyQt6.QtCore import QPoint, Qt
@@ -2576,9 +2908,9 @@ class Window(unittest.TestCase):
         w.set_sql(9)
         self.assertEqual([a.text() for a in w.squelch_menu().actions() if a.isChecked()], ["9 dB"])
         next(a for a in w.squelch_menu().actions() if a.text().startswith("12")).trigger()
-        self.assertEqual((w.engine.squelch.threshold, w.b_sql.text()), (12.0, "Squelch 12"))
+        self.assertEqual((w.engine.squelch.threshold, w.b_sql.text()), (12.0, "Squelch 12 (;)"))
         w.set_sql(-1)
-        self.assertEqual((w.engine.squelch.threshold, w.b_sql.text()), (0.0, "Squelch off"))
+        self.assertEqual((w.engine.squelch.threshold, w.b_sql.text()), (0.0, "Squelch off (;)"))
         w.set_sql(99)
         self.assertEqual(w.sql, 30)
 
@@ -2701,7 +3033,7 @@ class Window(unittest.TestCase):
         w.go_tab(None)
         self.assertFalse(e.away or e.data_only)
         until = time.time() + 5
-        while k.open and time.time() < until:
+        while (k.open or src.kiwi) and time.time() < until:
             time.sleep(0.02)
         self.assertEqual((k.open, src.kiwi), (0, None))          # leaving the tab leaves the receiver
         w.hide()
@@ -2767,7 +3099,7 @@ class Window(unittest.TestCase):
                 w.go_tab(tab)
                 self.app.processEvents()
                 row = [b for b in (s.b_kind, s.b_listen, s.b_find, s.b_more, s.b_next, s.b_skip, s.b_rec, s.b_raw, s.b_save, s.b_run) if b.isVisible()]
-                self.assertEqual((len(row), len({b.width() for b in row}), s.vol_box.isVisible(), w.width()), (count, 1, True, 1280))
+                self.assertEqual((len(row), len({b.width() for b in row}), s.vol_box.isVisible(), w.width()), (count, 1, tab != 3, 1280))
             w.go_tab(8)
             self.app.processEvents()
             self.assertFalse(s.vol_box.isVisible())
@@ -2794,7 +3126,7 @@ class Window(unittest.TestCase):
         self.app.processEvents()
         for b in w.tabs.values():
             b.ensurePolished()
-            self.assertLessEqual(b.need() + 2, b.width(), b.text())
+            self.assertLessEqual(b.need() + 2 * b.EDGE, b.width(), b.text())
         self.assertEqual([b.text() for b in w.tabs.values()][:3] + [w.tabs[2].text()], ["Main (Esc)", "Int.Rdo (`)", "Wi-Fi (F1)", "LoRa (F12)"])
         self.assertEqual(w.tabs[12].text(), "Int.Rdo (`)")
         w.hide()
@@ -2847,12 +3179,22 @@ class Window(unittest.TestCase):
         w.hide()
 
     def test_keys_are_smaller_than_names(self):
+        from PyQt6.QtGui import QFontMetrics
         from spectrumdeck.dialogs import KeyButton
         b = KeyButton("Lists (L)")
         for text, n in (("Lists (L)", 2), ("Main (Esc)", 2), ("Band sweep (F9)", 2), ("Save (Ctrl+Enter)", 2), ("Export this list", 1), ("Fridge (old)", 1), ("", 1)):
             self.assertEqual(len(b.parts(text)), n, text)
-        (_, name), (_, key) = b.parts()
-        self.assertLess(key.pixelSize(), b.fontInfo().pixelSize())
+        (_, name), (key, small) = b.parts()
+        self.assertLess(small.pixelSize(), b.fontInfo().pixelSize())
+        self.assertEqual(key, "L")
+        b.setText("Band sweep (F9)")                                # too narrow for both: the name gets smaller, and stays clear of the key
+        b.resize(b.need() + 2 * b.EDGE - 6, 28)
+        drawn = []
+        with mock.patch("spectrumdeck.dialogs.QStylePainter.drawText", lambda p, x, y, t: drawn.append((x, QFontMetrics(p.font()).horizontalAdvance(t)))):
+            b.grab()
+        (x, wide), (at, _) = drawn
+        self.assertLessEqual(x + wide, at - 1)
+        self.assertGreaterEqual(x, 0)
         for b in self.w.findChildren(KeyButton):
             b.grab()                                                # draws every kind without failing
 
@@ -2874,7 +3216,7 @@ class Window(unittest.TestCase):
         row = (w.b_scan, w.b_mode, w.b_band, w.b_width, w.b_gain, w.b_type, w.b_sql)
         self.assertEqual([b.x() for b in row], sorted(b.x() for b in row))
         self.assertEqual({b.width() for b in row}, {90})
-        for text in ("Next (N)", "Skip (X)", "Scan (Space)", "HF input", "Squelch off", "Squelch 30", "BW Auto (,)", "BW 12.5k (,)", "BW 200k (,)", "BW 500 (,)", "Gain 102 (G)", *(p[1] + " (D)" for p in ch.PICKS), *(m + " (M)" for m in ch.MODES)):
+        for text in ("Next (N)", "Skip (X)", "Scan (Spc)", "HF input", "Squelch off", "Squelch 30", "BW Auto (,)", "BW 12.5k (,)", "BW 200k (,)", "BW 500 (,)", "Gain 102 (G)", *(p[1] + " (D)" for p in ch.PICKS), *(m + " (M)" for m in ch.MODES)):
             self.assertLessEqual(w.b_gain.need(text) + 4, 90, text)
         self.assertLessEqual(w.b_zoom.need("Span 2.4M (Z)") + 4, w.b_zoom.width())
         w.hide()
@@ -3097,12 +3439,178 @@ class Window(unittest.TestCase):
             self.assertIsNone(logos.of("VHABC"))
         logos.picture.cache_clear()
 
-    def test_aircraft_photo(self):
+    def test_satellite_signals_by_kind_and_where_they_open(self):
+        from spectrumdeck import dialogs, sats
+        for f, mode, text, want in ((145.8e6, "FM", "Mode V/V Crew Voice", "Voice"), (145.825e6, "AFSK", "Mode V APRS", "APRS"), (145.8e6, "SSTV", "Mode V Imaging", "Pictures (SSTV)"),
+                                    (137.9e6, "LRPT", "LRPT 72 kbps", "Weather pictures"), (435.86e6, "CW", "", "Morse beacon"), (437.4e6, "AFSK", "Telemetry", "Telemetry"),
+                                    (1575.42e6, "BPSK", "L1 C/A", "Navigation"), (1692.14e6, "BPSK", "LRIT", "Data"), (137.73e6, "FM", "Transmitter 3", "Not known")):
+            got = sats.kind(f, mode, text)
+            self.assertEqual(got, want, text)
+            self.assertIn(got, sats.KINDS)
+        w, s = self.w, self.w.sig
+        x = s.sats
+        listed = [{"id": 25544, "name": "ISS (ZARYA)", "el": -5.0, "rate": 0.0}]
+        went = []
+        with mock.patch.object(x, "listed", lambda: listed), mock.patch.object(x, "radio", {25544: [(145825000, "AFSK", "Mode V APRS"), (145800000, "FM", "Crew Voice"), (8e9, "", "Radar")]}), \
+                mock.patch.object(w, "go_tab", went.append), mock.patch.object(s, "close_page", lambda: went.append(s.picked)):
+            got = x.signals(25544)
+            self.assertEqual([(k, near) for k, *_, near in got], [("Voice", True), ("APRS", True), ("Not known", False)])
+            box = dialogs.SignalsBox(w, "ISS", got)
+            box.t.setCurrentCell(1, 0)
+            box.go()
+            s.open_signal(25544, box.choice)
+            s.open_signal(25544, got[0])
+            s.open_signal(25544, got[2])
+            s.open_signal(25544, ("Navigation", 1575420000, "BPSK", "", True))
+            self.assertEqual(went, [3, (145800000, "FM", 0), 9])
+            self.assertEqual(s.aprs.freq, s.aprs.ISS)
+        s.aprs.freq = s.aprs.NORMAL
+        s.message = ""
+
+    def test_search_box_lets_go(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        w.go_tab(None)
+        w.activateWindow()
+        self.app.processEvents()
+        self.assertFalse(w.search.hasFocus())
+        w.search.setFocus(Qt.FocusReason.ActiveWindowFocusReason)       # the system hands it over
+        self.app.processEvents()
+        self.assertFalse(w.search.hasFocus())
+        for away in (w.plot, w.freq_l, w.b_mute):
+            QTest.mouseClick(w.search, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertTrue(w.search.hasFocus())
+            at = away.mapTo(w, QPoint(5, 5)) if away is w.b_mute else away.mapTo(w, QPoint(60, 60 if away is w.plot else 5))
+            QTest.mouseClick(w.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+            self.app.processEvents()
+            self.assertFalse(w.search.hasFocus(), away)
+        QTest.keyClicks(w, "/")
+        self.assertTrue(w.search.hasFocus())
+        QTest.keyClick(w.search, Qt.Key.Key_Escape)
+        self.app.processEvents()
+        self.assertFalse(w.search.hasFocus())
+
+    def test_squelch_has_a_key(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w = self.w
+        w.show()
+        w.go_tab(None)
+        self.assertTrue(w.b_sql.text().endswith("(;)"))
+        with mock.patch.object(w, "open_squelch") as opened:
+            QTest.keyClicks(w, ";")
+        opened.assert_called_once()
+
+    def test_hints_on_the_spectrum(self):
+        from spectrumdeck import hints
+        w = self.w
+        w.show()
+        w.go_tab(None)
+        names = {h.freq: h for h in w.hints}
+        self.assertEqual([h.freq for h in w.hints], sorted(names))
+        shown = [c.freq for c in w.chans if w.sig.tab_for(c) is None]
+        self.assertFalse([h for h in w.hints if h.tab is None and any(abs(h.freq - f) <= hints.NEAR for f in shown)])
+        h = hints.at(w.hints, 437.55e6)
+        self.assertEqual((h.tab, h.sat), (hints.SATS, hints.ISS))
+        self.assertIsNone(hints.at(w.hints, 437.55e6 + 5000))
+        self.assertIn("Satellites", w.hint_words(h))
+        with mock.patch.object(w.sig, "show_sat") as sat, mock.patch.object(w.sig, "open") as opened:
+            w.open_hint(h)
+            sat.assert_called_once_with(hints.ISS)
+            opened.assert_called_once_with(hints.SATS)
+            self.assertEqual(w.engine.freq, 437.55e6)
+            opened.reset_mock()
+            w.open_hint(hints.at(hints.KNOWN, 432.1e6))                 # nothing to open: it only tunes
+            opened.assert_not_called()
+            self.assertEqual((w.engine.freq, w.engine.mode), (432.1e6, "USB"))
+
+    def test_picture_on_the_waterfall(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import dialogs, record, sstv
+        w, e, m = self.w, self.w.engine, sstv.MODES[0]
+        w.resize(1280, 658)
+        w.show()
+        w.go_tab(None)
+        w.tune_free(437.55e6, "FM")
+        x = sstv_sound(sstv_tones(m, sstv_scene(m.width, m.height)))
+        with mock.patch.object(record, "HOME", self.dir + "/saved"):
+            blocks = [x[i:i + 2048] for i in range(0, len(x) + 48000, 2048)]
+            for b in blocks[:len(blocks) // 2]:
+                e._picture(np.pad(b, (0, 2048 - len(b))), e.freq, "FM", None)
+            w.show_picture()
+            self.assertTrue(w.picture.isVisible())
+            self.assertIn("of 240 lines", w.picture.text.text())
+            for b in blocks[len(blocks) // 2:]:
+                e._picture(np.pad(b, (0, 2048 - len(b))), e.freq, "FM", None)
+            w.show_picture()
+            self.assertIn("saved", w.picture.text.text())
+            (kind, name, path, size, _), = record.listing()
+            self.assertEqual(kind, "Pictures")
+            self.assertIn("437.5500 Robot 36", name)
+            with mock.patch.object(dialogs.SoundPictureBox, "exec", lambda b: opened.append((b.text.text(), b.view.pixmap().height()))):
+                opened = []
+                QTest.keyClick(w, Qt.Key.Key_Return)
+                box = dialogs.RecordingsBox(w)
+                box.play()
+            self.assertEqual(opened, [(name, 480), (name, 480)])
+            w.tune_free(145.5e6, "FM")                              # gone with the next frequency
+            w.show_picture()
+            self.assertTrue(w.picture.isHidden())
+
+    def test_click_on_a_name(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        w.go_tab(None)
+        for f, mode, blue in ((0.7e6, "AM", None), (432.2e6, "USB", None), (437.45e6, "FM", 10)):        # your own list, a grey name, a blue one
+            def ready():
+                w.tune_free(f, mode)
+                w.plot.view.lo = w.plot.view.freq = f                       # there is no SDR to do it
+                w.plot.grab()
+                return [(r, h) for r, h in w.plot.spots if h.tab == blue and h.freq >= ch.RANGE[0]]
+            with mock.patch.object(w.sig, "open") as opened, mock.patch.object(w.sig, "show_sat"):
+                for end in (0, 1):                                          # anywhere on the word
+                    for r, h in ready():
+                        ready()
+                        QTest.mouseClick(w.plot, Qt.MouseButton.LeftButton, pos=QPoint(int(r.right() - 6 if end else r.left() + 6), int(r.center().y())))
+                        self.assertEqual(w.engine.freq, h.freq, h.name)
+                self.assertEqual(opened.called, blue is not None)
+                r, h = ready()[-1]
+                opened.reset_mock()
+                at = QPoint(int(r.left() + 6), int(r.bottom() + 40))        # below it: the spot itself
+                there = w.plot.view.range()[0] + at.x() / w.plot.width() * (w.plot.view.range()[1] - w.plot.view.range()[0])
+                QTest.mouseClick(w.plot, Qt.MouseButton.LeftButton, pos=at)
+                self.assertLess(abs(w.engine.freq - there), 60e3)
+                self.assertNotEqual(w.engine.freq, h.freq)
+                opened.assert_not_called()
+
+    def test_navigation_satellites(self):
+        from spectrumdeck import about
+        from spectrumdeck.gps import Gps
+        g = Gps.__new__(Gps)
+        g.lock = threading.RLock()
+        g.satellites = lambda: [{"system": "GPS", "n": 2, "el": 75, "az": 40, "db": 44, "used": True}]
+        self.assertEqual(g.details(("GPS", 2))[2:], [("Signal", "44 dB, strong"), ("Height above horizon", "75°, nearly overhead"), ("Direction", "40° NE"), ("Used for position", "yes")])
+        self.assertEqual(g.details(("GPS", 3)), [])
+        rows = [{"OBJECT_NAME": n} for n in ("GPS BIIR-13 (PRN 02)", "INMARSAT 4-F2 (SOUTHPAN/PRN 122)", "GSAT0210 (GALILEO 13)", "BEIDOU-3 M1 (C19)", "QZS-2 (QZSS/PRN 194)")]
+        for key, n in ((("GPS", 2), 0), (("GPS", 35), 1), (("Galileo", 1), 2), (("BeiDou", 19), 3), (("QZSS", 2), 4)):
+            self.assertIs(about.which(*key, rows), rows[n])
+        self.assertIsNone(about.which("GLONASS", 70, rows))
+
+    def test_details_window(self):
         from PyQt6.QtCore import QBuffer, Qt
         from PyQt6.QtGui import QImage
         from PyQt6.QtTest import QTest
-        from spectrumdeck import photo
-        from spectrumdeck.dialogs import PhotoBox
+        from spectrumdeck import about, photo
+        from spectrumdeck.dialogs import DetailsBox, PictureBox
+        from spectrumdeck.mapview import RouteBox
         buf, im = QBuffer(), QImage(200, 133, QImage.Format.Format_RGB32)
         im.fill(0x3366aa)
         im.save(buf, "PNG")
@@ -3118,42 +3626,94 @@ class Window(unittest.TestCase):
         w.show()
         w.go_tab(6)
         s.halt()
-        self.assertFalse(s.b_photo.isHidden())
+        self.assertFalse(s.b_details.isHidden())
         s.src = s.adsb                                          # only the table is needed
         t = time.time()
         s.adsb.seen["7C004D"] = {"id": "7C004D", "first": t, "t": t + 30, "n": 5, "cpr": {}, "name": "QFA401", "level": -20.0}
         s.adsb.changed += 1
         s.tick()
 
-        def box():
-            b = PhotoBox(w, "7C004D", "QFA401", opened.append)
+        def box(lookup=(about.aircraft, "7C004D")):
+            about.Asker.KEPT.clear()
+            b = DetailsBox(w, "QFA401", s.picked_facts, lookup)
             end = time.time() + 5
-            while b.clock.isActive() and time.time() < end:
+            while not b.pictured and time.time() < end:
                 self.app.processEvents()
                 time.sleep(0.01)
             return b
-        with mock.patch.object(photo, "get", get), mock.patch.object(PhotoBox, "exec", lambda b: opened.append(b.windowTitle())):
+        with mock.patch.object(photo, "get", get), mock.patch.object(about, "airframe", lambda k: [("Made by", "Example"), ("Built", "2011 (15 years)")]), \
+                mock.patch.object(DetailsBox, "exec", lambda b: opened.append(b.windowTitle())), \
+                mock.patch.object(PictureBox, "exec", lambda b: opened.append(b.windowTitle())):
             s.row_clicked(0, 0)
             self.assertEqual((asked, opened), ([], []))                 # nothing is asked before the button is pressed
+            QTest.keyClick(w, Qt.Key.Key_D)
             QTest.keyClick(w, Qt.Key.Key_P)
-            self.assertEqual(opened, ["Aircraft photo"])
+            QTest.mouseClick(s.facts.viewport(), Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertEqual(opened, ["Details", "Picture", "Details"])
+            self.assertFalse(s.b_picture.isHidden())
             opened.clear()
             b = box()
             self.assertIn(photo.SITE + "/api/ac_thumb.json?m=7C004D&n=1", asked)
-            self.assertEqual((b.view.pixmap().width(), b.by.text()), (400, "Photo: Example Person, Airport-Data.com"))
-            b.open_site()
+            self.assertEqual((b.view.pixmap().width(), b.by.text()), (338, "Photo: Example Person, Airport-Data.com"))
+            text = b.text.toPlainText()
+            self.assertIn("2011 (15 years)", text)
+            self.assertLess(text.index("Made by"), text.index("QFA401"))
+            QTest.mouseClick(b.view, Qt.MouseButton.LeftButton)          # the picture is a button
+            self.app.processEvents()
+            self.assertEqual(b.then, "picture")
+            PictureBox(w, "QFA401", b.asker, opened.append).open_site()
             self.assertEqual(opened, [one["link"]])
+            b = DetailsBox(w, "QFA401", s.picked_facts, (about.aircraft, "7C004D"), lambda: RouteBox(w, "7C004D", "QFA401"), (lambda: "Seen it at the airport", None))
+            self.assertEqual([x.text() for x in b.row], ["Comment (T)", "Picture (P)", "Route (M)", "Close (Esc)"])
+            self.assertIn("Seen it at the airport", b.text.toPlainText())
+            QTest.mouseClick(b.map, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertEqual((b.then, b.map.alive), ("map", False))
+            n = len(asked)
+            b = DetailsBox(w, "QFA401", s.picked_facts, (about.aircraft, "7C004D"))
+            self.assertEqual((len(asked), b.pictured), (n, True))        # known since the app started: not asked again
             one["link"] = "https://elsewhere.example/"
-            self.assertFalse(box().b_site.isEnabled())
+            self.assertFalse(PictureBox(w, "QFA401", box().asker, opened.append).row[0].isEnabled())
             pic = b"not a photo"
-            self.assertEqual(box().view.text(), "The photo can't be read.")
+            self.assertEqual(box().view.text(), "The picture can't be read.")
             answer["data"] = []
-            self.assertIn("has no photo", box().view.text())
-            s.toggle_texts()
-            self.assertTrue(s.b_photo.isHidden())                       # ACARS rows aren't aircraft
+            self.assertIn("No picture", box().view.text())
+            plain = box(None)
+            self.assertEqual(([x.text() for x in plain.row], "QFA401" in plain.text.toPlainText()), (["Close (Esc)"], True))
         self.assertIsNone(photo.find("nonsense"))
         for bad in ("http://airport-data.com/x", "https://airport-data.com.evil.example/x", "https://127.0.0.1/x", "file:///etc/passwd", ""):
             self.assertRaises(OSError, photo.get, bad)
+            self.assertRaises(OSError, about.get, bad)
+
+    def test_facts_from_the_open_databases(self):
+        from spectrumdeck import about
+        now = time.mktime((2026, 12, 26, 12, 0, 0, 0, 0, -1))
+        self.assertEqual([about.years(x, now) for x in ("1998-11-20", "2025-12-27", "1977", "2026-06-01", "1998-01-01", "", "0", "x")],
+                         ["20 November 1998 (28 years)", "27 December 2025 (less than a year)", "1977 (49 years)", "1 June 2026 (less than a year)", "1998 (28 years)", "", "", ""])
+        self.assertEqual([about.purpose(n)[:7] for n in ("ISS (ZARYA)", "NOAA 19", "METEOR-M2 3", "ISSUE 1", "")], ["A labor", "Weather", "Weather", "", ""])
+        facts = dict(about.airframe("7C6B2D"))                      # one known airliner in the register
+        self.assertEqual((facts["Model"], facts["Engines"].split(",")[0]), ("A320-232", "2 turbofans"))
+        self.assertEqual(about.airframe("4840D6"), [])
+        item = {"claims": {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q1"}}}}], "P18": [{"mainsnak": {"datavalue": {"value": "Demo ship.jpg"}}}],
+                           "P729": [{"mainsnak": {"datavalue": {"value": {"time": "+2003-00-00T00:00:00Z"}}}}], "P2043": [{"mainsnak": {"datavalue": {"value": {"amount": "+93.4"}}}}]}}
+
+        def get(url):
+            if "list=search" in url:
+                return json.dumps({"query": {"search": [{"title": "Q9"}] if "P458" in url else []}}).encode()
+            if "claims" in url:
+                return json.dumps({"entities": {"Q9": item}}).encode()
+            if "labels" in url:
+                return json.dumps({"entities": {"Q1": {"labels": {"en": {"value": "cruise ship"}}}}}).encode()
+            if "imageinfo" in url:
+                return json.dumps({"query": {"pages": {"1": {"imageinfo": [{"thumburl": "https://thumb.wikimedia.org/a.jpg", "descriptionurl": "https://commons.wikimedia.org/wiki/x",
+                                                                          "extmetadata": {"Artist": {"value": "<a href='x'>Example &amp; Co</a>"}, "LicenseShortName": {"value": "CC BY-SA 4.0"}}}]}}}}).encode()
+            return b"picture"
+        with mock.patch.object(about, "get", get):
+            got = about.ship("503000001", "9999999")
+            self.assertEqual((got["image"], got["by"]), (b"picture", "Picture: Example & Co, CC BY-SA 4.0, Wikimedia Commons"))
+            self.assertEqual([v.split(" (")[0] for _, v in got["facts"] if v], ["cruise ship", "2003", "93 m"])
+            self.assertIn("nothing on this vessel", about.ship("503000001")["trouble"])
 
     def test_comments(self):
         from spectrumdeck.dialogs import CommentBox
@@ -3171,7 +3731,8 @@ class Window(unittest.TestCase):
             b.save()
         s.row_clicked(0, 0)
         self.assertEqual(s.whose(), ("APRS", "VK3AAA", "VK3AAA"))
-        self.assertEqual(s.b_comment.text(), "Add a comment")
+        s.show_comment()
+        self.assertEqual(s.b_comment.text(), "Add a comment (T)")
         self.assertEqual(s.b_comment.fontInfo().pixelSize(), 14)            # as the details under it
         write("old")
         write("  =neighbour & co\nsecond line ")
@@ -3347,6 +3908,38 @@ class Window(unittest.TestCase):
         v.changed += 1
         s.close_page()
 
+    def test_a_click_on_the_iss_message(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w, s, t = self.w, self.w.sig, time.time()
+        w.settings["iss"] = True
+        try:
+            with mock.patch.object(w.iss, "look", lambda *a: (t, "ISS in 6 min")):
+                w.show()
+                w.go_tab(None)
+                w.show_iss()
+                self.assertEqual((w.iss_text.text(), w.iss_bar.isHidden()), ("ISS in 6 min", False))
+                QTest.mouseClick(w.iss_text, Qt.MouseButton.LeftButton)
+                self.assertEqual((s.tab, w.pages.currentIndex(), s.wanted), (10, 1, 25544))
+                s.halt()
+                s.src = s.sats
+                rows = [{"id": n} for n in (7, 25544)]
+                with mock.patch.object(s.sats, "listed", lambda: rows), mock.patch.object(s.sats, "rows", lambda: [("",) * len(s.sats.columns)] * 2), \
+                        mock.patch.object(s.sats, "details", lambda k: [("Satellite", str(k))]), \
+                        mock.patch.object(s.sats, "points", lambda: []):
+                    s.sats.changed += 1
+                    s.tick()
+                    s.tick()
+                    self.assertEqual((s.row_key, s.wanted, s.current_table().currentRow()), (25544, None, 1))
+                self.assertFalse(w.iss_bar.isHidden())
+                QTest.mouseClick(w.iss_x, Qt.MouseButton.LeftButton)
+                w.show_iss()
+                self.assertTrue(w.iss_bar.isHidden())               # for the rest of this pass
+        finally:
+            w.settings["iss"], w.iss_off = False, 0
+            w.go_tab(None)
+            w.hide()
+
     def test_iss_key(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
@@ -3518,6 +4111,16 @@ class Window(unittest.TestCase):
             a.push(b"\1\0" * 2048)
             time.sleep(0.15)
             self.assertEqual(log[4:], ["open", "write"])
+            time.sleep(0.4)
+            log.clear()
+            a.push(b"\1\0" * 2048)
+            time.sleep(0.05)
+            with mock.patch.object(sdr.Audio, "IDLE", 60):
+                a.muted = True                                  # muted, it doesn't wait for that
+                for _ in range(8):
+                    a.push(bytes(4096))
+                    time.sleep(0.05)
+            self.assertEqual((log[0], log[-1], log.count("open"), log.count("free")), ("open", "free", 1, 1))
             a.alive = False
             a.ev.set()
             a.join(2)
@@ -3629,6 +4232,46 @@ class Window(unittest.TestCase):
         self.assertIn("HackRF", s.message)
         s.message = ""
 
+    def test_waterfall_ring(self):
+        """The newest row is on top, the older ones below it in order, also after the ring has gone round."""
+        from PyQt6.QtGui import QImage
+        from spectrumdeck.dsp import FFT_N
+        from spectrumdeck.ui import View, Waterfall
+        view = View()
+        fall = Waterfall(view)
+        fall.resize(64, 10)
+        for k in range(23):
+            fall.feed(np.full(FFT_N, -90.0 + 1.5 * k, np.float32), view.lo, view.fs, -90.0)
+        im = QImage(64, 10, QImage.Format.Format_RGB32)
+        fall.render(im)
+        seen = [im.pixel(40, y) for y in range(10)]
+        self.assertNotEqual(fall.top, 0)
+        self.assertEqual(seen, [int(x) for x in np.roll(fall.img, -fall.top, axis=0)[:, 40]])
+        fresh = Waterfall(view)
+        fresh.resize(64, 10)
+        fresh.rows.extend(list(fall.rows)[1:])
+        fresh.feed(np.full(FFT_N, -90.0 + 1.5 * 22, np.float32), view.lo, view.fs, -90.0)       # drawn afresh, it looks the same
+        im2 = QImage(64, 10, QImage.Format.Format_RGB32)
+        fresh.render(im2)
+        self.assertEqual(seen, [im2.pixel(40, y) for y in range(10)])
+        self.assertEqual(len(set(seen)), 10)
+
+    def test_the_radio_comes_before_drawing(self):
+        w, e = self.w, self.w.engine
+        frame = {"freq": e.freq, "psd": np.full(2048, -90.0, np.float32), "lo": e.lo, "fs": e.fs, "floor": -90.0, "level": -90.0, "snr": 0.0, "open": False,
+                 "clip": 0.0, "adc": -40.0, "near": {}, "audio": np.zeros(2048), "dev": None, "ferr": None, "tone": None}
+        from spectrumdeck.dsp import FFT_N
+        frame["psd"] = np.full(FFT_N, -90.0, np.float32)
+        with mock.patch.object(w.plot, "update") as drawn:
+            for waiting, ago, times in ((0, 0, 1), (4, 0, 1), (4, 1, 2), (2, 0, 3)):
+                e.blocks.extend([None] * waiting)
+                w.drawn = time.time() - ago
+                e.frames.append(dict(frame))
+                w.tick()
+                e.blocks.clear()
+                self.assertEqual(drawn.call_count, times)
+        self.assertEqual(len(w.fall.rows), 4)                   # nothing is missing from the history
+
     def test_space_listens(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
@@ -3708,7 +4351,7 @@ class Window(unittest.TestCase):
         self.assertEqual([r[1] for r in rows[:2]], [time.strftime("%d %b", time.localtime(t - 86400 * k)) if time.localtime(t - 86400 * k).tm_year == time.localtime(t).tm_year
                                                     else time.strftime("%d %b %Y", time.localtime(t - 86400 * k)) for k in (0, 1)])
         self.assertRegex(rows[3][1], r"^\d\d \w{3} \d{4}$")
-        self.assertEqual((len(rows[1]), rows[1][7]), (len(new.columns), "day 1"))
+        self.assertEqual((len(rows[1]), rows[1][3], rows[1][8]), (len(new.columns), "day 1", "day 1"))
         self.assertEqual(len(new.fresh), 1)                             # the old ones are not saved a second time
         self.assertEqual(dict(new.details(-1))["From"], "VK3AA1")
         self.assertEqual(history.packet("APRS", rows[1])[0], "VK3AA1")
@@ -3718,7 +4361,7 @@ class Window(unittest.TestCase):
             x.forget()
             x.log.clear()
             x.ids.clear()
-            x.add(("10:00:00", "NEW", "All", "", "Status", "", "today", ""))
+            x.add(("10:00:00", "NEW", "All", "", "Status", "", "today", "")[:7 if tab == 3 else 8])
             x.restore([(t - 86400 * k, {"From": f"OLD{k}"}) for k in (1, 2, 3)])
             w.go_tab(tab)
             s.halt()
@@ -4172,7 +4815,7 @@ class Lists(unittest.TestCase):
 
     def test_no_channel_twice_across_the_shipped_lists(self):
         lists, _ = ch.load_dir(os.path.join(os.path.dirname(__file__), "..", "channels"))
-        f = [c.freq for v in lists.values() for c in v]
+        f = [c.freq for n, v in lists.items() if n != ch.FAR for c in v]
         self.assertEqual(sorted({x for x in f if f.count(x) > 1}), [])
 
     def test_import_replaces_and_keeps_a_backup(self):

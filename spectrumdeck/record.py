@@ -216,10 +216,14 @@ def capture_path(t=None):
     return unique(os.path.join(folder("Captures"), f"{stamp(t)} Wi-Fi.pcap"))
 
 
+def picture_file(name, freq, mode):
+    return unique(os.path.join(folder("Pictures"), f"{stamp()} {safe(name)} {freq / 1e6:.4f} {mode}.png"))
+
+
 def listing():
     """[(kind, name, path, size, mtime)], newest first. A SigMF pair is one entry."""
     out = []
-    for kind in ("Audio", "Signals", "Captures", "Logs"):
+    for kind in ("Audio", "Pictures", "Signals", "Captures", "Logs"):
         d = os.path.join(HOME, kind)
         for n in os.listdir(d) if os.path.isdir(d) else []:
             if n.endswith(".sigmf-meta"):

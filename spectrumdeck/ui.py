@@ -9,12 +9,12 @@ from dataclasses import replace
 import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow, QMenu, QPushButton, QSizePolicy, QStackedWidget,
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import dialogs, history, power
+from . import dialogs, hints, history, power, record, sats
 from .devices import RtlSdr
 from .dsp import FFT_N, flatten
 from .fmfind import find_fm
@@ -35,7 +35,8 @@ HELP = """<style>td{padding:3px 14px 3px 0}</style><table>
 <tr><td><b>Space</b></td><td>start / stop scanning this list</td></tr>
 <tr><td><b>N</b></td><td>scanning: move on now, and check this channel again next time round</td></tr>
 <tr><td><b>X</b></td><td>scanning: skip this channel until the scan restarts</td></tr>
-<tr><td><b>[ &nbsp; ]</b></td><td>squelch down / up (0 is always open)</td></tr>
+<tr><td><b>[ &nbsp; ]</b></td><td>squelch down / up (0 is always open). <b>;</b> picks a level</td></tr>
+<tr><td><b>Enter</b></td><td>show the picture coming in large (SSTV, from satellites and radio amateurs)</td></tr>
 <tr><td><b>- &nbsp; =</b></td><td>volume down / up</td></tr>
 <tr><td><b>V</b></td><td>mute / unmute (recording carries on)</td></tr>
 <tr><td><b>M / D</b></td><td>pick a mode / pick a band</td></tr>
@@ -67,8 +68,11 @@ In Band sweep, <b>Enter</b> opens and closes the details of the picked row.
 <b>Up / Down</b>, or a click on a row or on the map, shows the details of what you pick, and <b>T</b> opens your comment on it. Click a column's name to sort by it. In the ATC tab, <b>N</b>, <b>X</b> and <b>R</b>
 work as they do here.
 In the Int.Rdo tab, <b>Enter</b> listens or disconnects, <b>S</b> changes between receivers and stations, and <b>/</b> finds one by name.
-In the ADS-B tab, <b>A</b> changes between aircraft and their messages (ACARS), <b>P</b> shows a photo and <b>M</b> the route.
-In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>"""
+In the ADS-B tab, <b>A</b> changes between aircraft and their messages (ACARS), <b>D</b> shows a photo with everything about the aircraft, and <b>M</b> its route.
+In the Satellites tab, <b>S</b> lists everything the picked satellite sends, and <b>I</b> switches the messages about the ISS passing over on or off.
+In the Finder tab, and in ADS-B while it shows ACARS, <b>N</b> goes to the next kind of signal.</p>
+<p>Every other button in the tabs and boxes shows its own key, such as <b>O</b> to stop or start and <b>L</b> to save the list. <b>C</b> opens the pick list
+at the bottom left. On a map, <b>Page Up</b> and <b>Page Down</b> zoom, <b>J</b> fits everything in and <b>W</b> makes it wide. In a receiver's spectrum, <b>[</b> and <b>]</b> zoom.</p>"""
 
 
 def font(size, mono=False, bold=False):
@@ -90,6 +94,11 @@ def _colormap():
 
 
 CMAP = _colormap()
+
+
+def morse_line(got):
+    """Morse as text, in the same strip as a station's own name. The newest letters stay in sight."""
+    return got and {"name": "Morse", "text": got["text"], "type": f"{got['speed']} words a minute" if got["speed"] else "", "traffic": False, "newest": True}
 
 
 def heat(db_above):
@@ -124,6 +133,15 @@ def to_pixels(row, a, b, width):
         end = min(idx[np.nonzero(ok)[0][-1] + 1], n)
         out[..., ok] = np.maximum.reduceat(row[..., :end], s, axis=-1)
     return out
+
+
+def trace(p, pts, brush):
+    """Draw a spectrum line, a little thicker than one pixel. A pen of 1.4 pixels takes Qt 60 times as long, and the radio waits for it."""
+    p.setPen(QPen(brush, 1))
+    p.drawPolyline(pts)
+    p.translate(0, 0.5)
+    p.drawPolyline(pts)
+    p.translate(0, -0.5)
 
 
 def polyline(ys):
@@ -292,6 +310,12 @@ class SpectrumPlot(Tunable):
     pull = None                 # the width while an edge of the yellow band is dragged
     widened = pyqtSignal(float)
     rds = None                  # what an FM station says about itself, see rds.py
+    hinted = pyqtSignal(object)
+    spots = ()                  # [(where its name is drawn, hint)], as painted last
+
+    def hint_at(self, pos):
+        """The hint whose name is under the mouse, or None."""
+        return next((h for r, h in self.spots if r.contains(pos)), None) if self.labels else None
 
     def __init__(self, view, win):
         super().__init__(view)
@@ -321,12 +345,19 @@ class SpectrumPlot(Tunable):
             self.pull = ch.width_for(mode, half if mode in ("USB", "LSB") else 2 * half)
             self.update()
         elif self.grab_x is None:
-            self.setCursor(Qt.CursorShape.SplitHCursor if self.on_edge(x) else Qt.CursorShape.CrossCursor)
+            h = self.hint_at(e.position())
+            self.setToolTip(self.win.hint_words(h) if h else "")
+            self.setCursor(Qt.CursorShape.PointingHandCursor if h else Qt.CursorShape.SplitHCursor if self.on_edge(x) else Qt.CursorShape.CrossCursor)
         else:
             super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
         if self.pull is None:
+            h = self.hint_at(e.position())
+            if h and self.grab_x is not None and abs(e.position().x() - self.grab_x) <= 10:
+                self.grab_x = None
+                self.hinted.emit(h)
+                return
             return super().mouseReleaseEvent(e)
         bw, self.pull = self.pull, None
         self.widened.emit(float(bw))
@@ -337,7 +368,7 @@ class SpectrumPlot(Tunable):
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.RightButton:
             self.win.open_peaks(self)
-        elif self.on_edge(e.position().x()):
+        elif self.on_edge(e.position().x()) and not self.hint_at(e.position()):
             self.pull = self.bw
         else:
             super().mousePressEvent(e)
@@ -377,7 +408,7 @@ class SpectrumPlot(Tunable):
         def put(text, f, colour, room):
             nonlocal x
             p.setFont(f)
-            text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(room))
+            text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideLeft if rds.get("newest") else Qt.TextElideMode.ElideRight, int(room))
             p.setPen(QColor(colour))
             line.setLeft(x)
             p.drawText(line, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
@@ -392,6 +423,25 @@ class SpectrumPlot(Tunable):
             put(rds["name"], font(15, bold=True), AMBER, w - side - x)
         if rds["text"] and w - side - x > 60:
             put(rds["text"], font(14), TEXT, w - side - x)
+
+    def hints(self, p, a, b, w, head):
+        """A second row of names, for what is not in the shown list. Blue ones open a tab, so they get their place first."""
+        got, m = [], p.fontMetrics()
+        there = hints.between(self.win.hints, a, b)
+        for h in there:
+            x = self.x_of(h.freq)
+            p.setPen(QColor(CYAN if h.tab is not None else "#596070"))
+            p.drawLine(QPointF(x, head), QPointF(x, head + 4))
+        for h in sorted(there, key=lambda h: (h.tab is None, h.freq)):
+            tw = m.horizontalAdvance(h.name)
+            x = min(max(self.x_of(h.freq) - tw / 2, 36), w - tw - 4)
+            box = QRectF(x - 4, head + 22, tw + 8, 17)
+            if abs(x + tw / 2 - self.x_of(h.freq)) > tw / 2 or any(box.intersects(r) for r, _ in got):       # no room
+                continue
+            got.append((box, h))
+            p.setPen(QColor(CYAN if h.tab is not None else "#838995"))
+            p.drawText(QPointF(x, head + 35), h.name)
+        return got
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -425,20 +475,19 @@ class SpectrumPlot(Tunable):
         x0, x1 = self.edges()
         p.fillRect(QRectF(x0, 0, max(2, x1 - x0), axis), QColor(255, 176, 58, 46))
         if self.avg is not None:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             ba, bb = self.view.bins()
             pk = to_pixels(self.peak + 200, ba, bb, w) - 200
             av = to_pixels(self.avg + 200, ba, bb, w) - 200
-            p.setPen(QPen(QColor("#4d5b66" if self.falls() == "normal" else "#b8993c"), 1))      # yellow when it is there to be read
-            p.drawPolyline(polyline(y(np.clip(pk, bot_db, top_db))))
             pts = polyline(y(np.clip(av, bot_db, top_db)))
             path = QPainterPath()
             path.addPolygon(pts)
             path.lineTo(w, axis)
             path.lineTo(0, axis)
-            p.fillPath(path, heat_brush(y, self.floor, 105))
-            p.setPen(QPen(heat_brush(y, self.floor), 1.4))
-            p.drawPolyline(pts)
+            p.fillPath(path, heat_brush(y, self.floor, 105))        # its edge is under the line, so it needn't be smooth
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor("#4d5b66" if self.falls() == "normal" else "#b8993c"), 1))      # yellow when it is there to be read
+            p.drawPolyline(polyline(y(np.clip(pk, bot_db, top_db))))
+            trace(p, pts, heat_brush(y, self.floor))
             thr = self.win.engine.squelch.threshold
             if thr > 0:
                 yy = y(self.floor + thr)
@@ -446,7 +495,7 @@ class SpectrumPlot(Tunable):
                 p.drawLine(QPointF(max(0, x0 - 26), yy), QPointF(min(w, x1 + 26), yy))
         # channel markers, labelled while there is room
         p.setFont(font(12))
-        last = -99
+        last, own = -99, []
         for c in self.win.chans_sorted if self.labels else ():
             if a < c.freq < b:
                 x = self.x_of(c.freq)
@@ -455,7 +504,9 @@ class SpectrumPlot(Tunable):
                 tw = p.fontMetrics().horizontalAdvance(c.name)
                 if x - tw / 2 > last + 8 and x - tw / 2 > 34 and x + tw / 2 < w:
                     p.drawText(QPointF(x - tw / 2, head + 19), c.name)
+                    own.append((QRectF(x - tw / 2 - 4, head + 5, tw + 8, 17), hints.Hint(c.freq, c.name, c.mode)))
                     last = x + tw / 2
+        self.spots = own + self.hints(p, a, b, w, head) if self.labels else ()
         if rds:
             self.banner(p, w, rds)
         if self.pull:                               # say how wide it is while it is dragged
@@ -469,11 +520,12 @@ class SpectrumPlot(Tunable):
 
 
 class Waterfall(Tunable):
+    """The history. The picture is a ring: a new row takes the place of the oldest, and `top` says where the newest is."""
     KEEP = 420
 
     def __init__(self, view):
         super().__init__(view)
-        self.rows, self.img, self.key, self.floor = deque(maxlen=self.KEEP), None, None, -90.0
+        self.rows, self.img, self.key, self.floor, self.top = deque(maxlen=self.KEEP), None, None, -90.0, 0
 
     @staticmethod
     def pack(psd):
@@ -498,16 +550,16 @@ class Waterfall(Tunable):
         w, h = self.width(), self.height()
         key = (w, h, self.view.range())
         if self.img is None or key != self.key:
-            self.key, self.img = key, np.zeros((h, w), np.uint8)
+            self.key, self.img, self.top = key, np.full((h, w), CMAP[0], np.uint32), 0
             # All the rows from one frequency are drawn in one go. One at a time, each would wait its turn behind the thread that draws the map.
             alike = {}
             for k, (at, rate, _) in zip(range(h), self.rows):
                 alike.setdefault((at, rate), []).append(k)
             for (at, rate), ks in alike.items():
-                self.img[ks] = self.line((at, rate, np.stack([self.rows[k][2] for k in ks])), w)
-        else:
-            self.img[1:] = self.img[:-1].copy()
-            self.img[0] = self.line(self.rows[0], w)
+                self.img[ks] = CMAP[self.line((at, rate, np.stack([self.rows[k][2] for k in ks])), w)]
+        elif h:
+            self.top = (self.top - 1) % h
+            self.img[self.top] = CMAP[self.line(self.rows[0], w)]
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -515,8 +567,11 @@ class Waterfall(Tunable):
             p.fillRect(self.rect(), QColor(BG))
             return
         h, w = self.img.shape
-        buf = CMAP[self.img]
-        p.drawImage(0, 0, QImage(buf.tobytes(), w, h, w * 4, QImage.Format.Format_RGB32))
+        if h and w:
+            ring = QImage(self.img.data, w, h, w * 4, QImage.Format.Format_RGB32)
+            p.drawImage(QPoint(0, 0), ring, QRect(0, self.top, w, h - self.top))
+            if self.top:
+                p.drawImage(QPoint(0, h - self.top), ring, QRect(0, 0, w, self.top))
         x = self.x_of(self.view.freq)
         p.setPen(QPen(QColor(255, 176, 58, 150), 1))
         p.drawLine(QPointF(x, 0), QPointF(x, 10))
@@ -596,11 +651,10 @@ class Instruments(QWidget):
         p.setPen(QColor(DIM))
         p.setFont(font(12))
         p.drawText(box.adjusted(6, 2, 0, 0), "Audio")
-        p.setPen(QPen(QColor(GREEN if live else "#4b525c"), 1.2))
         s = self.scope[::4]
         k = box.height() / 2 * 0.92
-        p.drawPolyline(QPolygonF([QPointF(box.left() + i * box.width() / (len(s) - 1),
-                                          box.center().y() - float(v) * k) for i, v in enumerate(s)]))
+        trace(p, QPolygonF([QPointF(box.left() + i * box.width() / (len(s) - 1),
+                                          box.center().y() - float(v) * k) for i, v in enumerate(s)]), QColor(GREEN if live else "#4b525c"))
         self.facts(p, QRectF(14, y + 58, w - 28, h - y - 66))
 
     def facts(self, p, box):
@@ -814,6 +868,84 @@ TABS = (("Main", None), ("Int.Rdo", 12), ("Wi-Fi", 0), ("BT", 1), ("ADS-B", 6), 
 TAB_KEYS = {None: "Esc", 12: "`", **{k: f"F{i}" for i, (_, k) in enumerate(TABS[2:], 1)}}
 
 
+class PictureCorner(QFrame):
+    """The picture that is coming in, or came last, over the waterfall. A click or Enter shows it large."""
+    WIDE, HIGH = 256, 192
+    high = HIGH
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.shown, self.shut, self.path, self.freq, self.rows = win, None, None, None, 0, -1
+        self.setStyleSheet(f"QFrame {{ background:{RAISED}; border:1px solid {LINE}; border-radius:4px }} QLabel {{ border:0; font-size:12px }}")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        v, top = QVBoxLayout(self), QHBoxLayout()
+        v.setContentsMargins(6, 3, 6, 6)
+        v.setSpacing(3)
+        self.text, self.view = QLabel(), QLabel()
+        off = QPushButton("×")
+        off.setFixedSize(24, 22)
+        off.setStyleSheet("QPushButton { border:0; background:transparent; font-size:17px; padding:0 }")
+        off.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        off.setToolTip("Hide this picture. It is still saved")
+        off.clicked.connect(self.close_it)
+        top.addWidget(self.text, 1)
+        top.addWidget(off)
+        v.addLayout(top)
+        v.addWidget(self.view)
+        self.view.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.setToolTip("Show it large (Enter)")
+        self.hide()
+
+    def take(self, p, path=None):
+        if p is self.shut:
+            return
+        if p is not self.shown:
+            self.shown, self.freq, self.rows, self.path = p, self.win.engine.freq, -1, None
+        self.path = path or self.path
+        if p.rows != self.rows or path:
+            self.rows = p.rows
+            self.text.setText(f"{p.mode.name}   {'saved' if self.path else f'{p.rows} of {p.mode.height} lines'}   (Enter)")
+            self.view.setPixmap(QPixmap.fromImage(dialogs.as_image(p.image(), p.mode.height)).scaled(self.WIDE, self.high, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            self.adjustSize()
+
+    def place(self):
+        on = self.win.fall
+        high = min(self.HIGH, max(60, on.height() - 48 - (0 if self.win.iss_bar.isHidden() else self.win.iss_bar.height() + 6)))
+        if high != self.high:                                   # smaller while there is a message under it
+            self.high, self.rows = high, -1
+            self.take(self.shown)
+        self.move(on.mapTo(self.win, QPoint(on.width() - self.width() - 6, 6)))
+        if self.isHidden():
+            self.show()
+            self.raise_()
+
+    def close_it(self):
+        self.shut, self.shown = self.shown, None
+        self.hide()
+
+    def enlarge(self):
+        dialogs.SoundPictureBox(self.win, lambda: (self.shown, self.path)).exec()
+
+    def mouseReleaseEvent(self, ev):
+        if self.shown:
+            self.enlarge()
+
+
+class SearchLine(QLineEdit):
+    """Takes the keys only when you ask for it, with a click or /. The system also hands it over when the window opens or comes back, and then
+    the shortcuts of the main screen would stop working."""
+    ASKED = Qt.FocusReason.MouseFocusReason, Qt.FocusReason.ShortcutFocusReason, Qt.FocusReason.PopupFocusReason
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+
+    def focusInEvent(self, ev):
+        super().focusInEvent(ev)
+        if ev.reason() not in self.ASKED:
+            QTimer.singleShot(0, self.win.setFocus)
+
+
 class MainWindow(QMainWindow):
     fm_done = pyqtSignal(object)
     save_settings = staticmethod(lambda: None)      # the start script knows the file
@@ -846,6 +978,31 @@ class MainWindow(QMainWindow):
         self.banner.clicked.connect(self.banner.hide)
         self.banner.hide()
         self.told = 0, ""
+        self.iss, self.iss_off = sats.IssWatch(), 0          # the station's passes, and the pass you clicked away
+        self.iss_bar = QFrame(self)
+        self.iss_bar.setObjectName("iss")
+        self.iss_bar.setStyleSheet(f"#iss {{ background:{RAISED}; border:1px solid {AMBER}; border-radius:4px }} "
+                                   f"QPushButton {{ background:transparent; color:{TEXT}; border:0; padding:3px 10px; font-size:14px }} QPushButton:hover {{ color:{AMBER} }}")
+        row = QHBoxLayout(self.iss_bar)
+        row.setContentsMargins(1, 1, 1, 1)
+        row.setSpacing(0)
+        self.iss_text, self.iss_x = QPushButton(), QPushButton("×")
+        for b, slot, tip in ((self.iss_text, self.sig.show_iss, "Show it in the Satellites tab"),
+                             (self.iss_x, self.hide_iss, "Hide this for the rest of the pass. In the Satellites tab, I switches these messages off and on")):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _, f=slot: f())
+            row.addWidget(b)
+        self.iss_x.setFixedWidth(34)
+        self.iss_x.setStyleSheet("QPushButton { font-size:19px; padding:0 }")
+        self.iss_bar.hide()
+        self.picture, self.pictures = PictureCorner(self), deque()         # finished ones wait here to be saved
+        self.engine.pictures.done = lambda p: self.pictures.append((self.engine.seen[0] if self.engine.seen else 0, self.engine.label, p))
+        self.iss_clock = QTimer(self)
+        self.iss_clock.timeout.connect(self.show_iss)
+        self.iss_clock.start(5000)
+        self.drawn = 0
         self.history, self.taken = history.History(on=settings.get("history", True)), time.time()
         if self.history.on:
             for tab, s in (("APRS", self.sig.aprs), ("LoRa", self.sig.lora)):
@@ -898,7 +1055,7 @@ class MainWindow(QMainWindow):
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # about equally wide
             b.setFixedHeight(28)
             b.setStyleSheet("QPushButton { padding:2px 0; font-size:13px }")
-            strip.addWidget(b, 107 if k == 5 else 100)            # the longest name gets a few pixels more
+            strip.addWidget(b, 100)
             self.tabs[k] = b
         self.tabs[None].setChecked(True)
         whole.addLayout(strip)
@@ -915,9 +1072,10 @@ class MainWindow(QMainWindow):
         self.pick = QComboBox()
         self.pick.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.pick.activated.connect(lambda: self.show_list(self.pick.currentText()))
-        self.search = QLineEdit()
+        self.search = SearchLine(self)
         self.search.setPlaceholderText("Search  ( / )")
         self.search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)          # so that a click anywhere else leaves the search box
         self.search.textChanged.connect(self.fill)
         self.search.returnPressed.connect(self.search_done)
         self.list = dialogs.paged(QListWidget())
@@ -1011,6 +1169,7 @@ class MainWindow(QMainWindow):
             w.tuned.connect(self.click_tune)
             w.panned.connect(self.pan)
         self.plot.widened.connect(self.set_width)
+        self.plot.hinted.connect(self.open_hint)
         mid.addWidget(self.plot, 5)
         mid.addWidget(self.fall, 6)
         self.msg = QLabel()
@@ -1021,7 +1180,7 @@ class MainWindow(QMainWindow):
 
         ctl = QHBoxLayout()
         ctl.setSpacing(6)
-        self.b_scan = self.button("Scan (Space)", self.toggle_scan)
+        self.b_scan = self.button("Scan (Spc)", self.toggle_scan)
         self.b_scan.setCheckable(True)
         self.b_next = self.button("Next (N)", self.scan_next)
         self.b_skip = self.button("Skip (X)", self.scan_skip)
@@ -1034,7 +1193,7 @@ class MainWindow(QMainWindow):
         self.b_type = self.button("MHz (T)", self.type_freq)
         self.b_type.setToolTip("Type a frequency")
         self.b_sql = self.button("", self.open_squelch)
-        self.b_sql.setToolTip("How strong a signal must be, in dB, before you hear it ([ and ])")
+        self.b_sql.setToolTip("How strong a signal must be, in dB, before you hear it. [ and ] lower and raise it")
         for b in (self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_width, self.b_gain, self.b_type, self.b_sql):
             b.setFixedWidth(90)                     # all even, and they stay put when the words change
             b.setStyleSheet("QPushButton { padding:6px 2px }")
@@ -1138,9 +1297,10 @@ class MainWindow(QMainWindow):
     def show_list(self, name):
         self.stop_scan()
         self.pick.setCurrentText(name)
-        self.chans = [c for n, v in self.lists.items() if n != ch.FAVS for c in v] if name == ALL else list(self.menu.get(name, []))
+        self.chans = [c for n, v in self.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v] if name == ALL else list(self.menu.get(name, []))
         self.chans_sorted = sorted(self.chans, key=lambda c: c.freq)
         self.plan = ch.plan_windows(self.chans, self.engine.fs)
+        self.hints = hints.merge([c for n, v in self.lists.items() if n not in (ch.FAVS, ch.FAR) for c in v], self.chans, self.sig.tab_for)
         self.near = {}
         self.b_fav.setChecked(name == ch.FAVS)
         self.engine.watch = [(c.freq, ch.MODE_BW[c.mode], {"USB": 1, "LSB": -1}.get(c.mode, 0)) for c in self.chans]
@@ -1300,6 +1460,21 @@ class MainWindow(QMainWindow):
         if self.engine.mode == "CW":                # too narrow to hit by hand: take the strongest signal by the mouse
             f, grid = self.plot.strongest(f, max(4 * per_px, 500)), 10
         self.tune_free(round(f / grid) * grid)
+
+    def hint_words(self, h):
+        """What a click on it does."""
+        return f"Open the {self.sig.TABS[h.tab]} tab" if h.tab is not None else f"Tune to {h.freq / 1e6:g} MHz"
+
+    def open_hint(self, h):
+        """A name in the second row of the spectrum: tune to it, and open the tab that suits it."""
+        self.tune_free(h.freq, h.mode)
+        if h.tab is None:
+            return
+        if h.tab == hints.ADSB:
+            self.sig.texting = h.freq < 200e6
+        self.sig.open(h.tab)
+        if h.sat:
+            self.sig.show_sat(h.sat)
 
     def pan(self, delta):
         """Drag the spectrum sideways. Zoomed in, the view follows the tuned frequency, so that moves instead."""
@@ -1498,7 +1673,7 @@ class MainWindow(QMainWindow):
     def set_sql(self, v):
         self.sql = int(min(max(v, 0), 30))
         self.engine.squelch.threshold = float(self.sql)
-        self.b_sql.setText(f"Squelch {self.sql}" if self.sql else "Squelch off")
+        self.b_sql.setText(f"Squelch {self.sql} (;)" if self.sql else "Squelch off (;)")
 
     def squelch_menu(self):
         return self.choices([(f"{v} dB" if v else "Off", {0: "always open", 6: "usual"}.get(v, ""), v == self.sql, lambda v=v: self.set_sql(v))
@@ -1519,7 +1694,7 @@ class MainWindow(QMainWindow):
         self.set_mute(not self.engine.quiet)
 
     def set_mute(self, on):
-        self.engine.quiet = on
+        self.engine.quiet = self.engine.audio.muted = on
         if hasattr(self, "b_mute"):         # the volume is set once before the button exists
             self.b_mute.setChecked(on)
         if hasattr(self, "sig"):
@@ -1579,7 +1754,11 @@ class MainWindow(QMainWindow):
 
     def open_signals(self):
         self.stop_scan()
-        self.sig.open(self.sig.tab_for(self.chan()))
+        tab, h = self.sig.tab_for(self.chan()), hints.at(self.hints, self.engine.freq)
+        if tab is None and h and h.tab is not None:
+            self.open_hint(h)
+        else:
+            self.sig.open(tab)
 
     def step_tab(self, by):
         """The tab to the left or right of this one, round and round."""
@@ -1614,6 +1793,59 @@ class MainWindow(QMainWindow):
         self.settings["source"] = key
         self.fill()
         self.say(f"Receiving with {'the internal SDR' if key == 'internal' else e.dev.name}.")
+
+    def show_iss(self):
+        """A small line while the space station is about to pass over, or does."""
+        say = self.iss.look(self.sig.shown_place()) if self.settings.get("iss", True) else None
+        if not say or say[0] == self.iss_off:
+            self.iss_bar.hide()
+            return
+        self.iss_text.setText(say[1])
+        self.iss_bar.adjustSize()
+        self.iss_bar.move(self.iss_place(self.iss_bar.width()))
+        if self.iss_bar.isHidden():
+            self.iss_bar.show()
+            self.iss_bar.raise_()
+        if self.banner.isVisible():                     # a battery warning goes on top
+            self.banner.raise_()
+
+    def show_picture(self):
+        """A picture coming in as sound, small, in the corner of the waterfall. Whole ones are saved."""
+        e, view = self.engine, self.picture
+        while self.pictures:
+            freq, name, p = self.pictures.popleft()
+            path = record.picture_file(name if name != "Manual" else "Picture", freq, p.mode.name)
+            try:
+                ok = dialogs.as_image(p.image()).save(path)
+            except OSError:
+                ok = False
+            self.say("Picture saved. It is in Files (C)." if ok else "The picture couldn't be saved. Is the disk full?")
+            view.take(p, path if ok else None)
+        now = e.pictures.now
+        if now and now is not view.shut and now.n >= 3 and now.quality > 0.3:
+            view.take(now)
+        if view.shown and (self.pages.currentIndex() or view.freq != e.freq):
+            view.hide()
+            if view.freq != e.freq:
+                view.shown = None
+        elif view.shown:
+            view.place()
+
+    def iss_place(self, wide):
+        """In the middle, just above the buttons at the bottom: on Main in the waterfall, elsewhere over the end of the table."""
+        on = self.sig.holder if self.pages.currentIndex() else self.fall
+        at = on.mapTo(self, QPoint(on.width() // 2, on.height() - self.iss_bar.height() - 6))
+        return QPoint(max(8, (at.x() if on is self.fall else self.width() // 2) - wide // 2), at.y())
+
+    def hide_iss(self):
+        say = self.iss.look(self.iss.place)
+        self.iss_off = say[0] if say else 0
+        self.iss_bar.hide()
+
+    def switch_iss(self):
+        on = self.settings["iss"] = not self.settings.get("iss", True)
+        self.sig.tell(f"Messages about the ISS passing over are {'on' if on else 'off'}. Press I to change that.", 6)
+        self.show_iss()
 
     def protect(self):
         """Show what the power guard says, and switch the radio off when it has to."""
@@ -1705,7 +1937,8 @@ class MainWindow(QMainWindow):
         e, c = self.engine, self.chan()
         what = [f"{e.mode}, {ch.width_words(e.bw)}" + ("" if self.freq_l.full else " wide"), ch.BANDS[ch.band_of(e.freq)][0]]
         if not c:
-            return "   ".join(what), "Not in this list"
+            h = hints.at(self.hints, e.freq)
+            return "   ".join(what), "Not in this list" + (f". Press B for the {self.sig.TABS[h.tab]} tab" if h and h.tab is not None else "") if h else "Not in this list"
         what.append(f"{c.step / 1e3:g} kHz steps")
         return "   ".join(what), "   ".join(dict.fromkeys(x for x in (ch.title(c.path) if c.path else c.source, c.comment) if x))
 
@@ -1730,6 +1963,7 @@ class MainWindow(QMainWindow):
         wave = 299.792458e6 / f
         rows += [("Wavelength", f"{wave:.2f} m" if wave < 100 else f"{wave:.0f} m"),
                  ("1/4 wave antenna", f"{wave / 4 * 95:.0f} cm" if wave < 8 else f"{wave / 4 * 0.95:.1f} m"),
+                 *([("Following", f"{e.shift / 1e3:+.1f} kHz of drift")] if e.follow else []),
                  ("SDR", e.dev.name if e.source != "internal" else "HackerGadgets AIO v2"),
                  ("SDR centre", f"{e.lo / 1e6:.4f} MHz"), ("SDR sees", f"{e.fs / 1e6:g} MHz at once"), ("Lost blocks", str(e.dropped))]
         return "Reception", rows
@@ -1792,7 +2026,7 @@ class MainWindow(QMainWindow):
                 self.level = (e.dev.name, last["fs"]), flatten(last["fs"] if isinstance(e.dev, RtlSdr) else 0)
             psd = last["psd"] + self.level[1]           # for the picture only
             plot.feed(psd, last["floor"])
-            plot.rds = last.get("rds")
+            plot.rds = last.get("rds") or morse_line(last.get("morse"))
             fall.feed(psd, last["lo"], last["fs"], last["floor"])
             self.inst.feed(last)
             self.sig.voice_frame(last)
@@ -1804,8 +2038,11 @@ class MainWindow(QMainWindow):
             old = self.near
             self.near = {i: max(v, old.get(i, 0) * 0.85) for i, v in last["near"].items() if i < len(self.chans)}
             plot.bw = e.bw
-            for w in (plot, fall, self.inst):
-                w.update()
+            # The radio comes first: while its data piles up, draw only now and then.
+            if len(e.blocks) < 3 or time.time() - self.drawn > 0.3:
+                self.drawn = time.time()
+                for w in (plot, fall, self.inst):
+                    w.update()
             self.ticks = (self.ticks + 1) % 5
             if not self.ticks:
                 self.list.viewport().update()
@@ -1819,6 +2056,7 @@ class MainWindow(QMainWindow):
         self.sig.tick()
         if time.time() - self.taken > history.EVERY:
             self.remember()
+        self.show_picture()
         status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wav.error or e.iq.error or e.audio.error
         self.notice_ticks -= 1
         self.msg.setText(status)
@@ -1836,7 +2074,8 @@ class MainWindow(QMainWindow):
             self.name_l.setText("Enter to tune")
         else:
             self.freq_l.put(e.freq)
-            name = c.name if c else "Not in this list"
+            h = None if c else hints.at(self.hints, e.freq)
+            name = c.name if c else h.name if h else "Not in this list"
             size = next((n for n in (20, 18, 16) if QFontMetrics(font(n, bold=True)).horizontalAdvance(name) <= self.name_l.width() - 2), 15)
             if size != self.name_size:              # a long name gets smaller before it is cut short
                 self.name_size = size
@@ -1906,6 +2145,8 @@ class MainWindow(QMainWindow):
                 return
             if self.sig.tab == 12 and k in (K.Key_Return, K.Key_Enter):
                 self.sig.listen()
+            elif self.sig.tab in (3, 9) and k in (K.Key_Return, K.Key_Enter):
+                self.sig.show_details()
             elif self.sig.tab == 5 and k in (K.Key_Return, K.Key_Enter):
                 if not ev.isAutoRepeat():
                     self.sig.toggle_facts()
@@ -1938,16 +2179,22 @@ class MainWindow(QMainWindow):
                 self.toggle_mute()
             elif k == K.Key_I and self.sig.plot.isVisible():
                 self.open_peaks()
+            elif k == K.Key_I and self.sig.tab == 10:
+                self.switch_iss()
             elif k == K.Key_T:
                 self.sig.edit_comment()
-            elif k == K.Key_P and not self.sig.b_photo.isHidden():
-                self.sig.show_photo()
             elif k == K.Key_M and not self.sig.b_route.isHidden():
                 self.sig.show_route()
             elif k == K.Key_A and not self.sig.b_texts.isHidden() and not ev.isAutoRepeat():
                 self.sig.toggle_texts()
             elif k == K.Key_A and not self.sig.b_iss.isHidden() and not ev.isAutoRepeat():
                 self.sig.toggle_iss()
+            elif k in (K.Key_PageUp, K.Key_PageDown) and not self.sig.map.isHidden():
+                self.sig.map.zoom(2 if k == K.Key_PageUp else 0.5)
+            elif k == K.Key_C:
+                self.sig.choose()
+            elif K.Key_A <= k <= K.Key_Z and not ev.isAutoRepeat():     # every other button has its key on it
+                self.sig.press(chr(k))
             return
         if self.search.hasFocus():
             if k == K.Key_Escape:
@@ -1956,6 +2203,8 @@ class MainWindow(QMainWindow):
             return
         if t and t in "0123456789.":
             self.entry = (self.entry + t)[:9]
+        elif k in (K.Key_Return, K.Key_Enter) and not self.entry and self.picture.shown:
+            self.picture.enlarge()
         elif self.entry and k in (K.Key_Return, K.Key_Enter):
             self.tune_typed(self.entry)
             self.entry = ""
@@ -1983,8 +2232,10 @@ class MainWindow(QMainWindow):
             self.vol.setValue(self.vol.value() + 5)
         elif t == ",":
             self.open_widths()
+        elif t == ";":
+            self.open_squelch()
         elif t == "/":
-            self.search.setFocus()
+            self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
             self.search.selectAll()
         elif t == "*":
             self.star()
@@ -2008,6 +2259,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, ev):
         e = self.engine
         self.guard.halt.set()
+        self.iss_clock.stop()
         self.remember(True)
         self.history.close()
         self.sig.close_page()

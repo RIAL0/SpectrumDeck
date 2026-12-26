@@ -7,7 +7,7 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from . import world
-from .ui import AMBER, BG, CMAP, DIM, LINE, MONO, PANEL, TEXT, FreqLabel, font, heat, heat_brush, to_pixels
+from .ui import AMBER, BG, CMAP, DIM, LINE, MONO, PANEL, TEXT, FreqLabel, font, heat, heat_brush, polyline, to_pixels, trace
 
 TOP = 30e6                  # Hz: as far as a KiwiSDR goes
 
@@ -111,9 +111,7 @@ class WorldPlot(QWidget):
             s = self.line(*self.rows[0][:2], self.avg, w)
             y = lambda db: (cut - 18) * (1 - np.clip((db - self.floor + 4) / 60, 0, 1))
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(QPen(heat_brush(lambda db: float(y(db)), self.floor), 1.3))
-            ys = y(s)
-            p.drawPolyline([QPointF(float(i), float(v)) for i, v in enumerate(ys)])
+            trace(p, polyline(y(s)), heat_brush(lambda db: float(y(db)), self.floor))
             n = min(len(self.rows), (h - cut + 1) // 2)
             img = np.stack([heat(self.line(*r, w) - self.floor) for r in list(self.rows)[:n]]).astype(np.uint8)
             buf = CMAP[np.repeat(img, 2, axis=0)[:h - cut]]
@@ -147,8 +145,8 @@ class WorldPanel(QWidget):
         self.level.setStyleSheet(f"color:{TEXT}; font-size:14px")
         self.b_mode, self.b_band = win.button("", self.open_modes), win.button("Band (D)", self.open_bands)
         self.b_out, self.b_in = win.button("\u2212", lambda: self.zoom(-1)), win.button("+", lambda: self.zoom(1))
-        self.b_out.setToolTip("Show more of the spectrum")
-        self.b_in.setToolTip("Look closer")
+        self.b_out.setToolTip("Show more of the spectrum ([)")
+        self.b_in.setToolTip("Look closer (])")
         for b in (self.b_out, self.b_in):
             b.setFixedWidth(36)
         self.plot = WorldPlot(src)
@@ -266,6 +264,8 @@ class WorldPanel(QWidget):
             self.open_modes()
         elif k == K.Key_D:
             self.open_bands()
+        elif text in ("[", "]"):
+            self.zoom(-1 if text == "[" else 1)
         else:
             return False
         self.show_now()

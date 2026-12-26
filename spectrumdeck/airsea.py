@@ -16,7 +16,8 @@ LUT = (np.arange(256) - 127.4).astype(np.float32) / 128
 
 class Tracks(Source):
     """A table with one row per aircraft or ship, updated as messages arrive."""
-    KEEP = 600          # seconds
+    KEEP = 600          # seconds in the list
+    SHOW = None         # seconds on the map. None: as long as in the list
 
     def __init__(self):
         super().__init__()
@@ -52,7 +53,8 @@ class Tracks(Source):
     def points(self):
         """[(label, lat, lon, heading, age, key, line ahead)] for the map."""
         t = time.time()
-        return [(v.get("name") or self.label(v["id"]), v["lat"], v["lon"], v.get("track"), t - v["t"], v["id"], None) for v in self.items() if "lat" in v]
+        return [(v.get("name") or self.label(v["id"]), v["lat"], v["lon"], v.get("track"), t - v["t"], v["id"], None)
+                for v in self.items() if "lat" in v and t - v["t"] <= (self.SHOW or self.KEEP)]
 
     def shapes(self):
         """{key: which drawing of shapes.py it gets on the map}. Without the ones whose kind isn't known."""
@@ -129,6 +131,7 @@ class Adsb(Tracks):
                "Messages", "Last seen")
     listening = "Listening for aircraft on 1090 MHz"
     FS = 2000000
+    SHOW = 120          # an aircraft in range sends every second, so a silent one is gone
 
     def reset(self):
         self.tail = np.zeros(0, np.float32)

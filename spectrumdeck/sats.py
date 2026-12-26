@@ -109,6 +109,31 @@ def radios(data):
     return {k: sorted(set(v)) for k, v in out.items()}
 
 
+APRS = 145825000            # where the ISS and other satellites relay APRS, and the APRS tab can listen
+KINDS = {                   # kind of signal: what you can do with it here
+    "Voice": "Listen on Main", "APRS": "Read it in the APRS tab", "Morse beacon": "Read it on Main", "Pictures (SSTV)": "See them on Main",
+    "Weather pictures": "Spectrum only, no picture", "Telemetry": "Sound only, not decoded", "Navigation": "Open the GPS tab",
+    "Data": "Spectrum only, not decoded", "Not known": "Listen on Main"}       # the most useful first: the list is in this order
+
+
+def kind(f, mode, text, name=""):
+    """What sort of signal a downlink is, from the words of the list it comes from."""
+    m, words = mode.upper(), f"{mode} {text}".upper()
+    if 1.1e9 < f < 1.62e9 and any(w in f"{words} {name.upper()}" for w in ("GPS", "NAVSTAR", "GALILEO", "GSAT", "GLONASS", "BEIDOU", "QZS", "L1 C", "NAVIGATION", "GNSS")):
+        return "Navigation"
+    if "SSTV" in words:
+        return "Pictures (SSTV)"
+    if any(w in words for w in ("LRPT", "HRPT", "WEFAX", "DSB APT")) or m == "APT":
+        return "Weather pictures"
+    if "APRS" in words or f == APRS and m in ("AFSK", "FM", ""):
+        return "APRS"
+    if m.startswith("CW") or "MORSE" in words:
+        return "Morse beacon"
+    if m in ("FM", "FMN", "NFM", "USB", "LSB", "SSB", "AM", "") and not any(w in words for w in ("TELEMETRY", "TLM", "BEACON", "BPS", "FSK", "DATA")):
+        return "Voice" if any(w in words for w in ("VOICE", "REPEATER", "TRANSPONDER", "LINEAR", "V/U", "U/V", "SSB", "CREW", "SUIT", "SOYUZ")) else "Not known"
+    return "Data" if f > 1e9 or "DVB" in words else "Telemetry"
+
+
 # ---------------------------------------------------------------- where things are
 def julian(t):
     """Unix times as the (whole, fraction) pair sgp4 wants."""
@@ -412,8 +437,8 @@ class Satellites(Source):
         old = time.time() - self.stamp
         age = "under an hour" if old < 3600 else f"{old / 3600:.0f} h" if old < 172800 else f"{old / 86400:.0f} days"
         eye = sum(v["seen"] for v in up)
-        self.note = (f"{len(up)} of {len(self.ids)} overhead now" + (f", {eye} bright enough to look for" if eye else "")
-                     + f". Orbits are {age} old" + (", too old to trust: update them" if old > 10 * 86400 else "")
+        self.note = (f"{len(up)} of {len(self.ids)} overhead" + (f", {eye} visible now" if eye else "")
+                     + f". Orbits {age} old" + (", too old to trust: update them" if old > 10 * 86400 else "")
                      + (f" ({self.wrong})" if self.wrong else "") + ("" if place[2] else ". Using your last or set place, not live GPS") + more)
         self.changed += 1
 
@@ -452,7 +477,7 @@ class Satellites(Source):
         """The easiest downlink to hear with this SDR: (Hz, mode, description) or None."""
         def rank(r):
             words = f"{r[1]} {r[2]}".upper()
-            return (0 if "FM" in r[1].upper() and "GMSK" not in words else 1 if any(w in words for w in ("APT", "AFSK", "SSTV", "VOICE")) else
+            return (3 if "SUIT" in words or "SOYUZ" in words else 0 if "FM" in r[1].upper() and "GMSK" not in words else 1 if any(w in words for w in ("APT", "AFSK", "SSTV", "VOICE")) else
                     2 if any(w in words for w in ("CW", "SSB", "USB")) else 3, r[0])
         return min((r for r in getattr(self, "radio", {}).get(n, ()) if ch.RANGE[0] <= r[0] <= ch.RANGE[1]), key=rank, default=None)
 
@@ -490,13 +515,22 @@ class Satellites(Source):
         for f, mode, text in getattr(self, "radio", {}).get(key, ())[:10]:
             shift = -f * v["rate"] / LIGHT
             hear = "" if ch.RANGE[0] <= f <= ch.RANGE[1] else ", out of this SDR's range"
-            out.append((mode or "Radio", f"{f / 1e6:.4f} MHz {text}{hear}" + (f". Tune {(f + shift) / 1e6:.4f} now" if v["el"] > 0 and not hear else "")))
+            out.append((kind(f, mode, text, v["name"]), f"{f / 1e6:.4f} MHz {', '.join(x for x in (mode, text) if x)}{hear}" + (f". Tune {(f + shift) / 1e6:.4f} now" if v["el"] > 0 and not hear else "")))
         return out + [("Orbit", f"{self.loop[v['k']] / 60:.0f} min, tilted {self.tilt[v['k']]:.1f}°"), ("Catalogue number", key), ("Launch", self.launch[v["k"]]),
                       ("Orbit data from", clock(self.stamp) + time.strftime(" %d %b", time.localtime(self.stamp)))]
 
-    def tuning(self, key):
-        """(Hz now, with Doppler shift, mode) to listen to a satellite, or None."""
-        r = self.best(key)
+    def signals(self, key):
+        """[(kind, Hz, mode, description, whether this SDR can receive it)] of a satellite, the most useful first."""
+        kinds, first = list(KINDS), self.best(key)
+        name = next((v["name"] for v in self.listed() if v["id"] == key), "")
+        out = [(kind(*r, name), *r, ch.RANGE[0] <= r[0] <= ch.RANGE[1]) for r in getattr(self, "radio", {}).get(key, ())]
+        out.sort(key=lambda r: (not r[4], kinds.index(r[0]), r[1:4] != tuple(first or ()), "SUIT" in r[3].upper() or "SOYUZ" in r[3].upper(), r[1]))
+        one = {r[0]: r for r in reversed(out)}                  # one of each kind on top, so that a long list still shows them all
+        return sorted(out, key=lambda r: one[r[0]] is not r)
+
+    def tuning(self, key, r=None):
+        """(Hz now, with Doppler shift, mode) to listen to a satellite, or None. r: one of its signals instead of the easiest."""
+        r = r or self.best(key)
         v = next((v for v in self.listed() if v["id"] == key), None)
         if not r or not v:
             return None
@@ -505,10 +539,64 @@ class Satellites(Source):
         below = 1500 if mode == "USB" and "CW" in words and "SSB" not in words else 0      # so a Morse beacon is a tone, and stays one as it drifts
         return round(r[0] * (1 - (v["rate"] / LIGHT if v["el"] > 0 else 0))) - below, mode
 
+    def drifting(self, key, r=None):
+        """The same as (Hz as sent, mode, Hz of drift now): FM can be followed as it drifts, so it needs both."""
+        to, r = self.tuning(key, r), r or self.best(key)
+        return to and ((*to, None) if to[1] != "FM" else (r[0], "FM", to[0] - r[0]))
+
     def points(self):
         """For the map: what is overhead, and the picked one."""
         up = sorted((v for v in self.listed() if v["el"] > 0 or v["id"] == self.pick), key=lambda v: v["id"] != self.pick)
         return [(v["name"] if n < 40 else "", v["lat"], v["lon"], None, 0, v["id"], v.get("ahead")) for n, v in enumerate(up)]
+
+
+class IssWatch:
+    """Knows when the space station passes over, without the Satellites tab open. Works out a day of passes in one go, about once a day."""
+    ID, SOON, LOW, OLD = 25544, 600, 10, 7 * 86400         # seconds before it rises; degrees it must reach; age at which its orbit isn't trusted
+
+    def __init__(self, make=Helper, load=cached):
+        self.make, self.load, self.passes, self.place, self.until, self.busy = make, load, [], None, 0, False
+
+    def look(self, place, now=None):
+        """What to say now: (rises at, text), or None. place: (lat, lon, ...) or None. Starts the sums in the background when they are due."""
+        t = now or time.time()
+        if place is None:
+            return None
+        if not self.busy and (t > self.until or self.place is None or maps.distance(self.place, place[:2])[0] > 50):
+            self.busy, self.until = True, t + 1800          # try again in half an hour if it doesn't work out
+            threading.Thread(target=self.work, args=(tuple(place[:2]), t), daemon=True).start()
+        for rise, end, high, best, ways in self.passes:
+            if high >= self.LOW and rise - self.SOON <= t < end:
+                if t < rise:
+                    return rise, f"ISS in {math.ceil((rise - t) / 60)} min: from the {ways[0]}, up to {high:.0f}° in the {ways[1]} at {time.strftime('%H:%M', time.localtime(best))}"
+                return rise, f"ISS overhead now: " + (f"highest, {high:.0f}° in the {ways[1]}, at {time.strftime('%H:%M', time.localtime(best))}" if t < best else f"sets in the {ways[2]}") + f", gone at {time.strftime('%H:%M', time.localtime(end))}"
+        return None
+
+    def work(self, place, t):
+        sums = None
+        try:
+            raw, when, _ = self.load("stations.csv", ORBITS.format("stations"), FRESH)
+            if not raw or t - when > self.OLD:
+                return
+            rows = raw.decode("utf-8", "replace").splitlines()
+            head = next(csv.reader(rows[:1]))
+            at = head.index("NORAD_CAT_ID")
+            mine = [r for r in rows[1:] if (c := next(csv.reader([r]), [])) and len(c) > at and c[at] == str(self.ID)]
+            if not mine:
+                return
+            sums, out = self.make(), []
+            sums.load(["\n".join([rows[0], *mine]) + "\n"])
+            for rise, end, high, best in sums.passes([0], np.arange(t - 1200, t + 97200, 60.0), place)[0]:
+                if rise and end:
+                    ways = [maps.compass(a) for a in sums.at([0], [rise, best, end], place)["az"][0]]
+                    out.append((rise, end, high, best, ways))
+            self.passes, self.place, self.until = out, place, t + 86400
+        except (RuntimeError, ValueError, StopIteration, OSError):
+            pass                                            # the banner is an extra. The Satellites tab says what is wrong
+        finally:
+            if hasattr(sums, "close"):
+                sums.close()
+            self.busy = False
 
 
 if __name__ == "__main__":

@@ -1,18 +1,19 @@
 """The smaller windows: channel lists, channel editor, recordings and SDR picker."""
+import html
 import os
 import re
 import shutil
 import subprocess
 import time
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence, QPixmap, QShortcut, QTextCursor
+from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                              QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollBar, QScroller,
                              QSlider, QStyle, QStyleOptionButton, QStyleOptionSlider, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout)
 
 from . import channels as ch
-from . import devices, history, photo, record
+from . import about, devices, history, record, sats
 
 YES = QMessageBox.StandardButton.Yes
 MINE = "My channels"
@@ -221,10 +222,15 @@ def open_table(path):
 
 
 class KeyButton(QPushButton):
-    """A button that shows its shortcut key, as in "Lists (L)", a little smaller than its name."""
-    KEY = re.compile(r"(.+) (\((?:[A-Z?,`/]|F\d+|Esc|Enter|Space|Ctrl\+Enter)\))")
-    SMALLER, GAP = 3, 4                     # pixels
-    CHECKED = "#1a1206"                     # the words on a lit button
+    """A button that shows its shortcut key, as in "Lists (L)": the name in the middle, the key small in the bottom right corner."""
+    KEY = re.compile(r"(.+) (\((?:[A-Z?,;`/]|F\d+|Esc|Enter|Spc|Ctrl\+(?:Enter|[A-Z]))\))")
+    KEY_SIZE, GAP, EDGE = 10, 2, 3          # pixels: the key's letters, and the least room between the two and to the edges
+    LIT, CHECKED = "#ffb03a", "#1a1206"     # the key, and everything on a lit button
+
+    def key(self):
+        """The shortcut it shows, such as "L", or "" without one."""
+        m = KeyButton.KEY.fullmatch(self.text()) if self.icon().isNull() else None
+        return m[2][1:-1] if m else ""
 
     def parts(self, text=None):
         """[(words, font)]: the name and the key, or everything in one."""
@@ -233,11 +239,11 @@ class KeyButton(QPushButton):
         if not m:
             return [(text, name)]
         key = QFont(name)
-        key.setPixelSize(self.fontInfo().pixelSize() - self.SMALLER)
-        return [(m[1], name), (m[2], key)]
+        key.setPixelSize(self.KEY_SIZE + 6 * (m[2] in ("(`)", "(,)", "(;)")))       # those are hardly more than a dot
+        return [(m[1], name), (m[2][1:-1], key)]
 
     def need(self, text=None):
-        """The width the words take."""
+        """The width the words take, side by side."""
         p = self.parts(text)
         return sum(QFontMetrics(f).horizontalAdvance(t) for t, f in p) + self.GAP * (len(p) - 1)
 
@@ -258,16 +264,28 @@ class KeyButton(QPushButton):
         self.initStyleOption(opt)
         opt.text = ""
         p.drawControl(QStyle.ControlElement.CE_PushButton, opt)
-        p.setPen(QColor("#6d727c" if not self.isEnabled() else self.CHECKED if self.isChecked() else "#eceae4"))
-        m = self.fontMetrics()
-        x, y = (self.width() - self.need()) / 2, (self.height() + m.ascent() - m.descent()) / 2
-        for text, f in parts:               # both stand on the same line
-            p.setFont(f)
-            p.drawText(round(x), round(y), text)
-            x += QFontMetrics(f).horizontalAdvance(text) + self.GAP
+        off = None if self.isEnabled() else "#6d727c"
+        (name, f), (key, small) = parts
+        low = QFontMetrics(small).horizontalAdvance(key)
+        at = self.width() - self.EDGE - low
+        f = QFont(f)
+        f.setPixelSize(self.fontInfo().pixelSize())
+        while f.pixelSize() > 11 and QFontMetrics(f).horizontalAdvance(name) > at - self.GAP - self.EDGE:      # never into its key, whatever the font
+            f.setPixelSize(f.pixelSize() - 1)
+        wide = QFontMetrics(f).horizontalAdvance(name)
+        x = max(self.EDGE, min((self.width() - wide) / 2, at - self.GAP - wide))        # in the middle, unless the key is in the way
+        m = QFontMetrics(f)
+        p.setFont(f)
+        p.setPen(QColor(off or (self.CHECKED if self.isChecked() else "#eceae4")))
+        p.drawText(round(x), round((self.height() + m.ascent() - m.descent()) / 2) - 1, name)
+        p.setFont(small)
+        p.setPen(QColor(off or (self.CHECKED if self.isChecked() else self.LIT)))
+        p.drawText(at, self.height() - (0 if key == "`" else 5), key)
 
 
 class Box(QDialog):
+    ENTER = False                           # whether Enter presses the button that shows it. A box with a text line does that itself
+
     def __init__(self, win, title, w=860, h=520):
         super().__init__(win)
         self.win = win
@@ -294,6 +312,9 @@ class Box(QDialog):
             b = KeyButton(it[0])
             b.setAutoDefault(False)
             b.clicked.connect(lambda _, f=it[1]: f())
+            key = b.key()                   # the key on the button is the key that presses it. Esc closes every box by itself
+            for k in ("Return", "Enter") if key == "Enter" and self.ENTER else () if key in ("", "Esc", "Enter") else (key.replace("Enter", "Return"),):
+                QShortcut(QKeySequence(k), self, b.click)
             row.addWidget(b)
             out.append(b)
         self.row += out
@@ -318,11 +339,13 @@ class KeysBox(Box):
         QScroller.grabGesture(t.viewport(), QScroller.ScrollerGestureType.LeftMouseButtonGesture)
         self.text = t
         self.v.addWidget(t, 1)
-        self.buttons(None, ("Close", self.accept))
+        self.buttons(None, ("Close (Esc)", self.accept))
         t.setFocus()
 
 
 class ListsBox(Box):
+    ENTER = True
+
     def __init__(self, win):
         super().__init__(win, "Channel lists")
         self.t = table(["List", "Channels", "File", "Changed"])
@@ -332,10 +355,10 @@ class ListsBox(Box):
                            "spreadsheet, then Import it over the same list. The old version is kept as a backup.")
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
-        self.buttons(("Import...", self.import_), ("Export...", self.export), ("Open file", self.edit), None,
-                     ("Remove", self.remove), ("Backups...", self.backups))
-        self.buttons(("Open folder", lambda: open_folder(win.folder)), ("Find FM stations", self.fm), None,
-                     ("Show list", self.show_it), ("Close", self.accept))
+        self.buttons(("Import (I)", self.import_), ("Export (E)", self.export), ("Open file (O)", self.edit), None,
+                     ("Remove (R)", self.remove), ("Backups (B)", self.backups))
+        self.buttons(("Open folder (D)", lambda: open_folder(win.folder)), ("Find FM (F)", self.fm), None,
+                     ("Show list (Enter)", self.show_it), ("Close (Esc)", self.accept))
         self.refresh()
 
     def refresh(self, select=None):
@@ -453,7 +476,7 @@ class TuneBox(Box):
         self.note = QLabel(f"This SDR covers {win.reach()}.")
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
-        self.buttons(None, ("Tune", self.go), ("Cancel", self.reject))
+        self.buttons(None, ("Tune (Enter)", self.go), ("Cancel (Esc)", self.reject))
         self.freq.setFocus()
 
     def go(self):
@@ -487,9 +510,10 @@ class ChannelBox(Box):
             form.addRow("Save in", self.where)
         self.v.addLayout(form)
         self.v.addStretch()
-        self.buttons(*([("Delete channel", self.delete)] if editing else []), None, ("Cancel", self.reject),
-                     ("Save", self.save))
-        self.name.returnPressed.connect(self.save)
+        self.buttons(*([("Delete (Ctrl+D)", self.delete)] if editing else []), None, ("Cancel (Esc)", self.reject),
+                     ("Save (Enter)", self.save))
+        for x in (self.name, self.freq):
+            x.returnPressed.connect(self.save)
         self.name.selectAll()
 
     def save(self):
@@ -542,18 +566,18 @@ class RecordingsBox(Box):
         self.t = table(["Name", "Kind", "Size", "Recorded", "Comment"])
         self.t.cellDoubleClicked.connect(lambda *_: self.play())
         self.v.addWidget(self.t, 1)
-        self.note = QLabel(f"Saved in {record.HOME}\nAudio is WAV. Raw signals are SigMF, which SDR++, GNU Radio and "
+        self.note = QLabel(f"Saved in {record.HOME}\nAudio is WAV. Pictures are PNG. Raw signals are SigMF, which SDR++, GNU Radio and "
                            "inspectrum can open. Wi-Fi captures are for Wireshark. Logs are CSV.")
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
         self.player = None
-        self.buttons(("History...", lambda: HistoryBox(win).exec()), ("Play", self.play), ("Export...", self.export), ("Delete", self.delete), None,
-                     ("Open folder", lambda: open_folder(record.HOME)), ("Close", self.accept))
+        self.buttons(("History (H)", lambda: HistoryBox(win).exec()), ("Open (P)", self.play), ("Export (E)", self.export), ("Delete (D)", self.delete), None,
+                     ("Open folder (O)", lambda: open_folder(record.HOME)), ("Close (Esc)", self.accept))
         self.refresh()
 
     def refresh(self):
         self.items = record.listing()
-        fill(self.t, [(n, {"Audio": "Audio", "Signals": "Raw signal", "Captures": "Wi-Fi capture", "Logs": "Log"}[k],
+        fill(self.t, [(n, {"Audio": "Audio", "Pictures": "Picture", "Signals": "Raw signal", "Captures": "Wi-Fi capture", "Logs": "Log"}[k],
                        f"{s / 1e6:.1f} MB" if s > 1e5 else f"{s / 1e3:.0f} kB", time.strftime("%d %b %H:%M", time.localtime(t)),
                        " ".join(record.comment_in(p).split())[:60])
                       for k, n, p, s, t in self.items])
@@ -576,9 +600,11 @@ class RecordingsBox(Box):
             return
         if it[0] == "Audio":
             self.player = subprocess.Popen([shutil.which("pw-play") or "paplay", it[2]], stderr=subprocess.DEVNULL)
-            self.note.setText(f"Playing {it[1]}. Press Play again to stop. Turn SpectrumDeck's volume down to hear it alone.")
+            self.note.setText(f"Playing {it[1]}. Press Open again to stop. Turn SpectrumDeck's volume down to hear it alone.")
         elif it[0] == "Logs":
             open_table(it[2])
+        elif it[0] == "Pictures":
+            SoundPictureBox(self.win, lambda: (None, it[2])).exec()
         elif it[0] == "Captures":
             self.note.setText("Opening it in Wireshark" if start("wireshark", it[2]) else "Wireshark isn't installed here. Install it, or copy the file to a computer that has it.")
         else:
@@ -612,6 +638,58 @@ class RecordingsBox(Box):
         super().done(r)
 
 
+def as_image(a, height=None):
+    """An array of rows x width x red, green, blue as a picture. height: what is still missing at the bottom is dark."""
+    h, w, _ = a.shape
+    im = QImage(a.tobytes(), w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+    if height and height > h:
+        out = QImage(w, height, QImage.Format.Format_RGB888)
+        out.fill(QColor("#101318"))
+        p = QPainter(out)
+        p.drawImage(0, 0, im)
+        p.end()
+        return out
+    return im
+
+
+class SoundPictureBox(Box):
+    """A picture that was sent as sound, large. It goes on growing while it comes in."""
+
+    def __init__(self, win, get):
+        """get: gives (the picture as it comes in, or None; its file once saved, or None)."""
+        super().__init__(win, "Picture", 1000, 600)
+        self.get, self.seen, self.path = get, None, None
+        self.view, self.text = QLabel(), QLabel()
+        for x in (self.view, self.text):
+            x.setTextFormat(Qt.TextFormat.PlainText)
+            x.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.view.setStyleSheet("background:#1c1f26")
+        self.v.addWidget(self.view, 1)
+        self.v.addWidget(self.text)
+        self.buttons(None, ("Open folder (O)", lambda: open_folder(record.folder("Pictures"))), ("Close (Esc)", self.accept))
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.look)
+        self.clock.start(500)
+        self.look()
+
+    def look(self):
+        p, path = self.get()
+        now = (id(p), p.rows if p else 0, path)
+        if now == self.seen or p is None and path is None:
+            return
+        self.seen = now
+        im = as_image(p.image(), p.mode.height) if p else QImage(path)
+        if im.isNull():
+            self.view.setText("The picture can't be read.")
+            return
+        self.view.setPixmap(QPixmap.fromImage(im).scaled(970, 480, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        self.text.setText(os.path.basename(path) if path else f"{p.mode.name}: {p.rows} of {p.mode.height} lines")
+
+    def done(self, r):
+        self.clock.stop()
+        super().done(r)
+
+
 class CommentBox(Box):
     """View, add, change or remove your comment on one signal."""
 
@@ -628,8 +706,7 @@ class CommentBox(Box):
         self.text.setTabChangesFocus(True)
         self.text.moveCursor(QTextCursor.MoveOperation.End)
         self.v.addWidget(self.text, 1)
-        QShortcut(QKeySequence("Ctrl+Return"), self, self.save)
-        self.buttons(*([("Remove", lambda: self.save(""))] if old else []), None, ("Save (Ctrl+Enter)", self.save), ("Cancel", self.reject))
+        self.buttons(*([("Remove (Ctrl+R)", lambda: self.save(""))] if old else []), None, ("Save (Ctrl+Enter)", self.save), ("Cancel (Esc)", self.reject))
         self.text.setFocus()
 
     def save(self, text=None):
@@ -639,48 +716,209 @@ class CommentBox(Box):
             self.warn("Not saved", self.win.history.note)
 
 
-class PhotoBox(Box):
-    """A photo of one aircraft, forgotten when the window closes."""
-    WIDE, HIGH = 400, 300                   # twice the photo's own size. Larger only looks blurred
+class PictureBox(Box):
+    """The picture of an aircraft, ship or satellite, as large as it goes."""
 
-    def __init__(self, win, icao, name, browse):
-        super().__init__(win, "Aircraft photo", 480, 420)
-        self.browse = browse
-        head = QLabel(name)
-        self.view, self.by = QLabel("Looking for a photo…"), QLabel()
-        for x in (head, self.view, self.by):
-            x.setTextFormat(Qt.TextFormat.PlainText)            # names come from strangers
+    def __init__(self, win, name, asker, browse):
+        super().__init__(win, "Picture", 1000, 600)
+        self.asker, self.browse = asker, browse
+        self.v.addWidget(heading(name))
+        self.view, self.by = QLabel("Looking for a picture…"), QLabel()
+        for x in (self.view, self.by):
+            x.setTextFormat(Qt.TextFormat.PlainText)
             x.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            x.setWordWrap(True)
-            self.v.addWidget(x, int(x is self.view))
-        head.setStyleSheet("font-size:18px; font-weight:600; color:#ffb03a")
+        self.view.setStyleSheet("background:#1c1f26; color:#9aa0ab")
         self.by.setStyleSheet("font-size:14px; color:#9aa0ab")
-        self.b_site, _ = self.buttons(None, ("Full size (F)", self.open_site), ("Close (Esc)", self.accept))
+        self.v.addWidget(self.view, 1)
+        self.v.addWidget(self.by)
+        self.b_site, _ = self.buttons(None, ("Web page (W)", self.open_site), ("Close (Esc)", self.accept))
         self.b_site.setEnabled(False)
-        self.b_site.setToolTip("Open the photo's own page in your browser")
-        QShortcut(QKeySequence("F"), self, self.b_site.click)
-        self.asker = photo.Asker(icao)
+        self.b_site.setToolTip("Open the picture's own page in your browser")
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.look)
-        self.clock.start(100)
+        self.clock.start(200)
+        self.look()
 
     def look(self):
         if not self.asker.done:
             return
         self.clock.stop()
-        got, pic = self.asker.photo, QPixmap()
-        if not got:
-            self.view.setText(self.asker.error or f"{photo.NAME} has no photo of this aircraft.")
+        got, pic = self.asker.got, QPixmap()
+        if not got.get("image"):
+            self.view.setText(got.get("trouble") or "No picture of it was found.")
         elif not pic.loadFromData(got["image"]):
-            self.view.setText("The photo can't be read.")
+            self.view.setText("The picture can't be read.")
         else:
-            self.view.setPixmap(pic.scaled(self.WIDE, self.HIGH, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-            self.by.setText(f"Photo: {got['by'] or 'photographer not named'}, {photo.NAME}")
-            self.b_site.setEnabled(bool(got["link"]))
+            self.view.setPixmap(pic.scaled(970, 460, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            self.by.setText(got.get("by", ""))
+        self.b_site.setEnabled(bool(got.get("link")))
+
+    def done(self, r):
+        self.clock.stop()
+        super().done(r)
 
     def open_site(self):
-        self.browse(self.asker.photo["link"])
+        self.browse(self.asker.got["link"])
         self.accept()
+
+
+def heading(name):
+    head = QLabel(name)
+    head.setTextFormat(Qt.TextFormat.PlainText)                 # names come from strangers
+    head.setStyleSheet("font-size:20px; font-weight:600; color:#ffb03a")
+    return head
+
+
+class DetailsBox(Box):
+    """Everything known about the picked row, larger. For aircraft, ships and satellites also facts and a picture from the internet, with a
+    map under it. A click on either, or its key, closes this window and leaves in "then" what to open in its place: "picture", "map" or "signals"."""
+    WIDE, HIGH = 400, 225
+
+    def __init__(self, win, name, now, lookup=None, below=None, comment=None, signals=False):
+        """now() gives the (name, value) pairs of the info box. lookup: (function of about.py, its arguments), or None.
+        below: a function that makes a box with a map to show small, or None. comment: (reads it, edits it), or None.
+        signals: whether there is a list of what it sends."""
+        super().__init__(win, "Details", 1000 if lookup else 760, 600 if lookup else 560)
+        self.now, self.comment, self.shown, self.then = now, comment, None, ""
+        self.v.addWidget(heading(name))
+        row = QHBoxLayout()
+        self.v.addLayout(row, 1)
+        self.view, self.by, self.below = QLabel("Looking for a picture…"), QLabel(), below() if below else None
+        if lookup:
+            side = QVBoxLayout()
+            side.setSpacing(4)
+            for x in (self.view, self.by):
+                x.setTextFormat(Qt.TextFormat.PlainText)
+                x.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                x.setWordWrap(True)
+                x.setFixedWidth(self.WIDE)
+                side.addWidget(x)
+            self.view.setFixedHeight(self.HIGH)
+            self.view.setStyleSheet("background:#1c1f26; color:#9aa0ab")
+            self.view.installEventFilter(self)
+            self.by.setStyleSheet("font-size:13px; color:#9aa0ab")
+            if self.below:
+                self.map = self.below.map
+                self.map.setFixedWidth(self.WIDE)
+                for b in self.map.bar:
+                    b.hide()
+                self.map.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.map.installEventFilter(self)
+                side.addWidget(self.map, 1)
+            else:
+                side.addStretch()
+            row.addLayout(side)
+        self.text = paged(QTextBrowser())
+        self.text.setStyleSheet("QTextBrowser { background:#1c1f26; border:0; padding:8px; font-size:16px }")
+        row.addWidget(self.text, 1)
+        self.asker = about.Asker(*lookup) if lookup else None
+        items = [("Comment (T)", self.edit)] if comment else []
+        items += [("Picture (P)", lambda: self.go("picture"))] if lookup else []
+        items += [(f"{self.below.WHAT} (M)", lambda: self.go("map"))] if self.below else []
+        items += [("Signals (S)", lambda: self.go("signals"))] if signals else []
+        made = self.buttons(None, *items, ("Close (Esc)", self.accept))
+        self.b_pic = made[1 if comment else 0] if lookup else None
+        if lookup:
+            self.b_pic.setEnabled(False)
+        self.pictured = not lookup
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.look)
+        self.clock.start(250)
+        self.look()
+
+    def go(self, what):
+        self.then = what
+        self.accept()
+
+    def edit(self):
+        self.comment[1]()
+        self.look()
+
+    def eventFilter(self, w, ev):
+        """The two pictures are buttons. The small map can't be dragged."""
+        kind = ev.type()
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove, QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel):
+            return True
+        if kind == QEvent.Type.MouseButtonRelease:
+            if w is not self.view:
+                QTimer.singleShot(0, lambda: self.go("map"))
+            elif self.b_pic.isEnabled():
+                QTimer.singleShot(0, lambda: self.go("picture"))
+            return True
+        return super().eventFilter(w, ev)
+
+    def done(self, r):
+        self.clock.stop()
+        if self.below:
+            self.below.done(r)
+            self.map.stop()
+        super().done(r)
+
+    @staticmethod
+    def part(title, pairs):
+        rows = "".join(f"<tr><td style='color:#9aa0ab; padding-right:14px'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>" for k, v in pairs if str(v))
+        return f"<p style='color:#ffb03a; font-weight:600; margin:0 0 2px 0'>{title}</p><table cellspacing=0 cellpadding=3>{rows}</table><br>" if rows else ""
+
+    def look(self):
+        got = self.asker.got if self.asker and self.asker.done else None
+        pairs = self.now()
+        if not pairs and self.shown:                        # it left the list while the window is open
+            pairs = self.shown[0]
+        past = [p for p in pairs if p[0] in ("First heard ever", "Previous visit", "Detected")]
+        said_so = [p for p in pairs if p[0] == "Message" and p[1]]                # of an APRS packet: what it is all about
+        said = self.comment[0]() if self.comment else ""
+        new = pairs, bool(got is not None), said
+        if new != self.shown:
+            self.shown = new
+            facts = (got or {}).get("facts", [])
+            wait = [("", "Looking it up…")] if self.asker and got is None else [("", got["trouble"])] if got and got.get("trouble") and not any(v for _, v in facts) else []
+            bar = self.text.verticalScrollBar()
+            at = bar.value()
+            self.text.setHtml((f"<p style='color:#ffb03a; font-weight:600; margin:0 0 2px 0'>Message</p><p style='font-size:19px; margin:0 0 14px 3px'>{html.escape(str(said_so[0][1]))}</p>" if said_so else "") +
+                              (self.part("About it", facts or wait) or self.part("About it", wait) if self.asker else "") +
+                              self.part("Your own history", [*([("Your comment", said)] if said else []), *past]) + self.part("Now", [p for p in pairs if p not in past and p not in said_so]))
+            bar.setValue(at)
+        if got is not None and not self.pictured:
+            self.pictured, pic = True, QPixmap()
+            if not got.get("image"):
+                self.view.setText("No picture of it was found.")
+            elif not pic.loadFromData(got["image"]):
+                self.view.setText("The picture can't be read.")
+            else:
+                self.view.setPixmap(pic.scaled(self.WIDE, self.HIGH, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                self.view.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.by.setText(got.get("by", ""))
+                self.b_pic.setEnabled(True)
+
+
+class SignalsBox(Box):
+    """What one satellite sends, and what can be done with each signal here."""
+    ENTER = True
+
+    def __init__(self, win, name, signals):
+        super().__init__(win, "Signals", 1040, 440)
+        self.signals, self.choice = signals, None
+        head = QLabel(name)
+        head.setTextFormat(Qt.TextFormat.PlainText)             # names come from strangers
+        head.setStyleSheet("font-size:20px; font-weight:600; color:#ffb03a")
+        self.v.addWidget(head)
+        self.t = table(["Kind", "MHz", "Mode", "Description", "Here"], 3)
+        fill(self.t, [(k, f"{f / 1e6:.4f}", mode, text, sats.KINDS[k] if near or k == "Navigation" else "Out of this SDR's range") for k, f, mode, text, near in signals])
+        self.t.cellDoubleClicked.connect(lambda *_: self.go())
+        self.v.addWidget(self.t, 1)
+        note = QLabel("The list comes from SatNOGS, where volunteers report what they hear. Some satellites are silent for weeks, and most can only be heard while they are above you.")
+        note.setWordWrap(True)
+        self.v.addWidget(note)
+        self.buttons(None, ("Open (Enter)", self.go), ("Close (Esc)", self.reject))
+        self.t.setCurrentCell(0, 0)
+        self.t.setFocus()
+        QTimer.singleShot(0, lambda: fit(self.t))               # the text has its real size only once the window is there
+
+    def go(self):
+        r = self.t.currentRow()
+        if 0 <= r < len(self.signals):
+            self.choice = self.signals[r]
+            self.accept()
 
 
 class HistoryBox(Box):
@@ -697,7 +935,7 @@ class HistoryBox(Box):
         self.what, self.tab, self.find = QComboBox(), QComboBox(), QLineEdit()
         self.what.addItems(["Signals", "Messages", "Comments"])
         self.tab.addItems([self.ALL, "Main", *win.sig.sources(), "Satellites", "Int.Rdo"])
-        self.find.setPlaceholderText("Search names, addresses, comments and details")
+        self.find.setPlaceholderText("Search names, addresses, comments and details  ( / )")
         self.keep = QCheckBox("Keep a history")
         self.keep.setChecked(self.h.on)
         self.keep.toggled.connect(self.switch)
@@ -718,7 +956,9 @@ class HistoryBox(Box):
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
-        self.buttons(("Export this list", self.export), ("Export everything", self.export_all), None, ("Clear history...", self.clear), ("Close", self.accept))
+        self.buttons(("Export list (E)", self.export), ("Export all (A)", self.export_all), None, ("Clear history (C)", self.clear), ("Close (Esc)", self.accept))
+        QShortcut(QKeySequence("/"), self, self.find.setFocus)
+        self.tables[0].setFocus()                   # so that a letter is a shortcut until you go to the search line
         self.refresh()
 
     def picked(self):

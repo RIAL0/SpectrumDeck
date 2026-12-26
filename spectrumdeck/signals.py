@@ -16,7 +16,7 @@ from collections import OrderedDict, deque
 
 import numpy as np
 
-from . import kinds, names
+from . import aprs, kinds, names
 
 HEARD = 500             # packets kept in a table
 
@@ -580,17 +580,46 @@ APRS_KIND = {"!": "Position", "=": "Position", "/": "Position", "@": "Position",
              "'": "Mic-E position", "?": "Query", "}": "Relayed"}
 
 
-def aprs_position(info):
+def aprs_position(info, to=""):
+    """"lat, lon" from any of the three ways APRS writes a place, or "". to: where the packet is addressed, which Mic-E hides the latitude in."""
     m = re.search(r"(\d\d)(\d\d\.\d\d)([NS]).(\d\d\d)(\d\d\.\d\d)([EW])", info)
-    if not m:
-        return ""
-    lat = (int(m[1]) + float(m[2]) / 60) * (1 if m[3] == "N" else -1)
-    lon = (int(m[4]) + float(m[5]) / 60) * (1 if m[6] == "E" else -1)
-    return f"{lat:.4f}, {lon:.4f}"
+    if m:
+        lat = (int(m[1]) + float(m[2]) / 60) * (1 if m[3] == "N" else -1)
+        lon = (int(m[4]) + float(m[5]) / 60) * (1 if m[6] == "E" else -1)
+    elif info[:1] in ("`", "'"):
+        got = mic_e(info, to)
+        if not got:
+            return ""
+        lat, lon = got
+    else:
+        at = {"!": 1, "=": 1, "/": 8, "@": 8, ";": 18}.get(info[:1])          # past the time, or an object's name
+        c = info[at:at + 10] if at else ""
+        if not re.fullmatch(r"[/\\A-Za-j][!-|]{8}[!-~]", c):
+            return ""
+        y, x = (sum((ord(v) - 33) * 91 ** (3 - k) for k, v in enumerate(c[n:n + 4])) for n in (1, 5))
+        lat, lon = 90 - y / 380926, x / 190463 - 180
+    return f"{lat:.4f}, {lon:.4f}" if abs(lat) <= 90 and abs(lon) <= 180 and (lat or lon) else ""
+
+
+def mic_e(info, to):
+    """(lat, lon) of a packet from a Mic-E radio, most car and hand-held sets, or None."""
+    to = to.split("-")[0]
+    if not re.fullmatch(r"[0-9A-LP-Z]{3}[0-9LP-Z]{3}", to) or len(info) < 4:
+        return None
+    n = [int(c) if c.isdigit() else 0 if c in "KLZ" else ord(c) - (65 if c < "K" else 80) for c in to]
+    lat = n[0] * 10 + n[1] + (n[2] * 10 + n[3] + (n[4] * 10 + n[5]) / 100) / 60
+    d, m, h = (ord(c) - 28 for c in info[1:4])
+    d += 100 * (to[4] >= "P")
+    d -= 80 if 180 <= d <= 189 else 190 if 190 <= d <= 199 else 0
+    m -= 60 * (m >= 60)
+    if not (0 <= d < 180 and 0 <= m < 60 and 0 <= h < 100):
+        return None
+    lon = d + (m + h / 100) / 60
+    return lat * (1 if to[3] >= "P" else -1), lon * (-1 if to[5] >= "P" else 1)
 
 
 class Aprs(Kept, Piped):
-    columns = ("Time", "Date", "From", "To", "Path", "Kind", "Position", "Content")
+    columns = ("Time", "Date", "From", "Message", "Kind", "Position", "To", "Path", "Packet")
     tool, package = "multimon-ng", "multimon-ng"
     RATE, NORMAL, ISS = 22050, 145.175e6, 145.825e6     # the Australian channel, and the one of the space station and other satellites
     freq = NORMAL
@@ -617,8 +646,36 @@ class Aprs(Kept, Piped):
         m = re.match(r"(?:APRS: )?([A-Z0-9-]+)>([A-Z0-9-]+)((?:,[^:]+)?):(.*)", s)
         if m:
             info = m[4]
-            self.add((now(), m[1], m[2], m[3].strip(","), APRS_KIND.get(info[:1], "Other"), aprs_position(info), info))
+            self.add((now(), m[1], m[2], m[3].strip(","), APRS_KIND.get(info[:1], "Other"), aprs_position(info, m[2]), info))
             self.note = f"{self.count} packets, last from {m[1]}. Listening on {self.freq / 1e6:.3f} MHz"
+
+    def add(self, row, key=None):
+        """row: (time, from, to, path, kind, position, packet)"""
+        t, who, to, path, kind, place, info = row
+        super().add((t, who, aprs.words(info, to), kind, place, to, path, info), key)
+
+    def restore(self, old):
+        """Versions up to 2.5 kept the packet as "Content", without its message."""
+        out = []
+        for t, d in old:
+            info = d.get("Packet") or d.get("Content", "")
+            out.append((t, {**d, "Packet": info, "Message": aprs.words(info, d.get("To", ""))}))
+        super().restore(out)
+
+    def points(self):
+        """For the map: the newest place of every station and object in the list, faint after an hour."""
+        out, t, new = {}, now(), on_day(time.time())
+        for key, r in zip(self.keys(), self.rows()):
+            who = r[8][1:10].strip() if r[4] == "Object" else r[8][1:].split(">")[0] if r[4] == "Relayed" else r[2]
+            if r[5] and who not in out:
+                lat, lon = (float(x) for x in r[5].split(","))
+                fresh = r[1] == new and minutes(t) - minutes(r[0]) < 60
+                out[who] = who, lat, lon, None, 0 if fresh else 100, key, None
+        return list(out.values())
+
+
+def minutes(clock):
+    return int(clock[:2]) * 60 + int(clock[3:5])
 
 
 class Unread:

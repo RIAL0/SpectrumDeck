@@ -161,7 +161,7 @@ def _from_cps(row):
         return "" if t in ("", "NULL") or v.upper() in ("", "NULL") else (f"{_num(v):.1f}" if t == "CTCSS" else v)
     return {"Location": row.get("No."), "Name": row.get("Name"), "Frequency": rx,
             "Mode": "NFM" if mode == "FM" and narrow else mode, "TStep": "12.5" if narrow else "25",
-            "Comment": "", "_tx": _num(tx) * 1e6 if tx and _num(tx) != _num(rx) else 0.0,
+            "Comment": row.get("Comment"), "_tx": _num(tx) * 1e6 if tx and _num(tx) != _num(rx) else 0.0,
             "_access": tone("Encode"), "_tone": tone("Decode"), "_group": (row.get("ScanList") or "").strip()}
 
 
@@ -286,6 +286,8 @@ def _fill(row, c, cps):
             row["RX Freq[MHZ]"] = row["TX Freq[MHZ]"] = f
         row.update({"Name": c.name, "Band": "12.5K" if c.mode == "NFM" else "25K",
                     "Demode": "FM" if c.mode == "NFM" else c.mode})
+        if "Comment" in row:
+            row["Comment"] = c.comment
     else:
         row.update({"Name": c.name, "Frequency": f"{c.freq / 1e6:.6f}", "Mode": c.mode})
         if "Comment" in row:
@@ -335,6 +337,7 @@ def edit_csv(channel, new):
 
 
 FAVS = "Favourites"
+FAR = "Rest of Australia"                   # out of reach from Victoria: only used when you open it, not in All lists, the ATC scan or the names of signals
 
 
 def toggle_fav(folder, c, favs):

@@ -6,6 +6,7 @@ from scipy import fft as sfft
 from scipy import signal
 
 from .channels import MODE_BW, width_for
+from .morse import Morse
 from .rds import Rds
 
 AUDIO_RATE = 48000
@@ -156,6 +157,7 @@ class Demod:
             self.tone_buf = np.zeros(2048)
             self.beat = 0.0         # CW: phase of the tone, in turns
             self.lock = Carrier()   # DSB
+            self.morse = Morse() if mode == "CW" else None
         self.agc = 0.05
         self.carrier = 0.0
         self.fit = None             # a Fit, when the width follows the signal
@@ -178,6 +180,11 @@ class Demod:
     def follow(self):
         """Fit the width to the signal from now on."""
         self.fit = Fit(self.mode, IF_RATE if self.wide else AUDIO_RATE)
+
+    def shift(self, hz):
+        """Tune a little higher, without a break in the sound."""
+        self.offset += hz
+        self._nco = None
 
     def fitted(self, x):
         bw = self.fit(x, self.bw)
@@ -229,6 +236,7 @@ class Demod:
         if self.mode == "CW":
             hz = float(np.angle(np.sum(x[1:] * np.conj(x[:-1])))) * AUDIO_RATE / 2 / np.pi
             info["ferr"] = hz
+            info["morse"] = self.morse.feed(x)
             turns = self.beat + CW_PITCH / AUDIO_RATE * np.arange(len(x))
             self.beat = (self.beat + CW_PITCH / AUDIO_RATE * len(x)) % 1
             x = x * np.exp(2j * np.pi * turns)

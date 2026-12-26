@@ -5,16 +5,16 @@ import time
 from collections import deque
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QUrl
+from PyQt6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget
 
-from . import airsea, devices, finder, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world
+from . import about, airsea, devices, finder, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .gps import home as gps_home
-from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TripChart
-from .dialogs import CommentBox, PhotoBox, fill, fit, paged, shade, table
+from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TrackBox, TripChart
+from .dialogs import CommentBox, DetailsBox, PictureBox, SignalsBox, fill, fit, paged, shade, table
 
 COLOURS = ["#ffb03a", "#6cc7dc", "#7bd88f", "#ff8a70", "#c3a6ff", "#f2e27a", "#7fb2ff", "#f59ad0"]
 ISM = [("433.92 MHz sensors and remotes", 433.92e6), ("915 MHz sensors and meters", 916.0e6),
@@ -127,7 +127,7 @@ class SweepChart(QWidget):
         self.pick(self.a + (self.b - self.a) * e.position().x() / self.width())
 
     def paintEvent(self, _):
-        from .ui import BG, CMAP, DIM, PANEL, font, heat, heat_brush, polyline, to_pixels
+        from .ui import BG, CMAP, DIM, PANEL, font, heat, heat_brush, polyline, to_pixels, trace
         p = QPainter(self)
         w, h = self.width(), self.height()
         cut = int(h * 0.56)
@@ -163,14 +163,13 @@ class SweepChart(QWidget):
         path.lineTo(0, axis)
         p.fillPath(path, heat_brush(y, floor, 105))
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(heat_brush(y, floor), 1.4))
-        p.drawPolyline(tr)
+        trace(p, tr, heat_brush(y, floor))
         img = np.array([heat(to_pixels(r - low, 0, n, w) + low - floor) for r in list(self.hist)[:(h - cut) // 4 + 1]])
         img = CMAP[np.repeat(img.astype(np.uint8), 4, axis=0)[:h - cut]]
         p.drawImage(0, cut, QImage(img.tobytes(), w, len(img), w * 4, QImage.Format.Format_RGB32))
 
 
-MAPPED = (6, 8, 9, 10, 12)             # tabs with a map
+MAPPED = (3, 6, 8, 9, 10, 12)             # tabs with a map
 DETAILED = (6, 7, 8, 10, 11)         # tabs that always show the details of one row
 TELLING = (0, 3, 6, 8, 9, 10, 11, 12)     # tabs whose saved tables give away roughly where you are
 
@@ -212,6 +211,7 @@ class SignalsPage(QWidget):
         self.opts.setMinimumWidth(170)
         self.opts.setMaximumWidth(300)
         self.opts.activated.connect(self.option)
+        self.opts.setToolTip("Pick what this tab shows (C)")
         self.wchart, self.schart = WifiChart(), SweepChart(self.tune)
         self.plot, self.fall = SpectrumPlot(win.view, win), Waterfall(win.view)
         self.plot.setMinimumHeight(90)
@@ -233,7 +233,7 @@ class SignalsPage(QWidget):
         self.onair = StationPanel(self.stations)
         for c in (self.wchart, radio, self.schart, self.sky, self.dome, self.abroad, self.onair):
             self.charts.addWidget(c)
-        high = QHBoxLayout()
+        self.upper = high = QHBoxLayout()
         high.addWidget(self.charts, 1)
         high.addWidget(self.map, 1)
         v.addLayout(high, 5)
@@ -281,6 +281,10 @@ class SignalsPage(QWidget):
                 h.resizeSection(c, logos.WIDE + 14)
                 h.moveSection(c, h.visualIndex(src.columns.index(before)))
                 t.setIconSize(QSize(logos.WIDE, logos.HIGH))
+            if src is self.aprs:                # the message gets all the room, and the packet it came from is in the details
+                h.setStretchLastSection(False)
+                h.setSectionResizeMode(src.columns.index("Message"), QHeaderView.ResizeMode.Stretch)
+                t.setColumnHidden(src.columns.index("Packet"), True)
             self.tables[src] = t
             self.holder.addWidget(t)
         low = QHBoxLayout()
@@ -327,15 +331,15 @@ class SignalsPage(QWidget):
         self.note.setWordWrap(True)
         foot.addWidget(self.opts)
         foot.addWidget(self.note, 1)
-        self.b_run = win.button("Stop", self.toggle)
-        self.b_save = win.button("Save table", self.save)
+        self.b_run = win.button("Stop (O)", self.toggle)
+        self.b_save = win.button("Save table (L)", self.save)
         self.b_raw = win.button("Record raw (Q)", win.toggle_raw)
         self.b_raw.setCheckable(True)
-        self.b_place, self.b_orbits = win.button("Set place", self.set_place), win.button("Update orbits", self.update_orbits)
-        self.b_track, self.b_reset = win.button("Save track", self.save_track), win.button("Reset trip", self.reset_trip)
-        self.b_routes = win.button("Get routes", self.get_routes)
+        self.b_place, self.b_orbits = win.button("Set place (P)", self.set_place), win.button("Update orbits (E)", self.update_orbits)
+        self.b_track, self.b_reset = win.button("Save track (K)", self.save_track), win.button("Reset trip (Z)", self.reset_trip)
+        self.b_routes = win.button("Get routes (E)", self.get_routes)
         self.b_routes.setToolTip("Download the list that says where flights come from and go to, and the airline logos, about 9 MB. They then work without internet")
-        self.b_more = win.button("More", self.open_more)
+        self.b_more = win.button("More (O)", self.open_more)
         self.b_more.setToolTip("Other places to listen, in your browser")
         self.b_find, self.b_kind = win.button("Find (/)", self.find_name), win.button("Stations (S)", self.toggle_stations)
         self.b_listen = win.button("Listen (Enter)", self.listen)
@@ -344,27 +348,35 @@ class SignalsPage(QWidget):
         self.b_iss.setToolTip("Listen for the space station on 145.825 MHz, or for stations on the ground on 145.175 MHz")
         for b in (self.b_kind, self.b_listen, self.b_texts, self.b_iss):    # the ones that change what a tab is for stand out
             b.setStyleSheet("QPushButton { background:#4d5463; border-color:#626a7b } QPushButton:hover { border-color:#8b929e } QPushButton:pressed { background:#5d6577 }")
-        self.b_photo = win.button("Photo (P)", self.show_photo)
-        self.b_photo.setToolTip("A photo of the picked aircraft, from Airport-Data.com. Needs internet, and the site sees which aircraft you ask for")
+        self.b_details = win.button("Details (D)", self.show_details)
+        self.b_details.setToolTip("Everything about the picked row in a larger window, also by clicking the details. For aircraft, ships and satellites it looks\n"
+                                  "up a picture and more facts on the internet, so those sites see which one you ask for")
+        self.facts.viewport().installEventFilter(self)
+        self.b_picture = win.button("Picture (P)", self.show_picture)
+        self.b_picture.setToolTip("A photo of the picked aircraft, from the internet, so that site sees which one you ask for")
+        self.b_signals = win.button("Signals (S)", self.show_signals)
+        self.b_signals.setToolTip("Everything the picked satellite sends, by kind. Pick one to listen to it, or to open the tab that reads it")
         self.b_route = win.button("Route (M)", self.show_route)
         self.b_route.setToolTip("A map of where the picked flight comes from and goes to")
-        self.b_hide = win.button("Hide place", self.hide_place)
+        self.b_hide = win.button("Hide place (H)", self.hide_place)
         self.b_hide.setCheckable(True)
         self.b_hide.setToolTip("Keep your position off the screen, for photos and sharing")
         self.b_hide.setChecked(bool(win.settings.get("hide_place")))
         self.gps.hidden = self.map.hidden = self.b_hide.isChecked()
-        self.b_mon = win.button("Monitor mode", self.toggle_monitor)
+        self.b_mon = win.button("Monitor mode (M)", self.toggle_monitor)
         self.b_mon.setCheckable(True)
         self.b_cap = win.button("Record capture (R)", self.toggle_capture)
         self.b_cap.setCheckable(True)
         self.b_cap.setToolTip("Save every frame monitor mode hears, for Wireshark. Only while monitor mode is on")
         self.b_next, self.b_skip = win.button("Next (N)", self.next_one), win.button("Skip (X)", win.scan_skip)
-        self.b_hold = win.button("Stay here", self.stay_here)
+        self.b_hold = win.button("Stay here (H)", self.stay_here)
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
-        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_photo, self.b_route, self.b_texts, self.b_iss, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
+        self.wanted = None                      # a satellite to pick as soon as it is in the list
+        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_details, self.b_picture, self.b_signals, self.b_route, self.b_texts, self.b_iss, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
         for b in self.foot:
+            b.setStyleSheet("QPushButton { padding:3px 9px; font-size:14px }")
             foot.addWidget(b)
         v.addLayout(foot)
 
@@ -393,7 +405,9 @@ class SignalsPage(QWidget):
         self.win.pages.setCurrentIndex(0)
         f, m, self.win.view.span = self.back
         if self.picked:
-            self.win.tune_free(*self.picked)
+            self.win.tune_free(*self.picked[:2])
+            if len(self.picked) > 2 and self.picked[2] is not None:
+                self.win.engine.track(self.picked[2])
         else:
             self.win.engine.tune(f, m)
         self.win.match()
@@ -413,17 +427,21 @@ class SignalsPage(QWidget):
         texts = i == 6 and self.texting
         self.charts.setCurrentIndex([0, 0, 1, 1, 1, 2, 1, 1, 1, 3, 4, 1, 6 if self.stationing else 5][i])
         self.map.setVisible(i in MAPPED and not texts)
+        self.map.room = 0.25 if i == 6 else 1.0             # aircraft come from all sides, so leave them space
         self.map.widen()
+        self.upper.setStretch(0, 2 if i == 3 else 1)          # APRS: the map takes a third
         self.map.mark = {6: "plane", 10: "satellite"}.get(i, "")
         self.charts.setVisible(i != 1)          # Bluetooth is all in its table
         self.column.setStretch(0, {0: 3, 1: 0}.get(i, 17))      # the lower half, with the table, is a little taller
         self.column.setStretch(1, {0: 7, 1: 5}.get(i, 23))
         self.b_texts.setVisible(i == 6)
         self.b_texts.setText("Show ADS-B (A)" if texts else "Show ACARS (A)")
-        self.b_photo.setVisible(i == 6 and not texts)
+        self.b_details.setVisible(i != 12)
+        self.b_picture.setVisible(i == 6 and not texts)
+        self.b_signals.setVisible(i == 10)
         self.b_route.setVisible(i == 6 and not texts)
         self.b_routes.setVisible(i == 6 and not texts)
-        self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
+        self.b_routes.setText("Get routes (E)" if self.routes.age() is None else "Update routes (E)")
         self.map.shapes = {}
         self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i in (10, 12) else 400
         self.b_place.setVisible(i in (9, 10))
@@ -470,9 +488,9 @@ class SignalsPage(QWidget):
         """ATC choices: every airband voice channel, then each list that has some."""
         def voice(cs):
             return list({c.freq: c for c in cs if c.mode == "AM" and 118e6 <= c.freq < 137e6 and not c.skip and c.receivable}.values())
-        every = voice(c for v in self.win.lists.values() for c in v)
+        every = voice(c for n, v in self.win.lists.items() if n != ch.FAR for c in v)
         self.bands = [("All airband voice", every)] if every else []
-        self.bands += [(n, voice(v)) for n, v in self.win.menu.items() if voice(v) and len(voice(v)) < len(every)]
+        self.bands += [(n, voice(v)) for n, v in self.win.menu.items() if voice(v) and len(voice(v)) != len(every)]
         return [n for n, _ in self.bands]
 
     @property
@@ -582,8 +600,8 @@ class SignalsPage(QWidget):
         self.b_hold.setVisible(False)
         self.wchart.mon = (self.monitor.counts(), "Starting") if self.src is self.monitor else None
         self.wchart.update()
-        self.b_mon.setText("Monitor mode: on" if self.src is self.monitor else "Monitor mode")
-        self.vol_box.setVisible(speaking or i in (3, 12))      # the tabs that play sound
+        self.b_mon.setText("Monitor on (M)" if self.src is self.monitor else "Monitor mode (M)")
+        self.vol_box.setVisible(speaking or i == 12)      # the tabs to listen in
         self.opts.setEnabled(self.src is not self.monitor)
         if self.src is self.monitor:
             pass
@@ -861,9 +879,15 @@ class SignalsPage(QWidget):
         self.close_page()
 
     def known(self, f):
-        return [c for v in self.win.lists.values() for c in v if abs(c.freq - f) < max(12e3, ch.MODE_BW[c.mode] / 3)]
+        return [c for n, v in self.win.lists.items() if n != ch.FAR for c in v if abs(c.freq - f) < max(12e3, ch.MODE_BW[c.mode] / 3)]
 
     def row_picked(self, r, _):
+        if self.tab in (3, 9):
+            self.pick(self.listed[r]) if self.listed and r < len(self.listed) else self.row_clicked(r, 0)
+            if self.row_key is None:                # the first click of the two picked it, and this one let it go
+                self.row_clicked(r, 0)
+            self.show_details()
+            return
         if self.tab == 12 and r < len(self.listed):
             self.pick(self.listed[r])               # the first click of the two may have closed the details
             self.visit(self.listed[r])
@@ -875,7 +899,7 @@ class SignalsPage(QWidget):
             if f:
                 self.tune(f)
         elif self.tab == 10 and r < len(self.listed):
-            to = self.sats.tuning(self.listed[r])
+            to = self.sats.drifting(self.listed[r])
             if to:
                 self.picked = to
                 self.close_page()
@@ -922,6 +946,19 @@ class SignalsPage(QWidget):
         if self.src is self.monitor:
             self.monitor.stay(next((v["freq"] for v in self.monitor.entries() if v["addr"] == key), 0))
         self.show_facts()
+
+    def press(self, key):
+        """The button below the list, or on the map, that shows this key. True when there is one."""
+        row = [*self.foot, *(self.map.bar if not self.map.isHidden() else ())]
+        b = next((b for b in row if b.key() == key and not b.isHidden()), None)
+        if b and b.isEnabled():
+            b.click()
+        return bool(b)
+
+    def choose(self):
+        """C: open the list on the left."""
+        if not self.opts.isHidden() and self.opts.isEnabled():
+            self.opts.showPopup()
 
     def step(self, by):
         """Up and Down: the next row, with its details."""
@@ -1019,13 +1056,17 @@ class SignalsPage(QWidget):
         if not self.sats.running:
             self.begin()
 
+    NOTE = 230
+
     def even_buttons(self):
         """The rule for the whole app: the buttons in a row are all one size, whatever they say."""
         self.evened = row = [b for b in self.foot if not b.isHidden()]
-        longest = {self.b_listen: "Disconnect (Enter)", self.b_mon: "Monitor mode: on", self.b_cap: "Record capture (R)", self.b_routes: "Update routes", self.b_texts: "Show ACARS (A)", self.b_iss: "Show ground (A)"}
+        longest = {self.b_listen: "Disconnect (Enter)", self.b_mon: "Monitor mode (M)", self.b_cap: "Record capture (R)", self.b_routes: "Update routes (E)", self.b_texts: "Show ACARS (A)", self.b_iss: "Show ground (A)"}
         for b in row:
             b.ensurePolished()
         wide = max((b.sizeHint().width() - b.need() + max(b.need(), b.need(longest.get(b, ""))) for b in row), default=0)
+        room = (self.width() - self.NOTE - (0 if self.opts.isHidden() else self.opts.sizeHint().width() + 6)) // max(len(row), 1) - 6       # a long row gets narrower buttons, so the note on its left stays readable
+        wide = min(wide, max(room, max((max(b.need(), b.need(longest.get(b, ""))) for b in row), default=0) + 10))
         for b in row:
             b.setFixedWidth(wide)
 
@@ -1045,10 +1086,10 @@ class SignalsPage(QWidget):
         self.sats.choose(None)
         if self.src is self.monitor and self.monitor.held:
             self.monitor.stay(0)
-        self.panel.setVisible(self.tab in DETAILED or self.tab in (3, 12))     # those two have the volume in it
+        self.panel.setVisible(self.tab in DETAILED or self.tab == 12)     # Int.Rdo has the volume in it
         self.b_comment.hide()
         if not self.panel.isHidden():
-            self.facts.setHtml(f"<p style='color:#9aa0ab'>{'Pick a row to see its details.' if self.tab in (3, 12) else 'Details appear here as soon as something is heard.'}</p>")
+            self.facts.setHtml(f"<p style='color:#9aa0ab'>{'Pick a row to see its details.' if self.tab == 12 else 'Details appear here as soon as something is heard.'}</p>")
         for t in self.tables.values():
             t.setCurrentCell(-1, -1)
 
@@ -1058,9 +1099,32 @@ class SignalsPage(QWidget):
         icon = self.typed[s](row, self.row_key) if row else ""
         return kinds.words(icon, s in (self.wifi, self.monitor))
 
+    def eventFilter(self, w, ev):
+        """A click on the details opens them larger. Dragging still selects text."""
+        if w is self.facts.viewport() and ev.type() == QEvent.Type.MouseButtonRelease and ev.button() == Qt.MouseButton.LeftButton:
+            if self.b_details.isVisible() and self.row_key is not None and not self.facts.textCursor().hasSelection():
+                QTimer.singleShot(0, self.show_details)
+        return super().eventFilter(w, ev)
+
     def show_facts(self):
-        if self.tab == 5 and not self.opened:
+        if self.tab == 5 and not self.opened or self.tab in (3, 9):     # these show them in a window: APRS has long lines, and GPS its trip there
             return
+        pairs = self.picked_facts()
+        if pairs:
+            bars = self.facts.verticalScrollBar(), self.facts.horizontalScrollBar()
+            at = [b.value() for b in bars]
+            self.facts.setHtml("<table cellspacing=0 cellpadding=3>" + "".join(
+                f"<tr><td style='color:#9aa0ab'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>"
+                for k, v in pairs if str(v)) + "</table>")
+            self.panel.show()
+            self.show_comment()
+            for b, v in zip(bars, at):
+                b.setValue(v)
+
+    def picked_facts(self):
+        """[(name, value)] of everything known about the picked row, or []."""
+        if self.row_key is None:
+            return []
         s = self.table_source()
         if s is None:
             row = next((r for v, r in zip(self.swept_rows, self.rows()) if history.sweep_key(v["f"]) == self.row_key), None)
@@ -1081,16 +1145,7 @@ class SignalsPage(QWidget):
         if me and "lat" in there:
             km, way = maps.distance(me, (there["lat"], there["lon"]))
             pairs.insert(next((k for k, (n, _) in enumerate(pairs) if n == "Altitude"), 2), ("From you", f"{km:.1f} km {maps.compass(way)} ({way:.0f}°)"))
-        if pairs:
-            bars = self.facts.verticalScrollBar(), self.facts.horizontalScrollBar()
-            at = [b.value() for b in bars]
-            self.facts.setHtml("<table cellspacing=0 cellpadding=3>" + "".join(
-                f"<tr><td style='color:#9aa0ab'>{html.escape(str(k))}</td><td>{html.escape(str(v))}</td></tr>"
-                for k, v in pairs if str(v)) + "</table>")
-            self.panel.show()
-            self.show_comment()
-            for b, v in zip(bars, at):
-                b.setValue(v)
+        return pairs
 
     def tab_name(self, s):
         """What a tab is called in the history."""
@@ -1123,23 +1178,104 @@ class SignalsPage(QWidget):
             text = self.win.history.comment(*who[:2])
             self.b_comment.ensurePolished()
             line = self.b_comment.fontMetrics().elidedText(" ".join(text.split()), Qt.TextElideMode.ElideRight, 350)
-            line = line.replace("&", "&&") if text else "Add a comment"
+            line = line.replace("&", "&&") if text else "Add a comment (T)"
             if self.b_comment.text() != line:
                 self.b_comment.setText(line)
                 self.b_comment.setStyleSheet(f"QPushButton {{ text-align:left; font-size:14px; color:{'#ffb03a' if text else '#9aa0ab'} }}")
 
     def edit_comment(self):
-        who = self.whose() if self.tab == 5 or not self.panel.isHidden() else None
+        who = self.whose() if self.tab in (3, 5) or not self.panel.isHidden() else None
         if who and CommentBox(self.win, *who).exec():
             self.show_comment()
 
-    def show_photo(self):
-        """Only asks the photo site when you press the button."""
-        a = self.adsb.seen.get(self.row_key)
-        if not a:
-            self.tell("Click an aircraft first, then press Photo", 6)
+    def show_details(self):
+        """The picked row in a window of its own. The internet is only asked here, never by itself."""
+        pairs = self.picked_facts()
+        if not pairs:
+            self.tell("Pick a row first, with Up and Down or a click, then press Details", 6)
             return
-        PhotoBox(self.win, a["id"], self.called(a), self.browse).exec()
+        s, k = self.table_source(), self.row_key
+        who = self.whose()
+        name, lookup = who[2] if who else next((str(v) for _, v in pairs if str(v)), ""), None
+        if s is self.adsb and k in s.seen:
+            name, lookup = self.called(s.seen[k]), (about.aircraft, k)
+        elif s is self.ais and k in s.seen and s.seen[k].get("cls") not in ("Navigation aid", "Base station"):
+            lookup = about.ship, k, str(s.seen[k].get("imo", ""))
+        elif s is self.sats:
+            lookup = about.satellite, str(k), name
+        elif s is self.gps:
+            name, lookup = f"{k[0]} {k[1]}", (about.navigator, *k)
+
+        def now():
+            return self.picked_facts() if self.row_key == k else []
+        below = (lambda: (RouteBox if s is self.adsb else TrackBox)(self.win, k, name)) if lookup and s is not self.gps else None
+        h = self.win.history
+        said = ((lambda: h.comment(*who[:2])), (lambda: CommentBox(self.win, *who).exec() and self.show_comment())) if who else None
+        box = DetailsBox(self.win, name, now, lookup, below, said, s is self.sats and bool(s.signals(k)))
+        box.exec()
+        if box.then == "map":                               # it takes the place of the window it came from
+            below().exec()
+        elif box.then == "picture":
+            PictureBox(self.win, name, box.asker, self.browse).exec()
+        elif box.then == "signals":
+            self.show_signals()
+
+    def show_picture(self):
+        a = self.adsb.seen.get(self.row_key)
+        if a:
+            PictureBox(self.win, self.called(a), about.Asker(about.aircraft, a["id"]), self.browse).exec()
+        else:
+            self.tell("Pick an aircraft first, then press Picture", 6)
+
+    def show_iss(self):
+        """From the message about it: the Satellites tab, with the space station picked."""
+        self.show_sat(sats.IssWatch.ID)
+
+    def show_sat(self, n):
+        """The Satellites tab, with this one picked."""
+        if self.tab != 10 or not self.win.pages.currentIndex():
+            self.win.go_tab(10)
+        if self.opts.currentIndex() not in ((0, 1) if n == sats.IssWatch.ID else (0,)):      # the groups it is in
+            self.opts.setCurrentIndex(0)
+        self.wanted = n
+        self.find_wanted()
+
+    def find_wanted(self):
+        """The list takes a moment to fill after the tab opens."""
+        if self.wanted is None or self.src is not self.sats:
+            self.wanted = None
+        elif self.wanted in self.listed:
+            self.pick(self.wanted)
+            t = self.current_table()
+            t.setCurrentCell(self.listed.index(self.wanted), 0)
+            t.scrollToItem(t.item(self.listed.index(self.wanted), 0))
+            self.wanted = None
+
+    def show_signals(self):
+        key = self.row_key
+        got = self.sats.signals(key) if key in (self.sats.keys() if self.listed else ()) else None
+        if not got:
+            self.tell("No radio signals are listed for this satellite." if got == [] else "Pick a satellite first, with Up and Down or a click", 6)
+            return
+        box = SignalsBox(self.win, dict(zip(self.sats.keys(), (v["name"] for v in self.sats.listed()))).get(key, ""), got)
+        if box.exec() and box.choice:
+            self.open_signal(key, box.choice)
+
+    def open_signal(self, key, sig):
+        """Go to where one signal of a satellite is best used."""
+        kind, f, mode, text, near = sig
+        if kind == "Navigation":
+            self.win.go_tab(9)
+        elif not near:
+            self.tell(f"{f / 1e6:.1f} MHz can't be received with this SDR.", 6)
+        elif kind == "APRS" and f == sats.APRS:
+            self.aprs.freq = self.aprs.ISS
+            self.win.go_tab(3)
+        else:
+            to = self.sats.drifting(key, (f, mode, text))
+            if to:
+                self.picked = to
+                self.close_page()
 
     @staticmethod
     def called(a):
@@ -1346,6 +1482,8 @@ class SignalsPage(QWidget):
             return
         if self.evened != [b for b in self.foot if not b.isHidden()]:
             self.even_buttons()
+        if self.wanted is not None:
+            self.find_wanted()
         e = self.win.engine
         if self.hsweep:
             while self.hsweep.frames:
@@ -1356,6 +1494,9 @@ class SignalsPage(QWidget):
             self.show_rows(s)
             if s in (self.adsb, self.ais):
                 self.map.points, self.map.shapes = s.points(), s.shapes()
+                self.map.update()
+            elif s is self.aprs:
+                self.map.points = s.points()
                 self.map.update()
             elif self.tab == 9:
                 self.sky.update()
@@ -1379,7 +1520,7 @@ class SignalsPage(QWidget):
             if self.routes.fresh:
                 self.routes.fresh, self.shown = False, -1       # fill the From and To columns
                 self.logos_at += 1
-                self.b_routes.setText("Get routes" if self.routes.age() is None else "Update routes")
+                self.b_routes.setText("Get routes (E)" if self.routes.age() is None else "Update routes (E)")
         if s and s is self.finds and s.running:
             if e.radio_on and s.due():
                 self.next_one()
@@ -1412,7 +1553,7 @@ class SignalsPage(QWidget):
         if bad != self.alarm:                   # a tab that stopped by itself must not look like one that hears nothing
             self.alarm = bad
             self.note.setStyleSheet("background:#ffb03a; color:#15171b; border-radius:4px; padding:5px 8px; font-weight:600" if bad else f"color:{DIM}")
-        self.b_run.setText("Stop" if self.active() else "Start")
+        self.b_run.setText("Stop (O)" if self.active() else "Start (O)")
         self.b_rec.setChecked(e.wav.on)
         self.show_capture()
         if self.src is self.voice and s.running and e.scan is None and e.radio_on:

@@ -288,7 +288,7 @@ class History:
             return []
         # Not saved yet since the app started: then the last time it was heard belongs to the visit before
         before = k[1] if (tab, key) not in self.sent and time.time() - k[1] > AWAY else self.before(tab, key)
-        return [("First heard ever", date(k[0])), *([("Previous visit", date(before))] if before else []), ("Came back", f"{'once' if k[2] == 2 else f'{k[2] - 1} times'}, heard on {k[3]} day{'s' * (k[3] > 1)}" if k[2] > 1 else "not yet")]
+        return [("First heard ever", date(k[0])), *([("Previous visit", date(before))] if before else []), ("Detected", f"{k[2]:,} times, on {k[3]:,} day{'s' * (k[3] > 1)}" if k[2] > 1 else "for the first time")]
 
     def before(self, tab, key):
         """When it was last heard on its visit before this one, or None. An older history has no such column until something is saved."""
