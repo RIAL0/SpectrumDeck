@@ -21,6 +21,7 @@ import unittest
 import urllib.error
 import wave
 import zipfile
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -28,7 +29,7 @@ from scipy import signal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from spectrumdeck import channels as ch
-from spectrumdeck import airsea, devices, dsp, gps, history, maps, monitor, names, power, rds, record, sats, signals, stations, world
+from spectrumdeck import airsea, devices, dsp, gps, history, mac, maps, monitor, names, power, rds, record, sats, signals, stations, world
 
 RNG = np.random.default_rng(1)
 
@@ -726,6 +727,7 @@ class Decoders(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "needs a USB Wi-Fi adapter"):
             m.run()
 
+    @mock.patch.object(mac, "ON", False)
     def test_wifi_adapters_built_in_first(self):
         with tempfile.TemporaryDirectory() as d:
             for n, bus, ids in (("wlan0", "usb", ("0e8d", "7961")), ("wlan1", "pci", None), ("eth0", "pci", None)):
@@ -4020,6 +4022,7 @@ class Window(unittest.TestCase):
             self.assertEqual(b.result() == 1, ok, text)
         self.assertEqual(self.w.engine.freq, 156.8e6)
 
+    @mock.patch.object(mac, "ON", False)
     def test_capture_button(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
@@ -5769,6 +5772,7 @@ class WithoutBoard(unittest.TestCase):
         w.use([("wlan1", "AC1200")])
         self.assertEqual(w.keys(), [])
 
+    @mock.patch.object(mac, "ON", False)
     def test_usb_ports_from_the_system(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
@@ -5910,6 +5914,7 @@ class Installer(unittest.TestCase):
         out = self.install()
         self.assertIn("sudo pacman -S --needed python-numpy" if shutil.which("pacman") else "sudo apt-get install --no-remove python3-numpy", out)
 
+    @mock.patch.object(mac, "ON", False)
     def test_how_to_add_a_program(self):
         from spectrumdeck import system
         for have, want in (("apt-get", "sudo apt install rtl-433"), ("pacman", "sudo pacman -S rtl_433")):
@@ -5943,6 +5948,7 @@ class Installer(unittest.TestCase):
         return p.stdout
 
 
+@mock.patch.object(mac, "ON", False)
 class Power(unittest.TestCase):
     OK = {"cpu": 50, "board": 37, "volts": 3.9, "amps": 0.5, "percent": 80, "charging": True, "chip": True}
 
@@ -6368,6 +6374,43 @@ class Lists(unittest.TestCase):
         for lo, g in plan:
             for i in g:
                 self.assertLessEqual(abs(cs[i].freq - lo) + ch.MODE_BW[cs[i].mode] / 2, 1200000 * 0.43 + 1)
+
+
+
+class OnAMac(unittest.TestCase):
+    """The parts of mac.py that only turn one form into another, with made-up networks and devices. They run on any computer."""
+
+    def test_wifi(self):
+        channel = lambda band, n, wide: SimpleNamespace(channelBand=lambda: band, channelNumber=lambda: n, channelWidth=lambda: wide)
+        net = lambda name, addr, c, rssi, safe: SimpleNamespace(ssid=lambda: name, bssid=lambda: addr, wlanChannel=lambda: c, rssiValue=lambda: rssi, ibss=lambda: False,
+                                                                supportsSecurity_=lambda k: k == safe)
+        rows = mac.wifi_rows([net("Made up", "2:aa:bb:c:d:e", channel(1, 6, 1), -50, 4), net(None, "02:aa:bb:0c:0d:0f", channel(2, 36, 3), -90, 11),
+                              net("No address", None, channel(1, 1, 1), -40, 4)], "02:AA:BB:0C:0D:0E")
+        w = signals.Wifi()
+        w.parse(rows)
+        a, b = w.networks()
+        self.assertEqual((a["ssid"], a["bssid"], a["chan"], a["freq"], a["width"], a["signal"], a["security"], a["active"]), ("Made up", "02:AA:BB:0C:0D:0E", 6, 2437, 20, 100, "WPA2", True))
+        self.assertEqual((b["freq"], b["width"], b["signal"], b["security"], b["active"]), (5180, 80, 20, "WPA3", False))
+        self.assertTrue(b["ssid"].startswith("(hidden"))
+        self.assertEqual([mac.mhz(1, 14), mac.mhz(3, 5)], [2484, 5975])
+
+    def test_bluetooth(self):
+        number = "12345678-1234-1234-1234-123456789ABC"
+        uuid = lambda x: SimpleNamespace(UUIDString=lambda: x)
+        d = mac.device(number, None, -60, {"kCBAdvDataLocalName": "Made up", "kCBAdvDataManufacturerData": b"\x59\x00\x01\x02", "kCBAdvDataServiceUUIDs": [uuid("180D")], "kCBAdvDataTxPowerLevel": 4})
+        b = signals.Bluetooth()
+        b.radios = [("mac", "Built-in")]
+        b.update([d])
+        v = b.seen[number]
+        self.assertEqual((v["name"], v["maker"], v["rssi"], v["tx"], v["services"], v["addr_type"], v["by"]), ("Made up", "Nordic", -60, 4, ["Heart rate"], "Hidden by macOS", {"Built-in": -60}))
+        self.assertEqual(v["raw"], {0x59: b"\x01\x02"})
+        b.update([mac.device(number, None, -60, {})])
+        self.assertEqual((b.seen[number]["name"], b.seen[number]["maker"]), ("Made up", ""))
+
+    def test_a_terminal_never_touches_them(self):
+        """Without the app's own explanation macOS would end the program."""
+        with mock.patch.object(mac, "as_app", lambda: False):
+            self.assertRaises(RuntimeError, mac.need_app)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import tempfile
 import time
 import zipfile
 
-from . import record
+from . import mac, record
 
 MARK = "SpectrumDeck backup"
 EVERY = {"Off": 0, "Every day": 86400, "Every week": 7 * 86400}
@@ -21,6 +21,8 @@ def folder(settings):
 
 def drives():
     """[(name, path)] of the USB drives and cards that can be written to."""
+    if mac.ON:
+        return [(os.path.basename(p), p) for p in sorted(glob.glob("/Volumes/*")) if os.path.ismount(p) and not os.path.islink(p) and os.access(p, os.W_OK)]
     user = os.environ.get("USER") or os.path.basename(os.path.expanduser("~"))
     return [(os.path.basename(p), p) for d in (f"/media/{user}", f"/run/media/{user}") for p in sorted(glob.glob(d + "/*")) if os.path.ismount(p) and os.access(p, os.W_OK)]
 

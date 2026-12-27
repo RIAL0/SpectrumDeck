@@ -21,7 +21,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import numpy as np
 
-from . import borders, maps, names
+from . import borders, mac, maps, names
 from .signals import Source
 
 LIST = "https://www.receiverbook.de/map"
@@ -271,7 +271,10 @@ class WebSocket:
             self.s.shutdown(socket.SHUT_RDWR)       # wakes the thread that is reading
         except OSError:
             pass
-        self.s.close()
+        if mac.ON:                                  # there, a socket that is closed too soon leaves the reading thread waiting
+            threading.Timer(1, self.s.close).start()
+        else:
+            self.s.close()
 
 
 STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190,

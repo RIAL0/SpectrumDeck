@@ -16,7 +16,7 @@ from collections import OrderedDict, deque
 
 import numpy as np
 
-from . import aprs, kinds, names, system
+from . import aprs, kinds, mac, names, system
 
 HEARD = 500             # packets kept in a table
 
@@ -95,6 +95,8 @@ def split_terse(line):
 
 def wifi_adapters(root="/sys/class/net"):
     """[(interface, label)], built-in first."""
+    if mac.ON:
+        return [(mac.wifi_name(), "Built-in")] if mac.wifi_name() else []
     out = []
     for n in sorted(os.listdir(root) if os.path.isdir(root) else []):
         if not os.path.exists(os.path.join(root, n, "wireless")) and not os.path.exists(os.path.join(root, n, "phy80211")):
@@ -117,6 +119,8 @@ def whose(path):
 
 def bluetooth_adapters(root="/sys/class/bluetooth"):
     """[(adapter, label)], built-in first."""
+    if mac.ON:
+        return [("mac", "Built-in")]
     names_ = [n for n in (os.listdir(root) if os.path.isdir(root) else []) if re.fullmatch(r"hci\d+", n)]
     out = sorted((*whose(os.path.join(root, n)), n) for n in names_)
     return [(n, label) for _, label, n in out]
@@ -146,6 +150,9 @@ class Wifi(Source):
             self.changed += 1
 
     def run(self):
+        if mac.ON:
+            self.run_on_mac()
+            return
         if not shutil.which("nmcli"):
             raise RuntimeError("NetworkManager (nmcli) is not installed")
         if not self.radios:
@@ -171,11 +178,29 @@ class Wifi(Source):
                 self.note = "; ".join(bad)
             self.halt.wait(6)
 
+    def run_on_mac(self):
+        """The Mac's own Wi-Fi. Adapters on USB have no driver there."""
+        mac.need_app()
+        while not self.halt.is_set():
+            may = mac.ask_for_names()
+            try:
+                rows, n = mac.scan_wifi()
+            except OSError as e:                # busy, mostly
+                self.note = f"The scan didn't work: {e}. Trying again"
+                self.halt.wait(6)
+                continue
+            if rows:
+                self.parse(rows)
+            else:
+                self.note = f"{n} access points heard. " + ("macOS only shows their names if you allow Location Services" if may == "asked" else
+                                                            "To see them, switch SpectrumDeck on in System Settings, Privacy & Security, Location Services" if may == "no" else "None gave its name")
+                self.changed += 1
+            self.halt.wait(6)
+
     def parse(self, text, label="Built-in"):
         t = time.time()
         with self.lock:
-            for line in text.splitlines():
-                f = split_terse(line)
+            for f in [split_terse(x) for x in text.splitlines()] if isinstance(text, str) else text:
                 if len(f) < 7:
                     continue
                 n = [int(re.sub(r"\D", "", x) or 0) for x in f[2:6]]
@@ -381,7 +406,22 @@ class Bluetooth(Source):
         with self.lock:
             self.radios, self.seen = list(radios), {}
 
+    def run_on_mac(self):
+        mac.need_app()
+        scan = mac.Scan()
+        try:
+            while not self.halt.is_set():
+                self.update(scan.take())
+                if not scan.state:
+                    self.note = "Waiting for macOS to allow Bluetooth"
+                self.halt.wait(1.5)
+        finally:
+            scan.stop()
+
     def run(self):
+        if mac.ON:
+            self.run_on_mac()
+            return
         import dbus
         bus = dbus.SystemBus(private=True)
         om = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
@@ -430,12 +470,13 @@ class Bluetooth(Source):
                 uuids = list(dict.fromkeys([str(u) for u in d.get("UUIDs", [])] + list(extra)))
                 what, maker, more = names.bluetooth(raw, uuids, str(d.get("Icon", "")))
                 random = str(d.get("AddressType", "public")) == "random"
+                kept = d.get("AddressType") == "kept"           # macOS gives a number of its own instead of the address
                 top = int(addr[:2], 16) >> 6
                 rssi = int(d["RSSI"])
                 self.seen[addr] = dict(
                     name=str(d.get("Name", "")) or old.get("name", ""), addr=addr, rssi=rssi, best=max(rssi, old["best"]), what=what,
-                    maker=maker or ("" if random else names.maker(addr)), more=more, raw=raw, extra=extra,
-                    addr_type=("Fixed random" if top == 3 else "Changes for privacy") if random else "Fixed",
+                    maker=maker or ("" if random or kept else names.maker(addr)), more=more, raw=raw, extra=extra,
+                    addr_type="Hidden by macOS" if kept else ("Fixed random" if top == 3 else "Changes for privacy") if random else "Fixed",
                     kind="Classic" if "Class" in d else "Low energy", services=[names.service(u) for u in uuids],
                     tx=int(d["TxPower"]) if "TxPower" in d else None, paired=bool(d.get("Paired")), linked=bool(d.get("Connected")),
                     cls=int(d["Class"]) if "Class" in d else None, first=old["first"], n=old["n"] + 1, t=t, by=each[addr])

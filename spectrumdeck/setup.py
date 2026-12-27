@@ -10,7 +10,7 @@ from PyQt6.QtGui import QColor, QKeySequence, QPainter, QShortcut
 from PyQt6.QtWidgets import (QAbstractScrollArea, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QStackedWidget, QTextBrowser,
                              QVBoxLayout, QWidget)
 
-from . import __version__, alerts, backup, channels as ch, devices, learn, power, record, sats, system, theme
+from . import __version__, alerts, backup, channels as ch, devices, learn, mac, power, record, sats, system, theme
 from .dialogs import Box, HistoryBox, KeyButton, KeysBox, ListsBox, RecordingsBox, Table, arranged, fill, open_folder, paged, sortable, start, table
 from .learn import Page
 from .parts import Card, Rows, Seg, Switch, framed, say, veil
@@ -759,10 +759,10 @@ class SystemPage(Page):
         a.put(f"{n(v['cpu'])}%", f"{cores} cores. SpectrumDeck uses {n(v['own'])}%", RED if (v["cpu"] or 0) > 90 else None, col("cpu"), (0, 100))
         hot = v["hot"]
         top, off = power.heat()[1:]
-        b.put(f"{n(hot)} °C", f"Slows down from {80 if off else top:.0f} °C" + (f". Power chip {n(v['chip'])} °C" if v["chip"] is not None else ""), None if hot is None else RED if hot >= top else None, col("hot"), (30, 85 if off else top + 5))
+        b.put("Not known", "macOS doesn't tell") if mac.ON else b.put(f"{n(hot)} °C", f"Slows down from {80 if off else top:.0f} °C" + (f". Power chip {n(v['chip'])} °C" if v["chip"] is not None else ""), None if hot is None else RED if hot >= top else None, col("hot"), (30, 85 if off else top + 5))
         c.put(f"{n(v['used'] and v['used'] / 1e3, '{:.1f}')} of {n(self.m.total and self.m.total / 1e3)} GB", f"SpectrumDeck uses {n(v['mine'])} MB", None, col("used"), (0, self.m.total or 1))
         w = None if v["volts"] is None or v["amps"] is None else v["volts"] * v["amps"]
-        d.put("No battery" if v["volts"] is None else f"{v['volts']:.2f} V, {n(v['percent'])}%", "" if w is None else f"Using {-w:.1f} W" if w < 0 else f"Charging with {w:.1f} W", None, col("volts"), (3.2, 4.2))
+        d.put("No battery" if v["volts"] is None and v["percent"] is None else f"{n(v['percent'])}%" if v["volts"] is None else f"{v['volts']:.2f} V, {n(v['percent'])}%", "" if w is None else f"Using {-w:.1f} W" if w < 0 else f"Charging with {w:.1f} W", None, col("volts"), (3.2, 4.2))
         try:
             import shutil
             free = f"{shutil.disk_usage(os.path.expanduser('~')).free / 1e9:.0f} GB free"

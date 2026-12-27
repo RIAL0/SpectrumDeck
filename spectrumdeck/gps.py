@@ -12,7 +12,7 @@ import termios
 import time
 from collections import deque
 
-from . import devices, maps
+from . import devices, mac, maps
 from .sdr import rail_is_on, set_rail
 from .signals import Source
 
@@ -59,6 +59,9 @@ def owner(path):
 
 def usb_ports():
     """[(path, name, does it say it is a GPS)] of the USB serial ports. The path stays the same after unplugging, where the system gives one."""
+    if mac.ON:
+        return [(path, f"{product or maker or 'Serial port'} ({os.path.basename(path)})", vendor == 0x1546 or bool(GPS_WORDS.search(f"{maker} {product}")))
+                for path, maker, product, vendor in mac.serial_ports()]
     out = []
     names = {os.path.realpath(p): p for p in glob.glob(f"{BY_ID}/*")}
     for tty in sorted(glob.glob(f"{TTY}/ttyACM*") + glob.glob(f"{TTY}/ttyUSB*")):

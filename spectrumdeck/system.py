@@ -5,7 +5,7 @@ import shutil
 import time
 from collections import deque
 
-from . import record
+from . import mac, record
 
 COLUMNS = ("Time", "Processor %", "SpectrumDeck %", "Processor C", "Power chip C", "Memory used MB", "SpectrumDeck MB", "Disk read MB/s", "Disk written MB/s", "Battery V", "Battery A",
            "Battery %", "Lost blocks", "Radio")
@@ -14,6 +14,9 @@ KEYS = ("t", "cpu", "own", "hot", "chip", "used", "mine", "read", "write", "volt
 
 def get(package):
     """How to add a program, in this computer's own words. package: its name on Debian."""
+    if mac.ON:
+        name = {"rtl-433": "rtl_433"}.get(package, package)
+        return f"brew install {name}" if name in ("rtl_433", "ffmpeg", "hackrf") else "run mac/make-app.sh again"
     if shutil.which("pacman") and not shutil.which("apt-get"):
         if package == "python3-sgp4":
             return "yay -S python-sgp4"             # not in Arch's own packages
@@ -32,6 +35,9 @@ def lines(path):
 def raw():
     """The counters as they are now. A part that this computer doesn't have is None."""
     r = dict(t=time.time(), busy=None, all=None, own=None, total=None, free=None, mine=None, read=None, write=None)
+    if mac.ON:
+        mac.counters(r)
+        return r
     first = (lines("/proc/stat") or [""])[0].split()
     if len(first) > 8:
         v = [int(x) for x in first[1:9]]

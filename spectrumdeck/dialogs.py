@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog,
                              QSlider, QStyle, QStyleOptionButton, QStyleOptionSlider, QStylePainter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import about, hints, history, record, sats, sorting, theme
+from . import about, hints, history, mac, record, sats, sorting, theme
 from .parts import Bars, Seg, framed, veil
 from .theme import AMBER, CYAN, DIM, PANEL, TEXT
 
@@ -245,6 +245,8 @@ def shade(t, col, strengths):
 
 def start(*cmd):
     """Run a desktop program on its own. Returns False if it is missing."""
+    if mac.ON:
+        cmd = {"xdg-open": "open", "pw-play": "afplay"}.get(cmd[0], cmd[0]), *cmd[1:]
     if not shutil.which(cmd[0]):
         return False
     subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -806,7 +808,7 @@ class RecordingsBox(Box):
         if not it or busy:                  # a second press stops
             return
         if it[0] == "Audio":
-            self.player = subprocess.Popen([shutil.which("pw-play") or "paplay", it[2]], stderr=subprocess.DEVNULL)
+            self.player = subprocess.Popen(["afplay" if mac.ON else shutil.which("pw-play") or "paplay", it[2]], stderr=subprocess.DEVNULL)
             self.note.setText(f"Playing {it[1]}. Press Open again to stop. Turn SpectrumDeck's volume down to hear it alone.")
         elif it[0] == "Logs":
             self.note.setText(f"Opened {it[1]}" if open_table(it[2]) else "No program was found to open it.")

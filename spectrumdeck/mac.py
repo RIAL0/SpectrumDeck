@@ -1,5 +1,7 @@
-"""What works differently on a Mac: where Homebrew keeps the radio libraries, what is on USB, and the sound (Core Audio's own queue, so no extra program)."""
+"""What works differently on a Mac: where Homebrew keeps the radio libraries, what is on USB, the sound (Core Audio's own queue, so no extra program), Wi-Fi and Bluetooth."""
 import ctypes as C
+import functools
+import os
 import re
 import subprocess
 import sys
@@ -7,6 +9,15 @@ import threading
 
 ON = sys.platform == "darwin"
 FOLDERS = ("/opt/homebrew/lib", "/usr/local/lib")       # Apple silicon, Intel
+APP = "io.github.rial0.spectrumdeck"                    # the name macOS remembers permissions by
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def prepare():
+    """An app that is started from the Finder doesn't know where Homebrew's programs are, nor the decoders that were built for it."""
+    more = [f"{HERE}/tools/bin", f"{HERE}/build/tools/bin", "/opt/homebrew/bin", "/usr/local/bin", "/Applications/SatDump.app/Contents/MacOS"]
+    now = os.environ.get("PATH", "/usr/bin:/bin").split(":")
+    os.environ["PATH"] = ":".join([x for x in more if x not in now and os.path.isdir(x)] + now)
 
 
 def library(name):
@@ -103,3 +114,194 @@ class Player:
     def pa_simple_free(self, q):
         if q:
             self.lib.AudioQueueDispose(q, 1)
+
+
+# ---------------------------------------------------------------- Wi-Fi and Bluetooth
+def as_app():
+    """macOS ends a program that uses Bluetooth without saying why, and only the app says why. So this is asked first."""
+    try:
+        from Foundation import NSBundle
+        return NSBundle.mainBundle().bundleIdentifier() == APP
+    except ImportError:
+        return False
+
+
+def need_app():
+    if not as_app():
+        raise RuntimeError("this tab only works when SpectrumDeck is started as an app, not from a terminal")
+
+
+_place = []
+
+
+def ask_for_names():
+    """macOS only tells the names of networks to apps that may use Location Services. This asks for that once. The position itself is never read.
+    Returns "yes", "no" or "asked"."""
+    import CoreLocation
+    from PyObjCTools import AppHelper
+    state = CoreLocation.CLLocationManager.alloc().init().authorizationStatus()
+    if state in (3, 4):
+        return "yes"
+    if state:
+        return "no"
+    if not _place:
+        _place.append(None)
+
+        def ask():
+            _place[0] = CoreLocation.CLLocationManager.alloc().init()       # kept, or the question goes away again
+            _place[0].requestWhenInUseAuthorization()
+        AppHelper.callAfter(ask)
+    return "asked"
+
+
+@functools.lru_cache(1)
+def wifi_name():
+    """The built-in adapter, such as en0, or None."""
+    try:
+        import CoreWLAN
+        face = CoreWLAN.CWWiFiClient.sharedWiFiClient().interface()
+        return face and str(face.interfaceName())
+    except ImportError:
+        return None
+
+
+SAFE = ((11, "WPA3"), (4, "WPA2"), (3, "WPA1 WPA2"), (2, "WPA1"), (12, "WPA3 802.1X"), (9, "WPA2 802.1X"), (8, "WPA1 WPA2 802.1X"), (7, "WPA1 802.1X"), (13, "WPA2 WPA3"), (14, "OWE"), (1, "WEP"), (0, ""))
+WIDE = {1: 20, 2: 40, 3: 80, 4: 160}
+
+
+def mhz(band, n):
+    """The middle of a Wi-Fi channel. band: 1 for 2.4 GHz, 2 for 5 GHz, 3 for 6 GHz."""
+    return (2484 if n == 14 else 2407 + 5 * n) if band == 1 else 5950 + 5 * n if band == 3 else 5000 + 5 * n
+
+
+def wifi_rows(found, joined=""):
+    """What signals.Wifi.parse wants, in nmcli's order, from CoreWLAN's networks."""
+    out = []
+    for n in found:
+        c = n.wlanChannel()
+        if c is None or not n.bssid():
+            continue
+        band, chan = c.channelBand(), c.channelNumber()
+        safe = next((words for k, words in SAFE if n.supportsSecurity_(k)), "")
+        addr = ":".join(x.zfill(2) for x in str(n.bssid()).upper().split(":"))
+        out.append([str(n.ssid() or ""), addr, str(chan), str(mhz(band, chan)), str(WIDE.get(c.channelWidth(), 20)),
+                    str(max(0, min(100, 2 * (n.rssiValue() + 100)))), safe, "", "", "", "Ad-Hoc" if n.ibss() else "Infra", "yes" if addr == joined else "no"])
+    return out
+
+
+def scan_wifi():
+    """(rows for signals.Wifi.parse, how many access points were heard). There are no rows while macOS keeps the names to itself."""
+    import CoreWLAN
+    import objc
+    with objc.autorelease_pool():
+        face = CoreWLAN.CWWiFiClient.sharedWiFiClient().interface()
+        if face is None or not face.powerOn():
+            raise RuntimeError("the Mac's Wi-Fi is switched off")
+        found, wrong = face.scanForNetworksWithName_error_(None, None)
+        if found is None:
+            raise OSError(str(wrong.localizedDescription()) if wrong else "scan refused")
+        joined = ":".join(x.zfill(2) for x in str(face.bssid() or "").upper().split(":"))
+        return wifi_rows(found, joined), len(found)
+
+
+def long_id(u):
+    """A Bluetooth service number in full, as BlueZ writes it."""
+    u = str(u).lower()
+    return f"0000{u}-0000-1000-8000-00805f9b34fb" if len(u) == 4 else f"{u}-0000-1000-8000-00805f9b34fb" if len(u) == 8 else u
+
+
+def device(number, name, rssi, said):
+    """One Bluetooth advertisement in BlueZ's words. said: Core Bluetooth's dictionary."""
+    d = {"Address": number, "AddressType": "kept", "Adapter": "mac", "RSSI": int(rssi)}
+    name = said.get("kCBAdvDataLocalName") or name
+    if name:
+        d["Name"] = str(name)
+    raw = bytes(said.get("kCBAdvDataManufacturerData") or b"")
+    if len(raw) >= 2:
+        d["ManufacturerData"] = {int.from_bytes(raw[:2], "little"): raw[2:]}
+    d["ServiceData"] = {long_id(k.UUIDString()): bytes(v) for k, v in (said.get("kCBAdvDataServiceData") or {}).items()}
+    d["UUIDs"] = [long_id(k.UUIDString()) for k in said.get("kCBAdvDataServiceUUIDs") or ()]
+    if said.get("kCBAdvDataTxPowerLevel") is not None:
+        d["TxPower"] = int(said["kCBAdvDataTxPowerLevel"])
+    return d
+
+
+@functools.lru_cache(1)
+def _listener():
+    from Foundation import NSObject
+
+    class SpectrumDeckBluetooth(NSObject):
+        def centralManagerDidUpdateState_(self, m):
+            self.box.state = m.state()
+            if m.state() == 5:
+                m.scanForPeripheralsWithServices_options_(None, {"kCBScanOptionAllowDuplicates": True})
+
+        def centralManager_didDiscoverPeripheral_advertisementData_RSSI_(self, m, who, said, rssi):
+            if int(rssi) < 0:                           # 127: not measured
+                number = str(who.identifier().UUIDString())
+                d = device(number, who.name(), rssi, said)
+                with self.box.lock:
+                    old = self.box.heard.get(number, {})
+                    self.box.heard[number] = {**old, **{k: v for k, v in d.items() if v or k == "RSSI"}}     # name and data often come in separate messages
+    return SpectrumDeckBluetooth
+
+
+class Scan:
+    """Listens to low energy Bluetooth. It never connects to anything."""
+    WHY = {2: "this Mac has no Bluetooth that can do this", 3: "macOS doesn't allow it. Switch SpectrumDeck on in System Settings, Privacy & Security, Bluetooth, then press Start", 4: "Bluetooth is switched off"}
+
+    def __init__(self):
+        import CoreBluetooth
+        import libdispatch
+        self.lock, self.heard, self.state = threading.Lock(), {}, 0
+        self.d = _listener().alloc().init()
+        self.d.box = self
+        self.m = CoreBluetooth.CBCentralManager.alloc().initWithDelegate_queue_options_(self.d, libdispatch.dispatch_queue_create(b"spectrumdeck.bluetooth", None), None)
+
+    def take(self):
+        """What was heard since the last time."""
+        if self.state in self.WHY:
+            raise RuntimeError(self.WHY[self.state])
+        with self.lock:
+            out, self.heard = list(self.heard.values()), {}
+        return out
+
+    def stop(self):
+        if self.state == 5:
+            self.m.stopScan()
+        self.m.setDelegate_(None)
+
+
+# ---------------------------------------------------------------- the computer itself
+def counters(r):
+    """Fills in system.raw()'s numbers."""
+    try:
+        import psutil
+    except ImportError:
+        return
+    t, me, m, d = psutil.cpu_times(), psutil.Process(), psutil.virtual_memory(), psutil.disk_io_counters()
+    r["all"], r["busy"] = sum(t), sum(t) - t.idle
+    c = me.cpu_times()
+    r["own"], r["mine"] = c.user + c.system, me.memory_info().rss / 1e6
+    r["total"], r["free"] = m.total / 1e6, m.available / 1e6
+    if d:
+        r["read"], r["write"] = d.read_bytes / 1e6, d.write_bytes / 1e6
+
+
+def battery():
+    """(percent, is it charging or plugged in), or (None, None)."""
+    try:
+        import psutil
+        b = psutil.sensors_battery()
+        return (b.percent, bool(b.power_plugged)) if b else (None, None)
+    except (ImportError, OSError):
+        return None, None
+
+
+def serial_ports():
+    """[(path, maker, product, vendor number)] of the USB serial ports."""
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return []
+    return [(p.device, p.manufacturer or "", p.product or "", p.vid) for p in sorted(list_ports.comports(), key=lambda p: p.device) if p.vid]

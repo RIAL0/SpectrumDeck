@@ -9,7 +9,7 @@ from PyQt6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox, QStackedWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget
 
-from . import about, airsea, devices, finder, hints, history, kinds, logos, maps, names, record, routes, sats, shapes, signals, sorting, stations, world, wxsat
+from . import about, airsea, devices, finder, hints, history, kinds, logos, mac, maps, names, record, routes, sats, shapes, signals, sorting, stations, world, wxsat
 from . import channels as ch
 from .gps import Gps, gpx, trimmed
 from .gps import home as gps_home
@@ -491,8 +491,8 @@ class SignalsPage(QWidget):
             old = self.port_now()
         self.opts.setCurrentIndex(old)
         self.b_raw.setVisible(i in (2, 3, 4, 6, 8))
-        self.b_mon.setVisible(i == 0)
-        self.b_cap.setVisible(i == 0)
+        self.b_mon.setVisible(i == 0 and not mac.ON)            # macOS has no way to do this
+        self.b_cap.setVisible(i == 0 and not mac.ON)
         self.begin()
 
     def airbands(self):

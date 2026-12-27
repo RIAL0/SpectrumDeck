@@ -5,7 +5,7 @@ import os
 import threading
 import time
 
-from . import system
+from . import mac, system
 
 BATTERY = "/sys/class/power_supply/axp20x-battery"
 CPU_WARN, CPU_STOP = 75, 82             # degrees C. The processor slows itself down from 80 and is off at 110
@@ -28,6 +28,8 @@ def heat():
     """(file with the processor's temperature, where to warn, where the radio goes off). A PC's processor is made to run hot and looks after
     itself: it is only mentioned at its own limit, and the radio stays on."""
     global _heat
+    if mac.ON:
+        return "", 95, None                     # macOS keeps it to itself
     if _heat is None:
         zones = {}
         for d in sorted(glob.glob("/sys/class/thermal/thermal_zone*")):
@@ -54,6 +56,8 @@ def read():
         r["cpu"] = number(heat()[0]) / 1000
     except (OSError, ValueError):
         pass
+    if mac.ON:
+        r["percent"], r["charging"] = mac.battery()
     if not os.path.isdir(BATTERY):
         return r
     try:

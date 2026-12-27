@@ -8,7 +8,7 @@ import sys
 import time
 import traceback
 
-from . import __version__
+from . import __version__, mac
 
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "spectrumdeck")
 
@@ -87,6 +87,8 @@ def main():
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args()
     keep_errors()
+    if mac.ON:
+        mac.prepare()
     os.makedirs(args.channels, exist_ok=True)
     path = os.path.join(CONF, "settings.json")
     try:

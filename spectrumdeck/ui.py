@@ -2811,7 +2811,7 @@ class MainWindow(QMainWindow):
                 self.sig.next_one()
             elif k in (K.Key_N, K.Key_X, K.Key_R) and (self.sig.tab == 7 or self.sig.tab == 12 and k == K.Key_R):
                 {K.Key_N: self.scan_next, K.Key_X: self.scan_skip, K.Key_R: self.toggle_record}[k]()
-            elif k == K.Key_R and self.sig.tab == 0 and self.sig.b_cap.isEnabled():
+            elif k == K.Key_R and self.sig.tab == 0 and self.sig.b_cap.isEnabled() and not self.sig.b_cap.isHidden():
                 self.sig.toggle_capture()
             elif k == K.Key_F:
                 self.showMaximized() if self.isFullScreen() else self.showFullScreen()
