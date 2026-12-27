@@ -2,7 +2,7 @@
 import html
 import os
 import time
-from collections import deque
+from collections import Counter, deque
 
 import numpy as np
 from PyQt6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl
@@ -46,7 +46,7 @@ class WifiChart(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.nets, self.mon = [], None          # mon: monitor mode's counts and channel while it is on
+        self.nets, self.mon, self.by = [], None, ""          # mon: monitor mode's counts and channel while it is on
 
     def paintEvent(self, _):
         from .ui import DIM, PANEL, font
@@ -59,7 +59,7 @@ class WifiChart(QWidget):
             p.fillRect(QRectF(0, 0, w, 30), QColor(AMBER))
             p.setPen(QColor("#15171b"))
             p.setFont(font(15, bold=True))
-            p.drawText(QRectF(10, 0, w - 20, 30), Qt.AlignmentFlag.AlignVCenter, f"MONITOR MODE ON   {devs} devices   {aps} access points   {frames:,} frames, {rate:.0f} a second")
+            p.drawText(QRectF(10, 0, w - 20, 30), Qt.AlignmentFlag.AlignVCenter, f"MONITOR MODE ON{self.by and ', ' + self.by}   {devs} devices   {aps} access points   {frames:,} frames, {rate:.0f} a second")
             p.setFont(font(13))
             p.drawText(QRectF(10, 0, w - 20, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, where)
             p.translate(0, 30)
@@ -527,9 +527,11 @@ class SignalsPage(QWidget):
         on = self.b_mon.isChecked()
         self.halt()
         if on:
-            self.radios = signals.wifi_adapters() if len(self.radios) < 2 else self.radios      # one may have been plugged in since
             k = self.opts.currentIndex()
-            self.monitor.choose(self.radios, self.radios[k - 1] if len(self.radios) > 1 and 0 < k <= len(self.radios) else None)
+            self.before_mon = self.radios[k - 1] if len(self.radios) > 1 and k > 0 else None
+            self.monitor.choose(signals.wifi_adapters(), self.radios[k - 1] if len(self.radios) > 1 and 0 < k <= len(self.radios) else None)
+        elif self.opts.count() > 1:                 # back to what was picked
+            self.opts.setCurrentIndex(self.radios.index(self.before_mon) + 1 if self.before_mon in self.radios else 0)
         self.begin()
 
     def toggle_capture(self):
@@ -609,6 +611,38 @@ class SignalsPage(QWidget):
             self.opts.setVisible(bool(now))
             self.even_buttons()
 
+    def look_for_adapters(self):
+        """A Wi-Fi or Bluetooth adapter that is plugged in or out while its tab is open. It counts once it was there twice: a new one is often renamed first."""
+        now = signals.bluetooth_adapters() if self.tab == 1 else signals.wifi_adapters()
+        steady, self.last_look = now == self.last_look, now
+        if now == self.radios or not steady or self.src is self.monitor or self.opts.view().isVisible():
+            return
+        was, k = self.radios, self.opts.currentIndex()
+        kept = was[k - 1] if len(was) > 1 and k > 0 else None
+        items = self.adapters(now)
+        saved = self.win.settings.get("picks", {}).get(self.list_name()) if len(was) < 2 else None
+        self.opts.clear()
+        self.opts.addItems(items)
+        self.opts.setCurrentIndex(now.index(kept) + 1 if kept in now and len(now) > 1 else items.index(saved) if saved in items else 0)
+        self.opts.setVisible(len(items) > 1)
+        self.even_buttons()
+        s = self.src
+        use = self.picked_radios()
+        if s and use != s.radios:
+            again = s.running or s.failed       # not when it was stopped by hand
+            if again and not (s is self.wifi and s.running and use):
+                s.stop()
+                s.use(use)
+                s.start()
+            else:                               # a Wi-Fi scan takes the new list along on its next round
+                s.use(use)
+        a, b = Counter(n for _, n in was), Counter(n for _, n in now)
+        self.tell(". ".join(f"{word}: {', '.join(x.elements())}" for word, x in (("Plugged in", b - a), ("Unplugged", a - b)) if x))
+
+    def picked_radios(self):
+        k = self.opts.currentIndex()
+        return self.radios if len(self.radios) < 2 or k <= 0 else [self.radios[k - 1]]
+
     def sat_city(self):
         """(lat, lon) the satellite map opens on: a city, never your own position. None for the whole world."""
         want, here = self.win.settings.get("sat_map", "Nearest city"), self.place()
@@ -636,6 +670,7 @@ class SignalsPage(QWidget):
             b.setVisible(speaking)
         self.b_rec.setVisible(speaking or i == 12)
         self.b_hold.setVisible(False)
+        self.wchart.by = ""
         self.wchart.mon = (self.monitor.counts(), "Starting") if self.src is self.monitor else None
         self.wchart.update()
         self.b_mon.setText("Monitor on (M)" if self.src is self.monitor else "Monitor mode (M)")
@@ -644,8 +679,7 @@ class SignalsPage(QWidget):
         if self.src is self.monitor:
             pass
         elif i in (0, 1):
-            k = self.opts.currentIndex()
-            self.src.use(self.radios if len(self.radios) < 2 or k <= 0 else [self.radios[k - 1]])
+            self.src.use(self.picked_radios())
         elif i == 2:
             self.lora.preset = self.win.settings["lora"] = self.opts.currentText()
             self.point(signals.PRESETS[self.lora.preset][0], "FM", signals.PRESETS[self.lora.preset][2] * 1e3)
@@ -1098,6 +1132,8 @@ class SignalsPage(QWidget):
             self.begin()
 
     NOTE = 230
+    before_mon = None                           # the adapter that was picked when monitor mode went on, None for all together
+    last_look = None                            # the adapters it saw two seconds ago
     ported, ports = 0, ()                       # when it last looked for serial ports, and [(path, name)] of them
 
     def even_buttons(self):
@@ -1539,7 +1575,7 @@ class SignalsPage(QWidget):
             shade(t, 4, moved([v["signal"] / 100 for v in s.networks()], at))
         elif s is self.monitor:
             shade(t, 2, moved([None if v["sig"] is None else (v["sig"] + 100) / 65 for v in s.entries()], at))
-            self.wchart.mon = s.counts(), s.where()
+            self.wchart.mon, self.wchart.by = (s.counts(), s.where()), s.using[1]
         elif s is self.bt:
             shade(t, 3, moved([(v["rssi"] + 100) / 65 for v in s.devices()], at))
 
@@ -1554,6 +1590,11 @@ class SignalsPage(QWidget):
         if self.tab == 9 and time.time() - self.ported > 2:
             self.ported = time.time()
             self.look_for_ports()
+        if self.tab in (0, 1) and time.time() - self.ported > 2:
+            self.ported = time.time()
+            self.look_for_adapters()
+        if self.src is self.monitor and self.monitor.using in self.radios and self.opts.count() > 1:
+            self.opts.setCurrentIndex(self.radios.index(self.monitor.using) + 1)        # grey, but it says which one listens
         e = self.win.engine
         if self.hsweep:
             while self.hsweep.frames:
