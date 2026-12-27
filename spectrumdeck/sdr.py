@@ -8,7 +8,7 @@ from collections import deque
 
 import numpy as np
 
-from . import channels, devices, sstv, wxsat
+from . import channels, devices, mac, sstv, wxsat
 from .channels import MODE_BW
 from .devices import SdrError
 from .record import AudioRecorder, SignalRecorder
@@ -68,6 +68,16 @@ class Audio(threading.Thread):
                 if not wrong:
                     self.error = ""
 
+    @staticmethod
+    def library():
+        if mac.ON:
+            return mac.Player()
+        lib = C.CDLL("libpulse-simple.so.0")
+        lib.pa_simple_new.restype = C.c_void_p
+        lib.pa_simple_write.argtypes = [C.c_void_p, C.c_char_p, C.c_size_t, C.c_void_p]
+        lib.pa_simple_free.argtypes = [C.c_void_p]
+        return lib
+
     def push(self, block):
         if len(self.q) < 6:                 # full queue: drop, so latency can't grow
             self.q.append(block)
@@ -82,14 +92,11 @@ class Audio(threading.Thread):
         h = lib.pa_simple_new(None, b"SpectrumDeck", 1, None, b"Receiver", C.byref(spec), None, C.byref(attr),
                               C.byref(err))
         self.calling = 0
-        self.error = "" if h else f"No audio output (PulseAudio error {err.value})"
+        self.error = "" if h else f"No audio output ({'Core Audio' if mac.ON else 'PulseAudio'} error {err.value})"
         return h
 
     def run(self):
-        lib = C.CDLL("libpulse-simple.so.0")
-        lib.pa_simple_new.restype = C.c_void_p
-        lib.pa_simple_write.argtypes = [C.c_void_p, C.c_char_p, C.c_size_t, C.c_void_p]
-        lib.pa_simple_free.argtypes = [C.c_void_p]
+        lib = self.library()
         h, heard, due = None, 0, 0
         there, looked = self.cards(), 0
         threading.Thread(target=self.watch, daemon=True, name="audio watch").start()

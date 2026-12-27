@@ -4983,7 +4983,7 @@ class Window(unittest.TestCase):
         lib = mock.Mock()
         lib.pa_simple_write = mock.Mock(side_effect=lambda h, b, n, e: log.append("write") or 0)
         lib.pa_simple_free = mock.Mock(side_effect=lambda h: log.append("free"))
-        with mock.patch.object(sdr.C, "CDLL", lambda _: lib), mock.patch.object(sdr.Audio, "_open", lambda a, _: log.append("open") or 1), mock.patch.object(sdr.Audio, "IDLE", 0.3):
+        with mock.patch.object(sdr.Audio, "library", staticmethod(lambda: lib)), mock.patch.object(sdr.Audio, "_open", lambda a, _: log.append("open") or 1), mock.patch.object(sdr.Audio, "IDLE", 0.3):
             a = sdr.Audio()
             a.start()
             t = time.time()
@@ -5723,7 +5723,7 @@ class Sound(unittest.TestCase):
         from spectrumdeck import sdr
         a, lib, here = sdr.Audio(), mock.Mock(), [{"0", "1"}]
         lib.pa_simple_new.return_value, lib.pa_simple_write.return_value = 77, 0
-        with mock.patch.object(sdr.C, "CDLL", return_value=lib), mock.patch.object(sdr.Audio, "cards", classmethod(lambda c: here[0])):
+        with mock.patch.object(sdr.Audio, "library", staticmethod(lambda: lib)), mock.patch.object(sdr.Audio, "cards", classmethod(lambda c: here[0])):
             a.start()
             end = time.time() + 1
             while time.time() < end and not lib.pa_simple_write.called:

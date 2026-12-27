@@ -96,7 +96,7 @@ def split_terse(line):
 def wifi_adapters(root="/sys/class/net"):
     """[(interface, label)], built-in first."""
     out = []
-    for n in sorted(os.listdir(root)):
+    for n in sorted(os.listdir(root) if os.path.isdir(root) else []):
         if not os.path.exists(os.path.join(root, n, "wireless")) and not os.path.exists(os.path.join(root, n, "phy80211")):
             continue
         out.append((*whose(os.path.join(root, n)), n))

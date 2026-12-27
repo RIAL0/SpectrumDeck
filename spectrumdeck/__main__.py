@@ -96,7 +96,8 @@ def main():
         settings = {}
     settings.setdefault("ppm", 0)
     settings.setdefault("deemphasis_us", 50)              # 75 for the Americas and South Korea
-    ctypes.CDLL(None).prctl(15, b"spectrumdeck", 0, 0, 0)       # process name, so other tools can see who has the SDR
+    if sys.platform == "linux":
+        ctypes.CDLL(None).prctl(15, b"spectrumdeck", 0, 0, 0)       # process name, so other tools can see who has the SDR
 
     from . import devices
     from .sdr import Engine

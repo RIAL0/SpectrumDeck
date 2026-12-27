@@ -10,6 +10,8 @@ import time
 
 import numpy as np
 
+from . import mac
+
 HF_EDGE = 24e6              # below this the R820T/R860 tuner is bypassed (direct sampling)
 
 
@@ -35,8 +37,10 @@ class RtlSdr:
     @staticmethod
     def library():
         try:
-            lib = C.CDLL("librtlsdr.so.0")
+            lib = mac.library("rtlsdr") if mac.ON else C.CDLL("librtlsdr.so.0")
         except OSError:                     # what newer builds, such as Arch's, call it
+            if mac.ON:
+                raise
             lib = C.CDLL("librtlsdr.so.2")
         lib.rtlsdr_get_device_name.restype = C.c_char_p
         return lib
@@ -178,7 +182,7 @@ class HackRf:
 
     @staticmethod
     def library():
-        lib = C.CDLL("libhackrf.so.0")
+        lib = mac.library("hackrf") if mac.ON else C.CDLL("libhackrf.so.0")
         lib.hackrf_set_freq.argtypes = [C.c_void_p, C.c_uint64]
         lib.hackrf_set_sample_rate.argtypes = [C.c_void_p, C.c_double]
         for f in ("lna_gain", "vga_gain"):
@@ -267,6 +271,8 @@ class HackRf:
 
 
 def usb_has(vid, pid):
+    if mac.ON:
+        return (vid, pid) in mac.usb()
     import glob
     want = (f"{vid:04x}", f"{pid:04x}")
     for d in glob.glob("/sys/bus/usb/devices/*/idVendor"):
