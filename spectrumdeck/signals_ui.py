@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QHeaderView, QInputDialog, Q
 
 from . import about, airsea, devices, finder, hints, history, kinds, logos, mac, maps, names, record, routes, sats, shapes, signals, sorting, stations, world, wxsat
 from . import channels as ch
-from .gps import Gps, gpx, trimmed
+from .gps import THIS_MAC, Gps, gpx, trimmed
 from .gps import home as gps_home
 from .mapview import CITIES, MapView, OrbitChart, RouteBox, SkyChart, TrackBox, TripChart
 from .theme import AMBER, DIM, LINE, PANEL
@@ -1089,7 +1089,7 @@ class SignalsPage(QWidget):
         with self.gps.lock:
             log = list(self.gps.log)
         if len(log) < 2:
-            self.message, self.message_until = "There is no track yet. It starts when the GPS finds your position.", time.time() + 6
+            self.message, self.message_until = "There is no track: this Mac's position is too rough for one. A USB GPS can make one." if self.gps.port == THIS_MAC else "There is no track yet. It starts when the GPS finds your position.", time.time() + 6
             return
         box = QMessageBox(QMessageBox.Icon.Warning, "Save track", "This file will show exactly where you went, including where you started and stopped. "
                           "Leaving out the first and last 500 m keeps your home out of it.", parent=self)

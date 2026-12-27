@@ -60,8 +60,8 @@ cat > "$in/Info.plist" <<P
 <key>NSHighResolutionCapable</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>The BT tab lists the Bluetooth devices around you. It only listens.</string>
-<key>NSLocationWhenInUseUsageDescription</key><string>macOS shows the names of Wi-Fi networks only to apps with this permission. SpectrumDeck doesn't read your position.</string>
-<key>NSLocationUsageDescription</key><string>macOS shows the names of Wi-Fi networks only to apps with this permission. SpectrumDeck doesn't read your position.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>macOS shows the names of Wi-Fi networks only to apps with this permission. Your position is used only if you pick This Mac in the GPS tab.</string>
+<key>NSLocationUsageDescription</key><string>macOS shows the names of Wi-Fi networks only to apps with this permission. Your position is used only if you pick This Mac in the GPS tab.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Recordings, pictures and tables are saved in Documents, SpectrumDeck.</string>
 </dict></plist>
 P

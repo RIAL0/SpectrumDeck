@@ -182,7 +182,7 @@ class Wifi(Source):
         """The Mac's own Wi-Fi. Adapters on USB have no driver there."""
         mac.need_app()
         while not self.halt.is_set():
-            may = mac.ask_for_names()
+            may = mac.may_locate()
             try:
                 rows, n = mac.scan_wifi()
             except OSError as e:                # busy, mostly

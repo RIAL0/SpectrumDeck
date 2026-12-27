@@ -17,6 +17,7 @@ from .sdr import rail_is_on, set_rail
 from .signals import Source
 
 MODEL = "/proc/device-tree/model"
+THIS_MAC = "mac"                                        # the "port" that means macOS Location Services
 SYSTEM = {"GP": "GPS", "GL": "GLONASS", "GA": "Galileo", "GB": "BeiDou", "BD": "BeiDou", "GQ": "QZSS", "QZ": "QZSS", "GI": "NavIC"}
 SYSTEM_ID = {"1": "GPS", "2": "GLONASS", "3": "Galileo", "4": "BeiDou", "5": "QZSS", "6": "NavIC"}
 
@@ -141,6 +142,11 @@ def gpx(log):
     return "\n".join(out + ["</trkseg></trk></gpx>", ""])
 
 
+def about(metres):
+    """How far off a position can be, in words."""
+    return f"within about {metres / 1000:.1f} km" if metres >= 1000 else f"within about {max(10, round(metres, -1)):.0f} m"
+
+
 def trimmed(log, km=0.5):
     """The log without anything near where it starts and ends, which is usually home."""
     ends = [log[0][1:3], log[-1][1:3]] if log else []
@@ -184,8 +190,11 @@ class Gps(Source):
         with self.lock:
             log = [self.log[0][0], self.log[-1][0]] if self.log else None
             km, top, last = self.km, self.top, self.last
+            rough = "near" in self.d                            # too rough to measure a trip with
         out = [("Distance", f"{km:.2f} km" if km < 100 else f"{km:.0f} km"), ("Top speed", f"{top:.1f} km/h"),
                ("Logged for", f"{(log[1] - log[0]) // 3600:.0f} h {(log[1] - log[0]) % 3600 // 60:.0f} min" if log else "-")]
+        if rough and not log:
+            out = [(k, "-") for k, _ in out]
         if last:
             now, s = time.time(), sun_times(*last[:2])
             if s:
@@ -201,10 +210,14 @@ class Gps(Source):
         if devices.board():
             return []
         pins = [("/dev/ttyAMA0", "Pins 8 and 10 (ttyAMA0)")] if os.path.exists("/dev/ttyAMA0") else []
-        return [(path, name) for path, name, _ in usb_ports()] + pins
+        here = [(THIS_MAC, "This Mac (approximate)")] if mac.ON and mac.as_app() else []
+        return [(path, name) for path, name, _ in usb_ports()] + pins + here
 
     def without_board(self):
         """A GPS on USB, plugged in now or later. Only what says it is a GPS is opened by itself: a serial port can belong to something else."""
+        if self.port == THIS_MAC:
+            self.from_mac()
+            return
         if self.from_gpsd():
             return
         while not self.halt.is_set():
@@ -261,6 +274,38 @@ class Gps(Source):
                 if self.halt.is_set() or self.from_port(port, speed):
                     return
         raise RuntimeError("the GPS is on but sends nothing")
+
+    def from_mac(self):
+        """macOS's own idea of where the Mac is. Only a position and how far off it can be: a Mac has no GPS, so no satellites, height or speed."""
+        if not mac.ON:
+            raise RuntimeError("that position only works on a Mac")
+        mac.need_app()
+        place, asked = None, time.time()
+        try:
+            while not self.halt.is_set():
+                may, t = mac.may_locate(), time.time()
+                if may == "yes" and place is None:
+                    place, asked = mac.Place(), t
+                elif place and t - asked > place.AGAIN:
+                    place.again()
+                    asked = t
+                got = place.got if place and may == "yes" else None
+                with self.lock:
+                    if got:
+                        lat, lon, near, when = got
+                        self.d = {"lat": lat, "lon": lon, "near": near, "quality": 1, "when": when}
+                        self.fixed_at, self.last = t, (lat, lon, t)
+                    else:
+                        self.d = {}
+                self.note = (f"Position from macOS, {about(near)}. A Mac has no GPS, so there are no satellites, height or speed" if got else
+                             "Press Allow when macOS asks about your location" if may == "asked" else
+                             "macOS doesn't allow it. Switch SpectrumDeck on in System Settings, Privacy & Security, Location Services" if may == "no" else
+                             "macOS can't find this Mac yet. It needs Wi-Fi switched on. Trying again" if place.failed else "Asking macOS where this Mac is")
+                self.changed += 1
+                self.halt.wait(2)
+        finally:
+            if place:
+                place.stop()
 
     def from_port(self, port, speed):
         """Read one port until stopped. False if nothing sensible arrives at this speed."""
@@ -411,6 +456,11 @@ class Gps(Source):
             d, on = dict(self.d), self.fixed()
         pos = on and "lat" in d
         secret = pos and self.hidden
+        if pos and "near" in d:
+            age = max(0, time.time() - d["when"])
+            return [("Position", "hidden" if secret else f"{d['lat']:.4f}, {d['lon']:.4f}"), ("", "Approximate"), ("From", "macOS Location Services"),
+                    ("Accuracy", about(d["near"])), ("Grid square", "hidden" if secret else locator(d["lat"], d["lon"])),
+                    ("Found", "just now" if age < 60 else f"{age / 60:.0f} min ago" if age < 5400 else f"{age / 3600:.0f} h ago")]
         out = [("Position", "hidden" if secret else f"{d['lat']:.6f}, {d['lon']:.6f}" if pos else "searching"),
                ("", f"{dms(d['lat'], 'N', 'S')}   {dms(d['lon'], 'E', 'W')}" if pos and not secret else ""),
                ("Fix", {2: "2D", 3: "3D"}.get(d.get("mode"), "yes") + (" with corrections" if d["quality"] == 2 else "") if on else "none yet"),

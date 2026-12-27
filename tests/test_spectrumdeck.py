@@ -6407,6 +6407,69 @@ class OnAMac(unittest.TestCase):
         b.update([mac.device(number, None, -60, {})])
         self.assertEqual((b.seen[number]["name"], b.seen[number]["maker"]), ("Made up", ""))
 
+    def test_its_own_position(self):
+        """Made-up places. Nothing here asks macOS anything."""
+        made = SimpleNamespace(got=None, failed=False, AGAIN=300, again=lambda: None, stop=lambda: made.ended.append(1), ended=[])
+        say = ["asked"]
+        g = gps.Gps()
+        g.port = gps.THIS_MAC
+        with mock.patch.object(mac, "ON", True), mock.patch.object(mac, "as_app", lambda: True), mock.patch.object(mac, "may_locate", lambda: say[0]), \
+                mock.patch.object(mac, "Place", lambda: made), mock.patch.object(devices, "board", lambda: False), mock.patch.object(gps, "usb_ports", lambda: []):
+            self.assertEqual(g.ports(), [("mac", "This Mac (approximate)")])
+            g.halt.wait = lambda t: self.steps.pop(0)()
+            seen = []
+
+            def allow():
+                seen.append((g.note, g.place()))
+                say[0] = "yes"
+
+            def found():
+                seen.append((g.note, g.fixed()))
+                made.got = -33.86, 151.21, 40.0, time.time()
+
+            def look():
+                seen.append((g.note, g.fixed(), g.place(), dict(g.facts()), g.rows(), len(g.log), dict(g.trip())["Distance"]))
+                g.hidden = True
+                seen.append(dict(g.facts()))
+                g.halt.set()
+            self.steps = [allow, found, look]
+            g.run()
+        self.assertIn("Press Allow", seen[0][0])
+        self.assertIsNone(seen[0][1])
+        self.assertEqual(seen[1], ("Asking macOS where this Mac is", False))
+        note, fixed, place, facts, rows, log, km = seen[2]
+        self.assertIn("within about 40 m", note)
+        self.assertEqual((fixed, place, rows, log, km), (True, (-33.86, 151.21, True), [], 0, "-"))
+        self.assertEqual((facts["Position"], facts["Accuracy"], facts["Found"]), ("-33.8600, 151.2100", "within about 40 m", "just now"))
+        self.assertFalse({"Altitude", "Speed", "Heading"} & set(facts))         # nothing it doesn't know
+        self.assertEqual((seen[3]["Position"], seen[3]["Grid square"]), ("hidden", "hidden"))
+        self.assertEqual(made.ended, [1])                                       # leaving the tab lets go of it
+        self.assertEqual([gps.about(x) for x in (3, 64, 1500)], ["within about 10 m", "within about 60 m", "within about 1.5 km"])
+
+    def test_the_position_is_off_until_picked(self):
+        g = gps.Gps()
+        g.port = None
+        used = []
+        with mock.patch.object(mac, "Place", lambda: used.append(1)), mock.patch.object(mac, "may_locate", lambda: used.append(1)), mock.patch.object(devices, "board", lambda: False), \
+                mock.patch.object(gps, "usb_ports", lambda: []), mock.patch.object(g, "from_gpsd", lambda: False):
+            g.halt.wait = lambda t: g.halt.set()
+            g.run()
+        self.assertEqual((used, g.place()), ([], None))
+
+    @unittest.skipUnless(mac.ON, "only on a Mac")
+    def test_what_core_location_says(self):
+        """With places made here, not asked for."""
+        import CoreLocation
+        from Foundation import NSDate
+        box = SimpleNamespace(got=None, failed=False)
+        d = mac._follower().alloc().init()
+        d.box = box
+        at = lambda near: CoreLocation.CLLocation.alloc().initWithCoordinate_altitude_horizontalAccuracy_verticalAccuracy_timestamp_((-33.86, 151.21), 0, near, -1, NSDate.dateWithTimeIntervalSince1970_(1000))
+        d.locationManager_didUpdateLocations_(None, [at(-1)])
+        self.assertIsNone(box.got)
+        d.locationManager_didUpdateLocations_(None, [at(65)])
+        self.assertEqual(box.got, (-33.86, 151.21, 65.0, 1000.0))
+
     def test_a_terminal_never_touches_them(self):
         """Without the app's own explanation macOS would end the program."""
         with mock.patch.object(mac, "as_app", lambda: False):

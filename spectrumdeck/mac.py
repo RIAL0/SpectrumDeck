@@ -131,12 +131,11 @@ def need_app():
         raise RuntimeError("this tab only works when SpectrumDeck is started as an app, not from a terminal")
 
 
-_place = []
+_asker = []
 
 
-def ask_for_names():
-    """macOS only tells the names of networks to apps that may use Location Services. This asks for that once. The position itself is never read.
-    Returns "yes", "no" or "asked"."""
+def may_locate():
+    """Location Services: "yes", "no", or "asked" after putting the question. macOS also wants it before it tells the names of Wi-Fi networks."""
     import CoreLocation
     from PyObjCTools import AppHelper
     state = CoreLocation.CLLocationManager.alloc().init().authorizationStatus()
@@ -144,14 +143,72 @@ def ask_for_names():
         return "yes"
     if state:
         return "no"
-    if not _place:
-        _place.append(None)
+    if not _asker:
+        _asker.append(None)
 
         def ask():
-            _place[0] = CoreLocation.CLLocationManager.alloc().init()       # kept, or the question goes away again
-            _place[0].requestWhenInUseAuthorization()
+            _asker[0] = CoreLocation.CLLocationManager.alloc().init()       # kept, or the question goes away again
+            _asker[0].requestWhenInUseAuthorization()
         AppHelper.callAfter(ask)
     return "asked"
+
+
+@functools.lru_cache(1)
+def _follower():
+    from Foundation import NSObject
+
+    class SpectrumDeckPlace(NSObject):
+        def locationManager_didUpdateLocations_(self, m, places):
+            for p in places:
+                c, near = p.coordinate(), p.horizontalAccuracy()
+                if near >= 0:                           # below 0: not valid
+                    self.box.got = float(c.latitude), float(c.longitude), float(near), float(p.timestamp().timeIntervalSince1970())
+
+        def locationManager_didFailWithError_(self, m, wrong):
+            self.box.failed = True                      # it goes on trying
+    return SpectrumDeckPlace
+
+
+class Place:
+    """Where macOS thinks this Mac is, mostly from the Wi-Fi networks around it. Only used while "This Mac" is picked in the GPS tab. It stays in this program."""
+    AGAIN = 300                                         # seconds. macOS says nothing while the Mac stands still, so it is asked again
+
+    def __init__(self):
+        self.got, self.failed, self.m = None, False, None       # got: (lat, lon, metres it can be off, when)
+        self.on = True
+        self._main(self._start)
+
+    @staticmethod
+    def _main(do):
+        from PyObjCTools import AppHelper
+        AppHelper.callAfter(do)                         # Core Location answers on the thread that has the window
+
+    def _start(self):
+        import CoreLocation
+        if self.on and self.m is None:
+            self.d = _follower().alloc().init()
+            self.d.box = self
+            self.m = CoreLocation.CLLocationManager.alloc().init()
+            self.m.setDelegate_(self.d)
+            self.m.setDesiredAccuracy_(100.0)
+        if self.on:
+            self.failed = False
+            self.m.startUpdatingLocation()
+
+    def again(self):
+        def do():
+            if self.m:
+                self.m.stopUpdatingLocation()
+            self._start()
+        self._main(do)
+
+    def stop(self):
+        def do():
+            self.on = False
+            if self.m:
+                self.m.stopUpdatingLocation()
+                self.m.setDelegate_(None)
+        self._main(do)
 
 
 @functools.lru_cache(1)
