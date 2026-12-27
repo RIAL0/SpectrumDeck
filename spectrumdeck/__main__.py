@@ -35,7 +35,7 @@ def keep_errors():
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="spectrumdeck", description="Preset-channel receiver for the uConsole")
+    ap = argparse.ArgumentParser(prog="spectrumdeck", description="Preset-channel receiver for the uConsole, the Raspberry Pi and other Linux computers")
     ap.add_argument("--channels", default=os.path.join(CONF, "channels"), help="folder of channel lists")
     ap.add_argument("--find-fm", action="store_true", help="sweep the FM band, write the stations found, and exit")
     ap.add_argument("--version", action="version", version=__version__)

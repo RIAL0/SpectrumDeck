@@ -300,6 +300,10 @@ class KeyButton(QPushButton):
         if len(parts) == 1:
             super().paintEvent(ev)
             return
+        tiny = QFont(parts[0][1])
+        tiny.setPixelSize(11)
+        if QFontMetrics(tiny).horizontalAdvance(parts[0][0]) + QFontMetrics(parts[1][1]).horizontalAdvance(parts[1][0]) + self.GAP + 2 * self.EDGE > self.width():
+            parts[1] = "", parts[1][1]          # a small screen: the name matters more than its key
         opt, p = QStyleOptionButton(), QStylePainter(self)
         self.initStyleOption(opt)
         opt.text = ""

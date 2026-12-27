@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from . import maps, sats
+from . import devices, maps, sats
 
 NOAA = "https://services.swpc.noaa.gov/"
 SUN = {"days": "text/daily-solar-indices.txt", "kp": "products/noaa-planetary-k-index-forecast.json", "wind": "products/summary/solar-wind-speed.json",
@@ -19,6 +19,12 @@ WEATHER = ("https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&curr
            "weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day&hourly=temperature_1000hPa,temperature_975hPa,"
            "temperature_950hPa,temperature_925hPa,temperature_900hPa,pressure_msl,weather_code&past_hours=3&forecast_hours=4&timezone=GMT")
 FRESH, OLD = 1800, 12 * 3600            # seconds between questions; age at which an answer is no longer used
+
+
+def device():
+    """What to call this computer in advice about the weather."""
+    return "The uConsole" if devices.board() else "The computer"
+
 
 CITIES = {
     "Australia": (("Sydney", -33.87, 151.21), ("Melbourne", -37.81, 144.96), ("Brisbane", -27.47, 153.03), ("Perth", -31.95, 115.86), ("Adelaide", -34.93, 138.60),
@@ -188,9 +194,9 @@ def verdict(w, sun=None):
     if w["rain"] >= 4:
         bad.append(("GPS and Wi-Fi over a distance", "Heavy rain weakens signals above 2 GHz a little, and wet leaves more"))
     if w["rain"] > 0 or 51 <= w["code"] <= 86:
-        bad.append(("The uConsole outside", "Rain. Keep it and the plugs dry"))
+        bad.append((f"{device()} outside", "Rain. Keep it and the plugs dry"))
     elif w["temp"] >= 33 or w["temp"] >= 28 and w["day"] and w["cloud"] < 50:
-        bad.append(("The uConsole in the sun", f"{w['temp']:.0f} °C{' and little cloud' if w['cloud'] < 50 else ''}: it can get too hot. Use the shade"))
+        bad.append((f"{device()} in the sun", f"{w['temp']:.0f} °C{' and little cloud' if w['cloud'] < 50 else ''}: it can get too hot. Use the shade"))
     elif w["temp"] <= 2:
         bad.append(("The battery outside", f"{w['temp']:.0f} °C: it runs down faster in the cold"))
     if w["gust"] >= 45:

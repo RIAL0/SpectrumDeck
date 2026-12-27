@@ -435,7 +435,8 @@ class AlertsPage(Page):
                 r.add(title, sub, self.names, w)
             else:
                 r.add(title, sub, w)
-        r.add("Battery low", f"The app always turns the radio off at {power.VOLT_STOP:g} V", Seg(alerts.BATTERY, win.guard.warn, self.battery, 13, 28))
+        if os.path.isdir(power.BATTERY):
+            r.add("Battery low", f"The app always turns the radio off at {power.VOLT_STOP:g} V", Seg(alerts.BATTERY, win.guard.warn, self.battery, 13, 28))
         r.add("How long it stays up", "A click on it goes there", Seg(alerts.STAY, win.settings.get("alert_stay", 30), self.keep("alert_stay"), 13, 28))
         r.add("How to tell you", "No beep while the sound is muted", Seg({"Message": 0, "Message and beep": 1}, win.settings.get("alert_beep", 0), self.keep("alert_beep"), 13, 28))
         both.addWidget(r, 6)
@@ -741,7 +742,7 @@ class SystemPage(Page):
 
     def look(self):
         rows, e = list(self.m.rows), self.win.engine
-        self.log_note.setText(self.m.error or "Every 30 seconds, in one CSV file a day under Files. It goes on by itself after the app or the uConsole starts again")
+        self.log_note.setText(self.m.error or "Every 30 seconds, in one CSV file a day under Files. It goes on by itself after the app or the computer starts again")
         if not rows:
             for c in self.cards:
                 c.put("", "The first values come in a few seconds")

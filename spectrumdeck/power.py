@@ -105,7 +105,7 @@ class Guard(threading.Thread):
             with open(LOG, "a") as out:
                 out.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} cpu {f(r['cpu'], '.0f')} C, power chip {f(r['board'], '.0f')} C, "
                           f"{f(r['volts'], '.2f')} V, {f(r['amps'], '.2f')} A, {f(r['percent'], '.0f')} %, load {os.getloadavg()[0]:.1f}, "
-                          f"{'no answer' if r['chip'] is False else 'charger' if r['charging'] else 'battery'}, "
+                          f"{'no answer' if r['chip'] is False else 'no battery' if r['charging'] is None else 'charger' if r['charging'] else 'battery'}, "
                           f"{key.split(':')[0] if on else 'radio off'}{', ' + self.text if self.text else ''}\n")
                 out.flush()
                 os.fsync(out.fileno())

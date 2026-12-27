@@ -3,6 +3,7 @@ import glob
 import json
 import math
 import os
+import re
 import select
 import socket
 import subprocess
@@ -10,7 +11,7 @@ import termios
 import time
 from collections import deque
 
-from . import maps
+from . import devices, maps
 from .sdr import rail_is_on, set_rail
 from .signals import Source
 
@@ -40,6 +41,34 @@ def default_port(model=MODEL):
     except OSError:
         five = False
     return "/dev/ttyAMA0" if five else "/dev/serial0" if os.path.exists("/dev/serial0") else "/dev/ttyS0"
+
+
+TTY = "/sys/class/tty"
+BY_ID = "/dev/serial/by-id"
+GPS_WORDS = re.compile(r"\b(gps|gnss|glonass|u-?blox|navilock|bu-?353|globalsat)", re.I)
+
+
+def usb_ports():
+    """[(path, name, does it say it is a GPS)] of the USB serial ports. The path stays the same after unplugging, where the system gives one."""
+    out = []
+    names = {os.path.realpath(p): p for p in glob.glob(f"{BY_ID}/*")}
+    for tty in sorted(glob.glob(f"{TTY}/ttyACM*") + glob.glob(f"{TTY}/ttyUSB*")):
+        d, about = os.path.realpath(f"{tty}/device"), {}
+        for _ in range(5):                      # up from the port to the USB device it belongs to
+            if os.path.exists(f"{d}/idVendor"):
+                for x in ("idVendor", "manufacturer", "product"):
+                    try:
+                        with open(f"{d}/{x}", errors="replace") as f:
+                            about[x] = f.read().strip()
+                    except OSError:
+                        pass
+                break
+            d = os.path.dirname(d)
+        dev = f"/dev/{os.path.basename(tty)}"
+        words = f"{about.get('manufacturer', '')} {about.get('product', '')}".strip()
+        out.append((names.get(dev, dev), f"{about.get('product') or words or 'Serial port'} ({os.path.basename(tty)})",
+                    about.get("idVendor") == "1546" or bool(GPS_WORDS.search(words))))
+    return out
 
 
 def checked(line):
@@ -154,9 +183,55 @@ class Gps(Source):
         return out
 
     # ---- receiving ----
+    @staticmethod
+    def ports():
+        """[(path, name)] to choose from. Empty on a uConsole, whose own GPS sits on a fixed port."""
+        if devices.board():
+            return []
+        pins = [("/dev/ttyAMA0", "Pins 8 and 10 (ttyAMA0)")] if os.path.exists("/dev/ttyAMA0") else []
+        return [(path, name) for path, name, _ in usb_ports()] + pins
+
+    def without_board(self):
+        """A GPS on USB, plugged in now or later. Only what says it is a GPS is opened by itself: a serial port can belong to something else."""
+        if self.from_gpsd():
+            return
+        while not self.halt.is_set():
+            here = {path: name for path, name in self.ports()}
+            if self.port:
+                want = [self.port] if self.port in here or os.path.exists(self.port) else []
+            else:
+                want = [path for path, _, is_gps in usb_ports() if is_gps]
+            wait = 2
+            if not want:
+                self.note = ("The GPS you picked isn't plugged in. Plug it in, or pick another in the list (C)." if self.port else
+                             "No GPS found. Pick its port in the list (C)." if here else "No GPS found. Plug a USB GPS in and it starts by itself.")
+            for path in want:
+                name = here.get(path, path)
+                if not os.access(path, os.R_OK | os.W_OK):
+                    self.note, wait = "Your user may not use the GPS yet. Run this in a terminal, then log out and in again: sudo usermod -aG dialout $USER", 5
+                    continue
+                self.note = f"Listening to {name}"
+                heard = self.lines
+                try:
+                    for speed in (termios.B9600, termios.B115200, termios.B38400, termios.B4800):
+                        if self.halt.is_set() or self.from_port(path, speed) or self.lines > heard:
+                            break
+                except RuntimeError:                    # it went quiet
+                    pass
+                if self.halt.is_set():
+                    return
+                with self.lock:
+                    self.sats, self.used, self.d = {}, {}, {}
+                self.changed += 1
+                self.note, wait = (f"{name} stopped sending. Trying again" if self.lines > heard else f"{name} sends no GPS text. Is it the right one? Pick another in the list (C)."), 4
+            self.halt.wait(wait)
+
     def run(self):
         self.sats, self.used, self.d, self.lines, self.since = {}, {}, {}, 0, time.time()
         self.note = "Starting the GPS"
+        if not devices.board():
+            self.without_board()
+            return
         if not rail_is_on("GPS"):
             if not self.wake:
                 self.note = "The GPS is switched off"

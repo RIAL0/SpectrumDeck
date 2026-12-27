@@ -8,11 +8,12 @@ from collections import OrderedDict
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QShortcut
-from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QWidget
+from PyQt6.QtWidgets import QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from . import maps, routes, shapes
 from .dialogs import Box, KeyButton, fill, table
-from .theme import AMBER, DIM, PANEL
+from .theme import AMBER, DIM, PANEL, RAISED
+from .theme import LINE as EDGE
 
 TILE = 512
 SEA, LAND, GREEN, TOWN, LINE = "#152433", "#23272e", "#25302a", "#2a2e36", "#5a5268"
@@ -140,7 +141,8 @@ class MapView(QWidget):
         self.bar = []
         for text, slot, tip in (("+", lambda: self.zoom(2), "Zoom in (Page Up)"), ("−", lambda: self.zoom(0.5), "Zoom out (Page Down)"),
                                 ("Fit (J)", self.follow, "Show everything again"), ("Wide (W)", self.widen, "Hide or show the panel beside the map"),
-                                ("Maps (G)", self.choose, "Download maps for use without internet")):
+                                ("Maps (G)", self.choose, "Download maps for use without internet"),
+                                ("Set place (S)", lambda: self.place(), "Say where you are, for when no GPS does")):
             b = KeyButton(text)
             b.setParent(self)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -150,6 +152,28 @@ class MapView(QWidget):
             b.adjustSize()
             self.bar.append(b)
         self.bar[3].setCheckable(True)
+        self.bar[5].hide()
+        self.place = lambda: None               # set by the page
+        self.offer = QFrame(self)               # along the bottom while no map is saved
+        self.offer.setObjectName("offer")
+        self.offer.setStyleSheet(f"#offer {{ background:{RAISED}; border:1px solid {EDGE}; border-radius:4px }} QLabel {{ background:transparent; font-size:14px }} QPushButton {{ padding:4px 9px; font-size:14px }}")
+        row = QHBoxLayout(self.offer)
+        row.setContentsMargins(10, 5, 5, 5)
+        row.setSpacing(6)
+        words = QLabel("There is no background map yet.")
+        words.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(words, 1)
+        self.b_get, no = KeyButton("Get map"), KeyButton("Not now")
+        for b, slot in ((self.b_get, self.get_map), (no, self.no_map)):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _, f=slot: f())
+            row.addWidget(b)
+        self.offer.ensurePolished()
+        for b in (self.b_get, no):
+            b.ensurePolished()
+        for b in (self.b_get, no):
+            b.setFixedWidth(max(self.b_get.sizeHint().width(), no.sizeHint().width()))
+        self.offer.hide()
         self.wide = lambda on: None             # set by the page
         self.pick, self.behind, self.hidden = None, 0, False    # the picked dot; how much of the track is past; keep your place off the screen
         self.look = None                        # (lat, lon, km across) to open on
@@ -196,6 +220,7 @@ class MapView(QWidget):
             self.tiles.clear()
             self.want.clear()
         self.any, self.fresh = bool(maps.saved()), True
+        self.lay()
         self.have.set()
         self.update()
 
@@ -298,12 +323,46 @@ class MapView(QWidget):
                 p.setBrush(pen.color())
                 p.drawPolygon(QPolygonF([q + QPointF(5 * x, 5 * y), q + QPointF(-4 * x - 4 * y, -4 * y + 4 * x), q + QPointF(-4 * x + 4 * y, -4 * y - 4 * x)]))
 
-    def resizeEvent(self, _):
+    def placing(self, on):
+        """A tab where you can say where you are, and that offers a map when there is none."""
+        if len(self.bar) > 5:
+            self.bar[5].setVisible(on)
+        self.offering = on
+        self.lay()
+
+    offering = False
+
+    def get_map(self):
+        """Around your place, so that comes first."""
+        if not self.me and not self.hidden:
+            self.place()
+        MapsBox(self.win, self, bool(self.me)).exec()
+
+    def no_map(self):
+        """Maps (G) stays there for later."""
+        self.win.settings["no_map_offer"] = True
+        self.lay()
+
+    def lay(self):
+        """The buttons at the top right, one size where there is room, and the offer at the bottom."""
+        self.offer.setVisible(self.offering and not self.any and not self.win.settings.get("no_map_offer"))
+        self.offer.setGeometry(6, self.height() - self.offer.sizeHint().height() - 6, self.width() - 12, self.offer.sizeHint().height())
+        row = [b for b in self.bar if not b.isHidden()]
+        for b in row:
+            b.ensurePolished()
+        need = [b.sizeHint().width() for b in row]
+        even = need[:2] + [max(need[2:], default=0)] * len(need[2:])
+        room = self.width() - 12 - 4 * (len(row) - 1)
+        wide = even if sum(even) <= room else need if sum(need) <= room else [max(20, int(n * room / sum(need))) for n in need]
         x = self.width() - 6
-        for b in reversed(self.bar):
-            x -= b.width()
+        for b, w in zip(reversed(row), reversed(wide)):
+            b.setFixedWidth(w)
+            x -= w
             b.move(x, 6)
             x -= 4
+
+    def resizeEvent(self, _):
+        self.lay()
 
     # ---- drawing ----
     def background(self, p):
@@ -379,7 +438,7 @@ class MapView(QWidget):
         if self.auto:
             self.fit()
         p.setFont(font(12))
-        fm, taken = p.fontMetrics(), [QRectF(b.geometry()) for b in self.bar]
+        fm, taken = p.fontMetrics(), [QRectF(b.geometry()) for b in self.bar if not b.isHidden()]
         if self.any:
             names = self.background(p)
         else:
@@ -459,7 +518,7 @@ class MapView(QWidget):
             p.drawText(QRectF(w - 92, h - 30, 80, 16), Qt.AlignmentFlag.AlignRight, f"{km:g} km")
         else:
             p.setPen(QColor(DIM))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, f"{self.empty}\nPress Maps to download a background map")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.empty if not self.offer.isHidden() else f"{self.empty}\nPress Maps to download a background map")
         if self.any:
             p.setFont(font(10))
             p.setPen(QColor(DIM))
@@ -469,7 +528,8 @@ class MapView(QWidget):
 class MapsBox(Box):
     """Saved maps, and downloading more."""
 
-    def __init__(self, win, view):
+    def __init__(self, win, view, at_once=False):
+        """at_once: look up the size of a map around you right away."""
         super().__init__(win, "Offline maps", 760, 480)
         self.view, self.job, self.plan, self.halt = view, None, None, threading.Event()
         self.t = table(["Map", "Area", "Size", "Downloaded"])
@@ -479,7 +539,7 @@ class MapsBox(Box):
         self.where.setEditable(True)
         self.spots = {}
         if view.me:
-            self.spots["My GPS position"] = view.me[:2]
+            self.spots["My position"] = view.me[:2]
         if not view.auto or view.points:
             self.spots["Middle of the map on screen"] = view.centre()
         self.spots.update({n: (a, o) for n, a, o in CITIES})
@@ -507,6 +567,8 @@ class MapsBox(Box):
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.poll)
         self.clock.start(200)
+        if at_once:
+            self.go()
 
     def hint(self):
         self.note.setText("Pick a place, or type a latitude and longitude such as -37.81, 144.96. Downloading needs internet once. "
@@ -547,7 +609,7 @@ class MapsBox(Box):
         self.halt.clear()
         self.state = {"text": "Starting", "done": None, "error": None}
         s, p = self.state, self.plan
-        if name in ("My GPS position", "Middle of the map on screen"):
+        if name in ("My position", "Middle of the map on screen"):
             name = f"{la:.2f}, {lo:.2f}"
 
         def run():

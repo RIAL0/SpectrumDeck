@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, 
                              QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import channels as ch
-from . import alerts, backup, dialogs, hints, history, power, record, sats, space, system, theme, wxsat
+from . import alerts, backup, devices, dialogs, hints, history, power, record, sats, sdr, space, system, theme, wxsat
 from .devices import RtlSdr
 from .dsp import FFT_N, flatten
 from .fmfind import find_fm
@@ -34,7 +34,7 @@ KEYS = {            # what the Keys page of Setup shows
              ("Z, W", "how much the spectrum shows, 1.2 or 2.4 MHz"), ("G, A", "pick the gain, automatic gain"), ("I", "how fast the peak trace falls. Or right-click the spectrum"),
              ("S, E", "save this frequency to a list, edit this channel"), ("J, *", "show your favourites or go back, make this a favourite"), ("P", "radio on, off"),
              ("R, Q", "record what you hear, or the raw signal (about 140 MB a minute)"), ("B", "the decoder for this channel, or the last tab you used. B again comes back"), ("Enter", "show the picture coming in large")],
-    "Everywhere": [("Esc", "back to Main"), ("F1 to F12", "the tabs from Wi-Fi to LoRa"), ("`", "Int.Rdo, internet radio"), ("Y, U", "the tab to the left, to the right"), ("- and =", "volume down, up"),
+    "Everywhere": [("Esc", "back to Main"), ("F1 to F12", "the tabs along the top, from Wi-Fi"), ("`", "Int.Rdo, internet radio"), ("Y, U", "the tab to the left, to the right"), ("- and =", "volume down, up"),
                    ("V", "mute. Recording carries on"), ("F", "full screen")],
     "Setup": [("Shift+S", "Setup, where you last were"), ("O", "SDR"), ("Shift+N", "Alerts"), ("L", "Lists"), ("E", "Lists, edit a channel"), ("C", "Files"), ("Shift+L", "Logbook"), ("Shift+P", "Propagation"),
               ("Shift+A", "Antennas"), ("Shift+R", "Radio guide"), ("Shift+G", "General"), ("Shift+Y", "System"), ("Shift+B", "Backup"), ("?", "Keys"), ("Shift+K", "Links and About"),
@@ -1094,8 +1094,11 @@ class MainWindow(QMainWindow):
         whole.setSpacing(0)
         strip.setContentsMargins(8, 6, 8, 2)
         strip.setSpacing(2)
-        self.tabs = {}
+        self.tabs, self.board = {}, devices.board()
+        self.order_of_tabs = [k for _, k in TABS if self.board or k != hints.LORA]          # LoRa needs the AIO v2 board's own radio
         for name, k in TABS:
+            if k not in self.order_of_tabs:
+                continue
             b = self.button(f"{name} ({TAB_KEYS[k]})", lambda k=k: self.go_tab(k))
             b.setCheckable(True)
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)       # about equally wide
@@ -1225,7 +1228,15 @@ class MainWindow(QMainWindow):
         self.msg.setWordWrap(True)
         self.msg.setStyleSheet(f"background:{RAISED}; border-radius:4px; padding:7px 10px")
         self.msg.hide()
-        mid.addWidget(self.msg)
+        self.b_sound = self.button("Restart sound (Enter)", self.restart_sound)
+        self.b_sound.setToolTip("Start the computer's sound system again. Other programs that play sound stop for a moment")
+        self.b_sound.hide()
+        self.fixing, self.sound_check = False, 0
+        told = QHBoxLayout()
+        told.setSpacing(6)
+        told.addWidget(self.msg, 1)
+        told.addWidget(self.b_sound)
+        mid.addLayout(told)
 
         ctl = QHBoxLayout()
         ctl.setSpacing(6)
@@ -1247,7 +1258,8 @@ class MainWindow(QMainWindow):
         self.b_type.setToolTip("Type a frequency")
         self.b_sql = self.button("", self.open_squelch)
         self.b_sql.setToolTip("How strong a signal must be, in dB, before you hear it. [ and ] lower and raise it")
-        for b in (self.b_setup, self.b_zoom, self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_width, self.b_gain, self.b_type, self.b_sql):
+        self.low = (self.b_setup, self.b_zoom, self.b_scan, self.b_next, self.b_skip, self.b_mode, self.b_band, self.b_width, self.b_gain, self.b_type, self.b_sql)
+        for b in self.low:
             b.setFixedWidth(103)                    # all even, and they stay put when the words change
             b.setStyleSheet("QPushButton { padding:6px 2px }")
             ctl.addWidget(b)
@@ -1307,6 +1319,13 @@ class MainWindow(QMainWindow):
         row.addWidget(lab)
         row.addWidget(s, 1)
         return lab, s
+
+    def resizeEvent(self, ev):
+        """On a small screen the bottom row gets narrower buttons, still all one size, so the volume slider keeps its room."""
+        super().resizeEvent(ev)
+        room = self.width() - 16 - 80 - 60 - self.b_mute.width() - 11 * 6
+        for b in self.low:
+            b.setFixedWidth(max(60, min(103, room // 9)))       # nine of them show at a time
 
     # ---- lists ----
     def stamp(self):
@@ -1640,7 +1659,7 @@ class MainWindow(QMainWindow):
     def open_hint(self, h):
         """Tune to a known frequency, and open the tab that suits it."""
         self.tune_free(h.freq, h.mode)
-        if h.tab is None:
+        if h.tab is None or self.lacks(h.tab):
             return
         if h.tab == hints.ADSB:
             self.sig.texting = h.freq < 200e6
@@ -1953,16 +1972,26 @@ class MainWindow(QMainWindow):
         tab, h = self.sig.tab_for(self.chan()), self.tuned_known()
         if h and h.tab is not None and tab in (None, h.tab):
             self.open_hint(h)
-        else:
+        elif not self.lacks(tab):
             self.sig.open(tab)
+
+    def lacks(self, tab):
+        """Say so when a tab needs something this computer doesn't have."""
+        if tab in (None, *self.order_of_tabs):
+            return False
+        text = "The LoRa tab needs the HackerGadgets AIO v2 board, which this computer doesn't have."
+        self.sig.tell(text) if self.pages.currentIndex() else self.say(text, 200)
+        return True
 
     def step_tab(self, by):
         """The tab to the left or right of this one, round and round."""
-        order = [k for _, k in TABS]
+        order = self.order_of_tabs
         self.go_tab(order[(order.index(self.sig.tab if self.pages.currentIndex() else None) + by) % len(order)])
 
     def go_tab(self, tab):
         """A button of the top row. None is the main screen."""
+        if self.lacks(tab):
+            return
         if tab is None or self.finding:
             self.sig.close_page()
         elif self.pages.currentIndex():
@@ -2484,6 +2513,37 @@ class MainWindow(QMainWindow):
                              squelch=self.sql if self.lent is None else self.lent, gain_mode=e.gain_mode, gain=e.gain, rate=e.fs)
 
 
+    def restart_sound(self):
+        """Start the sound system again, beside the window because it takes a few seconds."""
+        if not self.fixing:
+            self.fixing = True
+            self.say("Restarting the sound", 1000)
+            self.sig.tell("Restarting the sound", 40)
+            self.beside(sdr.restart_sound, self.sound_back)
+
+    def sound_back(self, wrong):
+        self.fixing = False
+        if not wrong:
+            self.engine.audio.error, self.sound_check = "", time.time() + 8
+        text = f"{wrong}." if wrong else "The sound was restarted."
+        self.say(text)
+        self.sig.tell(text, 5)
+
+    def sound_words(self):
+        """What is wrong with the sound, or "". It shows the Restart sound buttons, here and in the tabs you listen in."""
+        bad = self.engine.audio.problem()
+        if self.sound_check and time.time() > self.sound_check:
+            self.sound_check = 0
+            if bad:
+                text = "Still no sound. Check that your speaker or headphones are plugged in and switched on, then restart the sound once more."
+                self.say(text, 300)
+                self.sig.tell(text, 12)
+        for b, here in ((self.b_sound, True), (self.sig.b_sound, self.sig.tab in (7, 12))):
+            show = bool(bad) and here and not self.fixing
+            if b.isHidden() == show:
+                b.setVisible(show)
+        return bad
+
     def say(self, text, ticks=120):
         self.notice, self.notice_ticks = text, ticks
 
@@ -2554,7 +2614,7 @@ class MainWindow(QMainWindow):
         if e.wx.message:
             self.say(e.wx.message)
             e.wx.message = ""
-        status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wx.note or e.wav.error or e.iq.error or e.audio.error
+        status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wx.note or e.wav.error or e.iq.error or self.sound_words()
         self.notice_ticks -= 1
         self.msg.setText(status)
         self.msg.setVisible(bool(status))
@@ -2728,6 +2788,8 @@ class MainWindow(QMainWindow):
             return
         if t and t in "0123456789.":
             self.entry = (self.entry + t)[:9]
+        elif k in (K.Key_Return, K.Key_Enter) and not self.entry and not self.b_sound.isHidden():
+            self.restart_sound()
         elif k in (K.Key_Return, K.Key_Enter) and not self.entry and self.picture.shown:
             self.picture.enlarge()
         elif self.entry and k in (K.Key_Return, K.Key_Enter):

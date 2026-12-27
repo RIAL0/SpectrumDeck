@@ -33,6 +33,8 @@ RNG = np.random.default_rng(1)
 
 history.FOLDER = tempfile.mkdtemp()             # never the real history
 world.FOLDER = tempfile.mkdtemp()
+power.LOG = os.path.join(tempfile.mkdtemp(), "power.log")       # never the real one: these windows read made-up batteries
+devices._board[0] = True                        # as on a uConsole. WithoutBoard tests the rest
 
 
 def blocks(fs, seconds, make, noise=0.003):
@@ -3360,7 +3362,7 @@ class Window(unittest.TestCase):
                     s.select(i)
                     for b in (s.b_next, s.b_skip, s.b_rec, s.b_hold):
                         b.setVisible(i == 7 or b is s.b_rec and i == 12)          # as begin() does
-                    row = [b for b in s.foot if not b.isHidden()] + ([] if s.map.isHidden() else s.map.bar[2:])
+                    row = [b for b in s.foot if not b.isHidden()] + ([] if s.map.isHidden() else [b for b in s.map.bar[2:] if not b.isHidden()])
                     self.assertTrue(all(b.key() for b in row), (i, [b.text() for b in row]))
                     keys = [b.key() for b in row] + (["M", "D"] if i == 12 else [])
                     self.assertEqual(len(keys), len(set(keys)), (i, keys))
@@ -5608,7 +5610,7 @@ class Devices(unittest.TestCase):
         found = [(0, "Acme", "RTL2838UHIDIR", "7"), (1, "NooElec", "NESDR Nano 3", "8"), (2, "RTLSDRBlog", "Blog V4", "9")]
         with mock.patch.object(devices.RtlSdr, "found", classmethod(lambda c: found)), \
                 mock.patch.object(devices, "usb_has", lambda *a: False):
-            self.assertEqual([k for k, _ in devices.choices()], ["internal", "rtl:7", "rtlhf:7", "rtl:8", "rtl:9"])
+            self.assertEqual([k for k, _ in devices.choices()], ["internal", "rtl:7|RTL2838UHIDIR", "rtlhf:7|RTL2838UHIDIR", "rtl:8|NESDR Nano 3", "rtl:9|Blog V4"])
         plain = [(0, "Realtek", "RTL2838UHIDIR", "1")]
         with mock.patch.object(devices.RtlSdr, "found", classmethod(lambda c: plain)), \
                 mock.patch.object(devices, "usb_has", lambda *a: False):

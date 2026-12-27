@@ -200,7 +200,7 @@ class SignalsPage(QWidget):
         self.stations, self.stationing = stations.Stations(), bool(win.settings.get("stations"))     # stationing: Int.Rdo shows stations, not receivers
         self.stations.play = lambda x: win.engine.play(x, 0, "")
         self.voice.steady, self.wifi.heard = win.engine.steady, self.monitor.heard
-        self.gps.port = win.settings.get("gps_port", self.gps.port)
+        self.gps.port = win.settings.get("gps_port") or (self.gps.port if devices.board() else None)
         self.hsweep, self.swept, self.paused_radio, self.alarm = None, signals.SweepLog(), False, False
         self.kept, self.row_key, self.listed = None, None, []       # radio settings to put back; the picked row; keys of the rows
         v = QVBoxLayout(self)
@@ -223,6 +223,7 @@ class SignalsPage(QWidget):
         self.dome = OrbitChart(self.sats)
         self.dome.picked.connect(self.show_key)
         self.map.picked.connect(self.show_key)
+        self.map.place = self.set_place
         self.trip = TripChart(self.gps)
         rv = QVBoxLayout(radio)
         rv.setContentsMargins(0, 0, 0, 0)
@@ -376,8 +377,10 @@ class SignalsPage(QWidget):
         self.b_hold.setCheckable(True)
         self.b_rec = win.button("Record (R)", win.toggle_record)
         self.b_rec.setCheckable(True)
+        self.b_sound = win.button("Restart sound (K)", win.restart_sound)
+        self.b_sound.hide()
         self.wanted = None                      # a satellite to pick as soon as it is in the list
-        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_details, self.b_picture, self.b_signals, self.b_passes, self.b_route, self.b_texts, self.b_iss, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run), []
+        self.foot, self.evened = (self.b_kind, self.b_listen, self.b_find, self.b_more, self.b_details, self.b_picture, self.b_signals, self.b_passes, self.b_route, self.b_texts, self.b_iss, self.b_routes, self.b_hide, self.b_place, self.b_track, self.b_reset, self.b_orbits, self.b_mon, self.b_cap, self.b_hold, self.b_next, self.b_skip, self.b_rec, self.b_raw, self.b_save, self.b_run, self.b_sound), []
         for b in self.foot:
             b.setStyleSheet("QPushButton { padding:3px 9px; font-size:14px }")
             foot.addWidget(b)
@@ -449,6 +452,7 @@ class SignalsPage(QWidget):
         self.map.shapes = {}
         self.map.points, self.map.auto, self.map.track, self.map.far = [], True, None, 1e9 if i in (10, 12) else 400
         self.b_place.setVisible(i in (9, 10))
+        self.map.placing(i in (3, 6, 8) and not texts)
         self.b_orbits.setVisible(i == 10)
         for b in (self.b_kind, self.b_listen, self.b_find, self.b_more):
             b.setVisible(i == 12)
@@ -464,7 +468,8 @@ class SignalsPage(QWidget):
         self.b_mon.setChecked(False)
         self.wchart.mon = None
         self.opts.clear()
-        items = {0: self.adapters(signals.wifi_adapters()) if i == 0 else [], 1: self.adapters(signals.bluetooth_adapters()) if i == 1 else [], 2: list(signals.PRESETS), 4: [n for n, _ in ISM], 5: [n for n, _, _ in signals.SWEEPS],
+        self.ports = self.gps.ports() if i == 9 else []
+        items = {9: self.port_names(), 0: self.adapters(signals.wifi_adapters()) if i == 0 else [], 1: self.adapters(signals.bluetooth_adapters()) if i == 1 else [], 2: list(signals.PRESETS), 4: [n for n, _ in ISM], 5: [n for n, _, _ in signals.SWEEPS],
                  6: [n for n, _ in finder.AIR] if texts else [], 7: self.airbands(), 10: [n for n, _ in sats.GROUPS], 11: [n for n, _ in finder.CHOICES], 12: list(stations.PLACES if self.stationing else world.REGIONS)}.get(i, [])
         self.opts.addItems(items)
         self.opts.setVisible(len(items) > 1)
@@ -482,6 +487,8 @@ class SignalsPage(QWidget):
         last = self.win.settings.get("picks", {}).get(self.list_name())
         if last in items and not (channel and freq and self.tab_for(self.win.chan()) == i) and self.usable(i, items.index(last)):
             old = items.index(last)
+        if i == 9:
+            old = self.port_now()
         self.opts.setCurrentIndex(old)
         self.b_raw.setVisible(i in (2, 3, 4, 6, 8))
         self.b_mon.setVisible(i == 0)
@@ -566,6 +573,9 @@ class SignalsPage(QWidget):
 
     def option(self):
         """A pick from the list. The tab opens with it from now on."""
+        if self.tab == 9:
+            self.pick_port()
+            return
         self.win.settings.setdefault("picks", {})[self.list_name()] = self.opts.currentText()
         try:
             self.win.save_settings()
@@ -574,6 +584,30 @@ class SignalsPage(QWidget):
         self.halt()
         self.swept = signals.SweepLog()
         self.begin()
+
+    def port_names(self):
+        """The GPS list, on a computer without the AIO v2 board: find it by itself, or a port you pick."""
+        return ["Find the GPS by itself", *(label for _, label in self.ports)] if self.ports else []
+
+    def port_now(self):
+        return next((k for k, (path, _) in enumerate(self.ports, 1) if path == self.gps.port), 0)
+
+    def pick_port(self):
+        k = self.opts.currentIndex()
+        self.gps.port = self.win.settings["gps_port"] = self.ports[k - 1][0] if 0 < k <= len(self.ports) else None
+        self.halt()
+        self.begin()
+
+    def look_for_ports(self):
+        """A GPS plugged in while the tab is open joins the list."""
+        now = self.gps.ports()
+        if now != self.ports and not self.opts.view().isVisible():
+            self.ports = now
+            self.opts.clear()
+            self.opts.addItems(self.port_names())
+            self.opts.setCurrentIndex(self.port_now())
+            self.opts.setVisible(bool(now))
+            self.even_buttons()
 
     def sat_city(self):
         """(lat, lon) the satellite map opens on: a city, never your own position. None for the whole world."""
@@ -1054,6 +1088,9 @@ class SignalsPage(QWidget):
             return
         self.win.settings["place"] = list(spot)
         self.gps.last = None
+        self.map.me = self.shown_place()
+        self.map.follow()
+        self.tell("Your place is set." if not self.map.hidden else "Your place is set, and hidden.", 5)
 
     def update_orbits(self):
         self.message, self.message_until = self.sats.update(), time.time() + 5
@@ -1061,6 +1098,7 @@ class SignalsPage(QWidget):
             self.begin()
 
     NOTE = 230
+    ported, ports = 0, ()                       # when it last looked for serial ports, and [(path, name)] of them
 
     def even_buttons(self):
         """The rule for the whole app: the buttons in a row are all one size, whatever they say."""
@@ -1506,6 +1544,9 @@ class SignalsPage(QWidget):
             self.even_buttons()
         if self.wanted is not None:
             self.find_wanted()
+        if self.tab == 9 and time.time() - self.ported > 2:
+            self.ported = time.time()
+            self.look_for_ports()
         e = self.win.engine
         if self.hsweep:
             while self.hsweep.frames:
@@ -1554,7 +1595,7 @@ class SignalsPage(QWidget):
                 self.map.update()
         if getattr(self, "message_until", 0) and time.time() > self.message_until:
             self.message, self.message_until = "", 0
-        text = self.message or (s.note if s else self.hsweep.note if self.hsweep else "")
+        text = self.message or (self.tab in (7, 12) and e.audio.problem()) or (s.note if s else self.hsweep.note if self.hsweep else "")
         if self.tab == 5 and not text:
             text = (f"Stepping the SDR from {self.schart.a / 1e6:g} to {self.schart.b / 1e6:g} MHz over and over: "
                     f"{sum(s['on'] for s in self.swept.seen)} signals now, {len(self.swept.seen)} in the list. Double-click one, or click the chart, to listen. Enter: details."
