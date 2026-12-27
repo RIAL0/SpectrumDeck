@@ -455,7 +455,7 @@ Press `Shift+S`, or the Setup button. The pages are on the left: `Up` and `Down`
 | General | `Shift+G` | six themes, waterfall colours and speed, hide my position, what the app opens with, history on or off, dim the screen |
 | System | `Shift+Y` | processor, temperature, memory, battery, disk and radio over the last hour, and a log |
 | Backup | `Shift+B` | lists, favourites, comments, settings and more in one zip file, by hand, every day or every week, also to a USB drive. Restore puts one back |
-| Keys, Links and About | `?`, `Shift+K` | all the keys, useful websites, and a check for new versions that never installs anything |
+| Keys, Links and About | `?`, `Shift+K` | all the keys, useful websites, a check for new versions that never installs anything, and a link to [say thank you](#say-thank-you) |
 
 ![Alerts in Setup. The alerts are made up](screenshot-alerts.png)
 
@@ -529,6 +529,12 @@ Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switch
 - One program at a time can use the SDR. Close SDR++ or gqrx first.
 - The internal SDR hears the uConsole's own electronics. Steady lines at even spacing (1.92 MHz apart around 433 MHz, 200 kHz apart on HF) are probably that and not stations.
 - If a power-saving program switches the SDR's power off, SpectrumDeck switches it back on while its radio is on.
+
+## Say thank you
+
+SpectrumDeck is free for everyone, with nothing held back. If you enjoy it and would like to say thanks, you can buy me a coffee. It's never expected.
+
+[<img src="ko-fi.svg" alt="Buy me a coffee on Ko-fi" height="36">](https://ko-fi.com/rial0)
 
 ## Licence
 

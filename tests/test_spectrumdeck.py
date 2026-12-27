@@ -3068,6 +3068,25 @@ class Window(unittest.TestCase):
             self.assertLessEqual(b.minimumSizeHint().width(), 1280)
         w.hide()
 
+    def test_the_thank_you_link(self):
+        """K opens the Ko-fi page, the same one as the README and GitHub's Sponsor button."""
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import setup
+        self.w.show()
+        b = self.open_box("Links and About")
+        b.activateWindow()
+        QTest.qWaitForWindowActive(b)
+        with mock.patch.object(setup, "start", return_value=True) as start:
+            QTest.keyClick(b.now.t, Qt.Key.Key_K)
+        start.assert_called_once_with("xdg-open", setup.COFFEE)
+        top = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with open(os.path.join(top, "README.md"), encoding="utf-8") as f:
+            self.assertIn(f"]({setup.COFFEE})", f.read())
+        with open(os.path.join(top, ".github", "FUNDING.yml"), encoding="utf-8") as f:
+            self.assertEqual(f.read().split(), ["ko_fi:", setup.COFFEE.rsplit("/", 1)[1]])
+        self.w.hide()
+
     def test_shift_letters_open_setup(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest

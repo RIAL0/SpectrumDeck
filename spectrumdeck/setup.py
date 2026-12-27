@@ -911,6 +911,7 @@ LINKS = (("Pictures", (("ARISS: when the space station sends pictures", "https:/
          ("Sun and weather", (("NOAA: space weather", "https://www.swpc.noaa.gov/"), ("Open-Meteo: weather", "https://open-meteo.com/"), ("Bureau of Meteorology", "http://www.bom.gov.au/"))),
          ("Frequencies", (("ACMA: register of licences", "https://web.acma.gov.au/rrl/"), ("WIA: amateur repeaters", "https://www.wia.org.au/members/repeaters/data/"), ("Signal wiki: what is that sound", "https://www.sigidwiki.com/"))))
 HOME = "https://github.com/RIAL0/SpectrumDeck"
+COFFEE = "https://ko-fi.com/rial0"
 
 
 class LinksPage(Page):
@@ -928,11 +929,12 @@ class LinksPage(Page):
         r = Rows(48)
         r.add(f"SpectrumDeck {__version__}", "Free software, GPL-3.0. Maps: OpenStreetMap contributors and Protomaps. Solar data: NOAA SWPC. Weather: Open-Meteo.com, CC BY 4.0")
         r.add("Check for new versions", "Asks GitHub, and only tells you. Nothing is installed by itself", Seg({"When I ask": 0, "Every week": 7}, win.settings.get("check_new", 0), self.keep("check_new")))
+        r.add("Say thank you", f"SpectrumDeck is free for everyone. If you enjoy it, you can buy me a coffee at {COFFEE.split('//')[1]}")
         self.v.addWidget(r)
         self.note = QLabel()
         self.v.addWidget(self.note)
         self.buttons(("User guide (G)", lambda: self.open(HOME + "/blob/main/SpectrumDeck-user-guide.pdf")), ("Wiki (W)", lambda: self.open(HOME + "/wiki")), ("What is new (N)", lambda: self.open(HOME + "/releases")),
-                     ("Check now (U)", self.check), None, ("Open link (Enter)", self.go), ("Close (Esc)", self.accept))
+                     ("Check now (U)", self.check), ("Ko-fi (K)", lambda: self.open(COFFEE)), None, ("Open link (Enter)", self.go), ("Close (Esc)", self.accept))
         self.t.setFocus()
 
     def open(self, url):
