@@ -5728,11 +5728,24 @@ class Sound(unittest.TestCase):
 class Installer(unittest.TestCase):
     def test_it_never_adds_packages_without_asking(self):
         """With no terminal to ask on, it says what to run, and stops when the app couldn't start."""
+        self.assertIn("sudo apt-get install --no-remove python3-numpy", self.install())
+
+    def test_on_arch(self):
+        """pacman's names. What it doesn't have is named, not fetched."""
+        out = self.install('case "$2" in python-sgp4) exit 1;; esac')
+        self.assertIn("sudo pacman -S --needed python-numpy python-scipy python-pyqt6", out)
+        self.assertIn("in the AUR: python-sgp4\n", out)
+
+    def install(self, pacman=""):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(f"{d}/sudo", "w") as f:
             f.write(f"#!/bin/sh\ntouch {d}/used\n")
         os.chmod(f"{d}/sudo", 0o755)
+        if pacman:
+            with open(f"{d}/pacman", "w") as f:
+                f.write(f"#!/bin/sh\n{pacman}\n")
+            os.chmod(f"{d}/pacman", 0o755)
         here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "install.sh")
         with open(here) as f:
             text = f.read().replace("/usr/bin/python3 -c", "/bin/false").replace('[ "$(id -u)" != 0 ]', "true")
@@ -5740,8 +5753,8 @@ class Installer(unittest.TestCase):
             f.write(text)
         p = subprocess.run(["bash", f"{d}/install.sh"], env={"HOME": d, "PATH": f"{d}:{os.environ['PATH']}", "USER": "x"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertEqual(p.returncode, 1, p.stderr)
-        self.assertIn("sudo apt-get install --no-remove python3-numpy", p.stdout)
         self.assertFalse(os.path.exists(f"{d}/used") or os.path.exists(f"{d}/.local"))
+        return p.stdout
 
 
 class Power(unittest.TestCase):

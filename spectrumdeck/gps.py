@@ -1,5 +1,6 @@
 """The AIO v2's GPS receiver: reads its standard NMEA text from the serial port, or from gpsd when that is using it."""
 import glob
+import grp
 import json
 import math
 import os
@@ -46,6 +47,14 @@ def default_port(model=MODEL):
 TTY = "/sys/class/tty"
 BY_ID = "/dev/serial/by-id"
 GPS_WORDS = re.compile(r"\b(gps|gnss|glonass|u-?blox|navilock|bu-?353|globalsat)", re.I)
+
+
+def owner(path):
+    """The group that may use a port: dialout on Debian, uucp on Arch."""
+    try:
+        return grp.getgrgid(os.stat(path).st_gid).gr_name
+    except (OSError, KeyError):
+        return "dialout"
 
 
 def usb_ports():
@@ -208,7 +217,7 @@ class Gps(Source):
             for path in want:
                 name = here.get(path, path)
                 if not os.access(path, os.R_OK | os.W_OK):
-                    self.note, wait = "Your user may not use the GPS yet. Run this in a terminal, then log out and in again: sudo usermod -aG dialout $USER", 5
+                    self.note, wait = "Your user may not use the GPS yet. Run this in a terminal, then log out and in again: sudo usermod -aG {} $USER".format(owner(path)), 5
                     continue
                 self.note = f"Listening to {name}"
                 heard = self.lines

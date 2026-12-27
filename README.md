@@ -37,7 +37,7 @@ cd SpectrumDeck
 
 Then start SpectrumDeck from the desktop menu, or run `~/.local/bin/spectrumdeck`. SpectrumDeck itself goes in your home folder, without sudo. Only missing programs need your password.
 
-The installer looks for the programs it uses, shows what is missing and asks before it adds anything. DragonOS (Debian 13) already has them all. To add them yourself on another Debian 13 system:
+The installer looks for the programs it uses, shows what is missing and asks before it adds anything. DragonOS (Debian 13) already has them all. On Arch Linux it uses pacman's names (not tested there yet), and it names what only the AUR has. To add them yourself on another Debian 13 system:
 
 ```bash
 sudo apt install git python3-numpy python3-scipy python3-pyqt6 qt6-svg-plugins librtlsdr0 libpulse0 network-manager python3-dbus python3-lgpio python3-cryptography python3-sgp4 multimon-ng rtl-433 hackrf ffmpeg

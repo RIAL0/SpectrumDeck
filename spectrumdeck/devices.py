@@ -34,7 +34,10 @@ class RtlSdr:
 
     @staticmethod
     def library():
-        lib = C.CDLL("librtlsdr.so.0")
+        try:
+            lib = C.CDLL("librtlsdr.so.0")
+        except OSError:                     # what newer builds, such as Arch's, call it
+            lib = C.CDLL("librtlsdr.so.2")
         lib.rtlsdr_get_device_name.restype = C.c_char_p
         return lib
 

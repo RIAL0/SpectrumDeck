@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install SpectrumDeck for the current user, on a uConsole, a Raspberry Pi or another Debian computer. Run from this folder: ./install.sh
+# Install SpectrumDeck for the current user, on a uConsole, a Raspberry Pi or another computer with Debian's or Arch's packages. Run from this folder: ./install.sh
 # Safe to run again: existing channel lists and settings are kept.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -8,12 +8,21 @@ cd "$(dirname "$0")"
 py()  { /usr/bin/python3 -c "$1" >/dev/null 2>&1; }
 lib() { py "import ctypes; ctypes.CDLL('$1')"; }
 cmd() { command -v "$1" >/dev/null 2>&1; }
+debian=(python3-numpy python3-scipy python3-pyqt6 librtlsdr0 libpulse0 qt6-svg-plugins python3-dbus python3-sgp4 multimon-ng rtl-433 hackrf ffmpeg python3-cryptography python3-lgpio)
+arch=(python-numpy python-scipy python-pyqt6 rtl-sdr libpulse qt6-svg python-dbus python-sgp4 multimon-ng rtl_433 hackrf ffmpeg python-cryptography python-lgpio)
+names() {                               # Debian's names in, this system's names out
+  local n i
+  for n in "$@"; do
+    cmd pacman && for i in "${!debian[@]}"; do [ "${debian[$i]}" != "$n" ] || { n="${arch[$i]}"; break; }; done
+    echo "$n"
+  done
+}
 look() {
   need=() ; extra=()
   py 'import numpy'                     || need+=(python3-numpy)
   py 'import scipy.signal'              || need+=(python3-scipy)
   py 'import PyQt6.QtWidgets'           || need+=(python3-pyqt6)
-  lib librtlsdr.so.0                    || need+=(librtlsdr0)
+  lib librtlsdr.so.0 || lib librtlsdr.so.2 || need+=(librtlsdr0)
   lib libpulse-simple.so.0              || need+=(libpulse0)
   py 'from PyQt6.QtGui import QImageReader; assert b"svg" in [bytes(x) for x in QImageReader.supportedImageFormats()]' || extra+=(qt6-svg-plugins)
   py 'import dbus'                      || extra+=(python3-dbus)
@@ -26,17 +35,28 @@ look() {
     py 'import cryptography'            || extra+=(python3-cryptography)
     py 'import lgpio'                   || extra+=(python3-lgpio)
   fi
+  need=($(names "${need[@]}")) ; extra=($(names "${extra[@]}"))
 }
 look
 if [ $(( ${#need[@]} + ${#extra[@]} )) -gt 0 ]; then
   [ ${#need[@]} = 0 ]  || echo "Missing, and SpectrumDeck can't start without: ${need[*]}"
   [ ${#extra[@]} = 0 ] || echo "Missing, for some of the tabs: ${extra[*]}"
-  get="sudo apt-get install --no-remove ${need[*]} ${extra[*]}"
-  if cmd apt-get && [ -t 0 ]; then
+  if cmd pacman; then                   # some live only in the AUR, which people build from: those are named, never fetched
+    have=() ; aur=()
+    for n in "${need[@]}" "${extra[@]}"; do pacman -Si "$n" >/dev/null 2>&1 && have+=("$n") || aur+=("$n"); done
+    [ ${#aur[@]} = 0 ] || echo "Not in Arch's own packages, so look for them in the AUR: ${aur[*]}"
+    get="sudo pacman -S --needed ${have[*]}" ; fresh="sudo pacman -Syu"
+  else
+    have=("${need[@]}" "${extra[@]}")
+    get="sudo apt-get install --no-remove ${have[*]}" ; fresh="sudo apt-get update"
+  fi
+  if [ ${#have[@]} = 0 ]; then
+    :
+  elif { cmd apt-get || cmd pacman; } && [ -t 0 ]; then
     read -r -p "Install them now? It adds these and what they need, and removes nothing. [Y/n] " a
     case "$a" in
       [Nn]*) ;;
-      *) $get || { echo "That didn't work. Fetching the newest list of packages first."; sudo apt-get update; $get; } || true ;;
+      *) $get || echo "That didn't work. The list of packages may be old. Run this first, then ./install.sh again: $fresh" ;;
     esac
     look
   else
@@ -46,7 +66,7 @@ if [ $(( ${#need[@]} + ${#extra[@]} )) -gt 0 ]; then
   [ ${#extra[@]} = 0 ] || echo "Going on without: ${extra[*]}. The tabs that need them say so."
 fi
 cmd nmcli || echo "Note: the Wi-Fi tab needs NetworkManager, which this computer doesn't use. It is left alone, because it would change how you are connected."
-cmd aiov2_ctl || id -nG | grep -qw dialout || echo "Note: to use a USB GPS, run this once and log in again: sudo usermod -aG dialout $USER"
+cmd aiov2_ctl || id -nG | grep -qwE "dialout|uucp" || { cmd pacman && g=uucp || g=dialout; echo "Note: to use a USB GPS, run this once and log in again: sudo usermod -aG $g $USER"; }
 
 APP="$HOME/.local/share/spectrumdeck"
 LISTS="${XDG_CONFIG_HOME:-$HOME/.config}/spectrumdeck/channels"
