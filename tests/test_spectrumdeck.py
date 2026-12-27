@@ -5787,6 +5787,27 @@ class Closing(unittest.TestCase):
         self.assertEqual(win.close.call_count, 1)
 
 
+    def test_a_second_start_brings_up_the_open_window(self):
+        from spectrumdeck import __main__ as start
+        from PyQt6.QtWidgets import QApplication, QWidget
+        app = QApplication.instance() or QApplication(["x"])
+        with mock.patch.object(start, "DOOR", f"spectrumdeck-test-{os.getpid()}"):
+            self.assertFalse(start.knock())
+            win = QWidget()
+            with mock.patch.object(QWidget, "activateWindow") as up:
+                door = start.answer(win)
+                p = subprocess.Popen([sys.executable, "-c", f"from spectrumdeck import __main__ as m; m.DOOR = {start.DOOR!r}; print(m.knock())"],
+                                     cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), stdout=subprocess.PIPE, text=True)
+                end = time.time() + 20
+                while p.poll() is None and time.time() < end:
+                    app.processEvents()
+                    time.sleep(0.02)
+                got = p.communicate(timeout=5)[0].strip()
+                self.assertEqual((got, up.call_count), ("True", 1))
+            door.close()
+            self.assertFalse(start.knock())
+
+
 class Installer(unittest.TestCase):
     def test_it_never_adds_packages_without_asking(self):
         """With no terminal to ask on, it says what to run, and stops when the app couldn't start."""

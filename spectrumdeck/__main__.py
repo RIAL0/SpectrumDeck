@@ -34,6 +34,37 @@ def keep_errors():
     sys.excepthook = caught
 
 
+DOOR = f"spectrumdeck-{os.getuid()}"
+
+
+def knock():
+    """Is SpectrumDeck open already? Then that window comes forward: two of them can't share one radio. One that hangs doesn't answer."""
+    from PyQt6.QtNetwork import QLocalSocket
+    s = QLocalSocket()
+    s.connectToServer(DOOR)
+    return s.waitForConnected(500) and s.waitForReadyRead(3000)
+
+
+def answer(win):
+    """Come forward when it is started again."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtNetwork import QLocalServer
+    QLocalServer.removeServer(DOOR)             # left by a crash
+    door = QLocalServer(win)
+
+    def came():
+        s = door.nextPendingConnection()
+        s.disconnected.connect(s.deleteLater)
+        s.write(b"here")
+        s.flush()
+        win.setWindowState(win.windowState() & ~Qt.WindowState.WindowMinimized)
+        win.raise_()
+        win.activateWindow()
+    door.newConnection.connect(came)
+    door.listen(DOOR)
+    return door
+
+
 def close_when_told(win, timer):
     """A signal can arrive while the window is being drawn, and closing it then crashes on Wayland. So it is only noted, and the timer closes."""
     told = []
@@ -104,6 +135,9 @@ def main():
     app = QApplication(sys.argv[:1])
     app.setApplicationName("SpectrumDeck")
     app.setDesktopFileName("spectrumdeck")
+    if knock():
+        print("SpectrumDeck is open already.")
+        return
 
     def save():
         with open(path + ".tmp", "w") as f:
@@ -111,10 +145,11 @@ def main():
         os.replace(path + ".tmp", path)
     win = MainWindow(engine, args.channels, settings)
     win.save_settings = save                    # a flat battery doesn't close the app first
-    keep = close_when_told(win, QTimer())
+    keep, door = close_when_told(win, QTimer()), answer(win)
     engine.start()
     win.showMaximized()
     code = app.exec()
+    door.close()
     keep.stop()
     save()
     engine.stop()
