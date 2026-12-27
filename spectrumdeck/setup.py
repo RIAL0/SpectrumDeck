@@ -257,9 +257,9 @@ class SdrPage(Page):
         self.note.setWordWrap(True)
         self.v.addWidget(self.note)
         self.v.addStretch()
-        self.buttons(("Measure (M)", self.measure), None, ("Select (Enter)", self.use), ("Close (Esc)", self.accept))
+        self.b_name = self.buttons(("Measure (M)", self.measure), ("Name (N)", self.name), None, ("Select (Enter)", self.use), ("Close (Esc)", self.accept))[1]
         self.keys, self.errors, self.until, self.looking = [], [], 0, False
-        self.found = [("internal", "HackerGadgets AIO v2 (internal), 0.1 to 1766 MHz")]
+        self.found = [("internal", "HackerGadgets AIO v2 (internal), 0.1 to 1766 MHz")] if devices.board() else []
         self.show_ppm()
         self.t.setFocus()
 
@@ -284,11 +284,14 @@ class SdrPage(Page):
         e, seen = self.win.engine, self.win.settings.setdefault("sdrs", {})
         now = {}
         for key, label in self.found:
-            name, _, reach = label.partition(", ")
+            name, _, reach = label.rpartition(", ")
             now[key] = name.replace("(internal)", "(built in)"), reach.split(" (serial")[0]
         for key, about in now.items():
             if key != "internal":
                 seen[key] = list(about)
+                old = f"{key.partition(':')[0]}:{devices.split(key)[0]}"           # how 4.3 and before kept it
+                if old != key and seen.get(old, [None])[0] == about[0]:
+                    del seen[old]
         rows, keys = [], []
         for key, about in {**now, **{k: v for k, v in seen.items() if k not in now}}.items():
             used = key == e.source
@@ -323,6 +326,34 @@ class SdrPage(Page):
         self.win.change_source(self.keys[r])
         self.note.setText(self.win.notice)
         self.show_rows()
+
+    def name(self):
+        """Call the picked radio what you like. Many say only what chip is in them."""
+        r = self.t.currentRow()
+        if not 0 <= r < len(self.keys) or self.keys[r] == "internal":
+            self.note.setText("Pick a USB radio in the list first." if len(self.keys) else "Plug a radio in first.")
+            return
+        me, now = devices.radio(self.keys[r]), self.t.item(r, 1).text().replace(" with HF direct sampling", "")
+        text, ok = QInputDialog.getText(self, "Name this radio", "What do you call it? Leave it empty for the name it gives itself.", text=now)
+        if ok:
+            self.call(me, text)
+
+    def call(self, me, text):
+        names, text = self.win.settings.setdefault("sdr_names", {}), " ".join(text.split())[:40]
+        if text:
+            names[me] = text
+        else:
+            names.pop(me, None)
+        devices.NAMES.clear()
+        devices.NAMES.update(names)
+        e, seen = self.win.engine, self.win.settings.setdefault("sdrs", {})
+        for key in [k for k in seen if devices.radio(k) == me]:
+            if text:
+                seen[key][0] = text + (" with HF direct sampling" if key.startswith("rtlhf:") else "")
+        if devices.radio(e.source) == me:
+            e.dev.name = text or e.dev.name
+        self.note.setText(f"It is called {text} now." if text else "It has its own name again.")
+        self.look()
 
     def set_gain(self, how):
         self.win.engine.set_gain(how) if how == "auto" else self.win.engine.set_gain(how, self.win.engine.gain)

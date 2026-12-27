@@ -4,6 +4,7 @@ Every device offers: open, set_freq, set_gain, read, cancel, close, and the fact
 (name, lo_hz, hi_hz, rates, gains, gain_cap). Samples are always handed on as unsigned 8-bit I/Q.
 """
 import ctypes as C
+import shutil
 import threading
 import time
 
@@ -21,9 +22,9 @@ class RtlSdr:
     rates = (1200000, 2400000)
     gain_cap = 402
 
-    def __init__(self, serial=None, force_hf=False):
+    def __init__(self, serial=None, force_hf=False, product=None):
         self.lib = self.library()
-        self.serial, self.force_hf = serial, force_hf
+        self.serial, self.force_hf, self.product = serial, force_hf, product
         self.dev = C.c_void_p()
         self.lock = threading.Lock()
         self.closing = False        # set by cancel(). librtlsdr crashes if it gets a command while it stops streaming
@@ -71,7 +72,10 @@ class RtlSdr:
 
     def _pick(self):
         for i, maker, product, serial in self.found():
-            if (self.serial is None and "AIO" in product) or (self.serial is not None and serial == self.serial):
+            if self.serial is None:
+                if "AIO" in product:
+                    return i, maker, product
+            elif serial == self.serial and self.product in (None, product):     # many dongles share the serial 00000001
                 return i, maker, product
         return None
 
@@ -82,6 +86,7 @@ class RtlSdr:
         self.closing = False
         i, maker, product = got
         self.name, self.internal, self.direct, self.lo_hz = self.describe(maker, product)
+        self.name = NAMES.get(ident(self.serial, product), self.name) if self.serial is not None else self.name
         if self.force_hf and self.lo_hz >= HF_EDGE:
             self.direct, self.lo_hz = True, 100e3
         r = self.lib.rtlsdr_open(C.byref(self.dev), i)
@@ -271,29 +276,79 @@ def usb_has(vid, pid):
     return False
 
 
+NAMES = {}                  # the names you gave your radios: ident -> name. settings.json: sdr_names
+_board = [False]
+
+
+def board():
+    """Does this computer have the AIO v2 board (a uConsole)? Once seen it stays true: its SDR leaves USB while its power is off."""
+    if not _board[0]:
+        try:
+            _board[0] = bool(shutil.which("aiov2_ctl")) or any("AIO" in x[2] for x in RtlSdr.found())
+        except OSError:
+            pass
+    return _board[0]
+
+
+def ident(serial, product):
+    """What tells one RTL-SDR from another: the serial alone doesn't, because many are sold with the same one."""
+    return f"{serial}|{product}"
+
+
+def radio(key):
+    """The part of a source key that names the radio, the same with and without HF: the key of NAMES."""
+    return key.partition(":")[2] if key.startswith("rtl") else key
+
+
+def split(key):
+    """(serial, product or None) of an rtl: or rtlhf: key. Keys from before 4.4 have no product."""
+    serial, bar, product = radio(key).partition("|")
+    return serial, product if bar else None
+
+
+def full_key(key):
+    """An old key (serial only) with the product added, once that radio is plugged in. Other keys are returned as they are."""
+    if key and key.startswith("rtl") and split(key)[1] is None:
+        try:
+            for _, _, product, serial in RtlSdr.found():
+                if serial == split(key)[0] and "AIO" not in product:
+                    return f"{key.partition(':')[0]}:{ident(serial, product)}"
+        except OSError:
+            pass
+    return key
+
+
 def choices():
-    """[(key, label)] for the source picker. The internal SDR is always offered: its power can be switched on."""
-    out = [("internal", "HackerGadgets AIO v2 (internal), 0.1 to 1766 MHz")]
+    """[(key, label)] for the source picker. A uConsole's internal SDR is always offered: its power can be switched on."""
+    out = [("internal", "HackerGadgets AIO v2 (internal), 0.1 to 1766 MHz")] if board() else []
     try:
         for _, maker, product, serial in RtlSdr.found():
             name, internal, _, low = RtlSdr.describe(maker, product)
             if not internal:
-                out.append((f"rtl:{serial}", f"{name}, {low / 1e6:g} to 1766 MHz (serial {serial or 'none'})"))
+                me = ident(serial, product)
+                name = NAMES.get(me, name)
+                out.append((f"rtl:{me}", f"{name}, {low / 1e6:g} to 1766 MHz (serial {serial or 'none'})"))
                 if low >= HF_EDGE and "nesdr" not in name.lower():      # it can't tell us whether HF is wired
-                    out.append((f"rtlhf:{serial}", f"{name} with HF direct sampling, 0.1 to 1766 MHz "
-                                                   f"(serial {serial or 'none'})"))
+                    out.append((f"rtlhf:{me}", f"{name} with HF direct sampling, 0.1 to 1766 MHz "
+                                               f"(serial {serial or 'none'})"))
     except OSError:
         pass
     if usb_has(0x1d50, 0x6089):
-        out.append(("hackrf", "HackRF One, 1 MHz to 6 GHz"))
+        out.append(("hackrf", f"{NAMES.get('hackrf', 'HackRF One')}, 1 MHz to 6 GHz"))
     return out
+
+
+def first():
+    """The key of the first radio on USB, or None."""
+    return next((k for k, _ in choices() if k != "internal"), None)
 
 
 def make(key):
     if key == "hackrf":
-        return HackRf()
-    if key and key.startswith("rtlhf:"):
-        return RtlSdr(key[6:], True)
-    if key and key.startswith("rtl:"):
-        return RtlSdr(key[4:])
+        dev = HackRf()
+        dev.name = NAMES.get("hackrf", dev.name)
+        return dev
+    if key and key.startswith(("rtl:", "rtlhf:")):
+        serial, product = split(key)
+        return RtlSdr(serial, key.startswith("rtlhf:"), product)
     return RtlSdr()

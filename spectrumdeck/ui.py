@@ -1035,6 +1035,7 @@ class MainWindow(QMainWindow):
         self.iss_clock.timeout.connect(self.show_iss)
         self.iss_clock.start(5000)
         self.drawn = 0
+        self.using = engine.source
         self.history, self.taken = history.History(on=settings.get("history", True)), time.time()
         if self.history.on:
             for tab, s in (("APRS", self.sig.aprs), ("LoRa", self.sig.lora)):
@@ -1982,6 +1983,12 @@ class MainWindow(QMainWindow):
         e = self.engine
         self.stop_scan()
         e.set_source(key)
+        self.took_source()
+
+    def took_source(self):
+        """Another SDR is in use: you chose it, or the engine found it."""
+        e = self.engine
+        key = self.using = e.source
         ch.RANGE[:] = [e.dev.lo_hz, e.dev.hi_hz] if key != "internal" else [100e3, 1766e6]
         self.plan = ch.plan_windows(self.chans, e.fs)
         self.plot.reset()
@@ -2405,7 +2412,7 @@ class MainWindow(QMainWindow):
                 self.reload(self.pick.currentText())
                 done(f"Not restored: {e}")
                 return
-            self.settings.update({k: v for k, v in got.items() if k not in ("place", "source", "sdrs", "backup_to", "backup_last")})      # where you are and what is plugged in stay as they are
+            self.settings.update({k: v for k, v in got.items() if k not in ("place", "source", "sdrs", "sdr_names", "gps_port", "backup_to", "backup_last")})      # where you are and what is plugged in stay as they are
             self.reload(self.pick.currentText())
             self.save_settings()
             done("Restored. The lists and comments are back now, and the settings when the app starts again. What you had is the newest backup.")
@@ -2484,6 +2491,8 @@ class MainWindow(QMainWindow):
     def tick(self):
         e = self.engine
         self.protect()
+        if e.source != self.using and e.running:
+            self.took_source()
         last = None
         page = self.sig if self.pages.currentIndex() else self
         plot, fall = page.plot, page.fall

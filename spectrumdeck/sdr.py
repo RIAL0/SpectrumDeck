@@ -20,6 +20,7 @@ BLOCK_AT = {1200000: 51200, 2400000: 102400, 2000000: 81920}    # samples per bl
 class Audio(threading.Thread):
     """Plays mono 48 kHz blocks through PulseAudio/PipeWire. The output is only open while there is something to hear."""
     IDLE = 2            # seconds of silence before it closes
+    STUCK = 5           # seconds after which a call that hasn't come back means the sound system hangs
 
     class Spec(C.Structure):
         _fields_ = [("format", C.c_int), ("rate", C.c_uint32), ("channels", C.c_uint8)]
@@ -31,6 +32,12 @@ class Audio(threading.Thread):
         super().__init__(daemon=True, name="audio")
         self.q, self.ev, self.alive, self.error = deque(), threading.Event(), True, ""
         self.muted = False                  # the mute button: let the output go at once
+        self.calling = 0                    # since when it waits for the sound system, or 0
+
+    def problem(self):
+        """What is wrong with the sound, or "". A sound adapter unplugged while it plays can leave the sound system hanging, and then nothing comes back at all."""
+        since = self.calling
+        return "The sound system doesn't answer" if since and time.monotonic() - since > self.STUCK else self.error
 
     def push(self, block):
         if len(self.q) < 6:                 # full queue: drop, so latency can't grow
@@ -42,8 +49,10 @@ class Audio(threading.Thread):
         none = 0xFFFFFFFF
         attr = self.Attr(none, int(AUDIO_RATE * 2 * 0.16), none, none, none)
         err = C.c_int()
+        self.calling = time.monotonic()
         h = lib.pa_simple_new(None, b"SpectrumDeck", 1, None, b"Receiver", C.byref(spec), None, C.byref(attr),
                               C.byref(err))
+        self.calling = 0
         self.error = "" if h else f"No audio output (PulseAudio error {err.value})"
         return h
 
@@ -75,11 +84,30 @@ class Audio(threading.Thread):
                     time.sleep(2)
                     self.q.clear()
                     continue
-            if lib.pa_simple_write(h, b, len(b), None) < 0:
+            self.calling = time.monotonic()
+            bad = lib.pa_simple_write(h, b, len(b), None) < 0
+            self.calling = 0
+            if bad:
                 lib.pa_simple_free(h)
                 h = None
         if h:
             lib.pa_simple_free(h)
+
+
+def restart_sound():
+    """Start this user's sound system again. Returns "" or what went wrong. It needs no password, and other programs get their sound back too."""
+    def run(*cmd):
+        return subprocess.run(cmd, timeout=20, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    try:
+        for units in (("wireplumber", "pipewire-media-session", "pipewire", "pipewire-pulse"), ("pulseaudio",)):
+            here = [u for u in units if run("systemctl", "--user", "cat", f"{u}.service")]
+            if here:
+                return "" if run("systemctl", "--user", "restart", *here) else "The sound system could not be restarted"
+    except subprocess.TimeoutExpired:
+        return "The sound system did not restart in time"
+    except OSError:
+        pass
+    return "This computer's sound system can't be restarted from here"
 
 
 def set_rail(name, on):
@@ -139,6 +167,7 @@ class Engine(threading.Thread):
         self.audio = Audio()
         self.source, self.dev = source, None
         self._new_device()
+        self.had, self.missing = False, 0   # has a radio been open, and how often in a row the chosen one wasn't there
         self.radio_on = True                # the on/off button
         self.used_rail = self.muted = False
         self.away = False                   # the Int.Rdo tab plays another receiver's sound
@@ -410,10 +439,29 @@ class Engine(threading.Thread):
         if self.rail_was_on is False and self.radio_on:
             sdr_rail(False)                 # leave the rail as it was found
 
+    def _find_radio(self):
+        """On a computer without the AIO v2 board: when the chosen radio isn't there, take the one that is."""
+        key = devices.full_key(self.source)
+        if key != self.source:                  # from before 4.4
+            self.source, self.dev.product = key, devices.split(key)[1]
+        if devices.board() or self.dev.present():
+            self.missing = 0
+            return
+        self.missing += 1
+        if self.had and self.missing < 3:       # a loose plug: give it a moment to come back
+            return
+        key = devices.first()
+        if key and key != self.source:
+            self.set_source(key)
+            self.missing = 0
+        elif not key:
+            raise SdrError("No SDR found. Plug one into a USB socket and it starts by itself.")
+
     def _session(self):
+        self._find_radio()
         dev = self.dev
         if self.source != "internal" and not dev.present():
-            raise SdrError("The chosen SDR is not plugged in. Connect it, or pick another with Source.")
+            raise SdrError("The chosen SDR is not plugged in. Connect it, or pick another in Setup.")
         if self.source == "internal" and self.rail_was_on is None:
             self.rail_was_on = dev.present()
         if self.source == "internal" and not dev.present():
@@ -435,6 +483,7 @@ class Engine(threading.Thread):
         self.bias = False
         dev.open(fs, lo, self.ppm)
         self.used_rail = self.used_rail or dev.internal
+        self.had = True
         channels.RANGE[:] = [dev.lo_hz, dev.hi_hz]
         with self.lock:
             self.blocks.clear()
