@@ -5516,7 +5516,7 @@ class WithoutBoard(unittest.TestCase):
         w = self.make()
         s = w.sig
         with mock.patch.object(s, "begin"), mock.patch.object(s, "halt"):
-            s.back = 100e6, "FM", None
+            s.message, s.sweeping, s.back = "", False, (100e6, "FM", None)
             w.pages.setCurrentIndex(1)
             for i, place in ((6, True), (3, True), (8, True), (10, False), (9, False)):
                 s.select(i)
@@ -5567,7 +5567,7 @@ class WithoutBoard(unittest.TestCase):
         s = w.sig
         w.show()
         with mock.patch.object(s, "begin"), mock.patch.object(s, "halt"):
-            s.message, s.back = "", (100e6, "FM", None)
+            s.message, s.sweeping, s.back = "", False, (100e6, "FM", None)
             w.pages.setCurrentIndex(1)
             for wide in (1024, 900, 1280):
                 w.resize(wide, 600)
@@ -5619,7 +5619,7 @@ class WithoutBoard(unittest.TestCase):
         s = w.sig
         self.serial = [("/dev/serial/by-id/x", "CP2102 (ttyUSB0)", False)]
         with mock.patch.object(s, "begin"), mock.patch.object(s, "halt"), mock.patch("os.path.exists", lambda p: False):
-            s.back = 100e6, "FM", None
+            s.message, s.sweeping, s.back = "", False, (100e6, "FM", None)
             w.pages.setCurrentIndex(1)
             s.select(9)
             self.assertEqual([s.opts.itemText(i) for i in range(s.opts.count())], ["Find the GPS by itself", "CP2102 (ttyUSB0)"])
