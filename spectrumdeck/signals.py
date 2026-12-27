@@ -139,8 +139,11 @@ class Wifi(Source):
         self.seen, self.radios, self.heard = {}, [], {}         # heard: hidden names that monitor mode picked up
 
     def use(self, radios):
+        """Scan with these. What the others heard goes."""
         with self.lock:
-            self.radios, self.seen = list(radios), {}
+            self.radios = list(radios)
+            self.seen = {k: v for k, v in self.seen.items() if k[0] in dict(self.radios).values()}
+            self.changed += 1
 
     def run(self):
         if not shutil.which("nmcli"):
@@ -224,6 +227,7 @@ class Monitor(Source):
         super().__init__()
         self.radios, self.data, self.helper = [], {"ap": {}, "sta": {}, "frames": {}}, None
         self.capture = {}                       # how the capture file is doing, from the helper
+        self.using = None, ""                   # (interface, label) of the adapter that listens
         self.heard, self.names, self.rate, self.last, self.held = {}, {}, 0.0, (0.0, 0), 0   # heard: names of networks that hide them
 
     def choose(self, found, wanted=None):
@@ -239,11 +243,12 @@ class Monitor(Source):
         if not self.radios:
             raise RuntimeError("monitor mode needs a USB Wi-Fi adapter. Plug one in, or switch the AC1200's USB power on in the AIO v2 app")
         radio, label = next((r for r in self.radios if not self.connected(r[0])), (None, ""))
+        self.using = radio, label
         if not radio:
             raise RuntimeError("the USB Wi-Fi adapter is carrying your network connection. Disconnect it first, then try again")
         helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monitor.py")
         root = ["sudo", "-n"] if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0 else ["pkexec"]
-        self.note = "Switching to monitor mode"
+        self.note = f"Switching the {label} to monitor mode"
         self.capture = {}
         self.data, self.last, self.rate, self.held = {"ap": {}, "sta": {}, "frames": {}}, (0.0, 0), 0.0, 0
         p = subprocess.Popen([*root, "/usr/bin/python3", helper, radio], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -275,7 +280,7 @@ class Monitor(Source):
             self.heard.update({k: v["ssid"] for k, v in d["ap"].items() if v.get("told") and v.get("ssid")})
             self.names = {**self.heard, **{k: v["ssid"] for k, v in d["ap"].items() if v.get("ssid")}}
             hid = [k for k, v in d["ap"].items() if not self.names.get(k)]
-            self.note = (f"Monitor mode is on. {self.where()}. {len(hid)} networks hide their name. A name appears when a device joins while "
+            self.note = (f"Monitor mode is on, using the {self.using[1] or 'USB adapter'}. {len(hid)} networks hide their name. A name appears when a device joins while "
                          "this is listening. Click a network to stay on its channel")
             self.changed += 1
 

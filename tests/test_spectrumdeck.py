@@ -5673,6 +5673,102 @@ class WithoutBoard(unittest.TestCase):
             s.look_for_ports()
             self.assertTrue(s.opts.isHidden())
 
+    def test_an_adapter_plugged_in_later(self):
+        """The Wi-Fi and Bluetooth tabs notice it by themselves, keep your choice, and leave monitor mode alone."""
+        s, inside, usb = self.make().sig, ("wlan0", "Built-in"), ("wlan1", "AC1200")
+        self.w.pages.setCurrentIndex(1)
+        s.back = 100e6, "FM", None
+        for tab, name, src in ((0, "wifi_adapters", s.wifi), (1, "bluetooth_adapters", s.bt)):
+            here, runs = [[inside]], []
+
+            def run(src=src, runs=runs):
+                runs.append(list(src.radios))
+                src.halt.wait()
+
+            def look(times=2):
+                for _ in range(times):
+                    s.ported = 0
+                    s.tick()
+            listed = lambda: [s.opts.itemText(i) for i in range(s.opts.count())]
+            with mock.patch.object(signals, name, lambda: list(here[0])), mock.patch.object(src, "run", run):
+                s.select(tab)
+                look()
+                self.assertTrue(s.opts.isHidden())
+                here[0] = [inside, ("wlan9", "USB adapter")]        # its name for a moment, before the system renames it
+                look(1)
+                here[0] = [inside, usb]
+                look(1)
+                self.assertEqual(src.radios, [inside])
+                look(1)
+                self.assertEqual((listed(), s.opts.currentIndex(), src.radios, s.message), (["Both adapters together", "Built-in only", "AC1200 only"], 0, [inside, usb], "Plugged in: AC1200"))
+                self.assertFalse(s.opts.isHidden())
+                s.opts.setCurrentIndex(2)
+                s.option()
+                self.assertEqual(src.radios, [usb])
+                here[0] = [inside]
+                look()
+                self.assertEqual((src.radios, s.message, s.opts.isHidden()), ([inside], "Unplugged: AC1200", True))
+                here[0] = [inside, usb]
+                look()
+                self.assertEqual((s.opts.currentText(), src.radios), ("AC1200 only", [usb]))      # as it was picked before
+                s.halt()
+                here[0] = [inside]
+                look()
+                self.assertEqual((s.src, src.running, s.opts.isHidden()), (None, False, True))    # stopped by hand: it stays off
+                s.begin()
+                self.assertEqual(src.radios, [inside])
+                if tab == 0:
+                    with mock.patch.object(s.monitor, "run", lambda: s.monitor.halt.wait()):
+                        here[0] = [inside, usb]
+                        s.b_mon.click()
+                        self.assertEqual(s.monitor.radios, [usb])
+                        s.monitor.using = usb
+                        s.monitor.take({"ap": {}, "sta": {}, "frames": {}})
+                        self.assertIn("using the AC1200", s.monitor.note)
+                        here[0] = [inside]                          # the system hides it while it listens
+                        look()
+                        self.assertIs(s.src, s.monitor)
+                        here[0] = [inside, usb]
+                        s.b_mon.click()
+                        look()
+                        self.assertEqual(len(listed()), 3)
+                here[0] = []
+                s.select(tab)
+                src.stop()
+                src.failed = True                                   # none at the start
+                here[0] = [usb]
+                look()
+                self.assertEqual((src.radios, src.running), ([usb], True))
+                s.halt()
+
+    def test_monitor_mode_shows_its_adapter(self):
+        """The grey list says which one listens, and goes back to your choice afterwards."""
+        s, inside, usb = self.make().sig, ("wlan0", "Built-in"), ("wlan1", "AC1200")
+        self.w.pages.setCurrentIndex(1)
+        s.back = 100e6, "FM", None
+        with mock.patch.object(signals, "wifi_adapters", lambda: [inside, usb]), mock.patch.object(s.wifi, "run", lambda: s.wifi.halt.wait()), \
+                mock.patch.object(s.monitor, "run", lambda: s.monitor.halt.wait()):
+            s.select(0)
+            for k, back in ((0, "Both adapters together"), (1, "Built-in only"), (2, "AC1200 only")):
+                s.opts.setCurrentIndex(k)
+                s.monitor.using = None, ""
+                s.b_mon.click()
+                s.monitor.using = usb
+                s.tick()
+                self.assertEqual((s.opts.currentText(), s.opts.isEnabled()), ("AC1200 only", False))
+                s.b_mon.click()
+                s.tick()
+                self.assertEqual((s.opts.currentText(), s.opts.isEnabled(), len(s.wifi.radios)), (back, True, 1 if k else 2))
+
+    def test_what_the_other_adapter_heard_stays(self):
+        w = signals.Wifi()
+        w.use([("wlan0", "Built-in")])
+        w.parse("Home:AA\\:BB\\:CC\\:DD\\:EE\\:FF:6:2437 MHz:20 MHz:70:WPA2")
+        w.use([("wlan0", "Built-in"), ("wlan1", "AC1200")])
+        self.assertEqual(len(w.keys()), 1)
+        w.use([("wlan1", "AC1200")])
+        self.assertEqual(w.keys(), [])
+
     def test_usb_ports_from_the_system(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
