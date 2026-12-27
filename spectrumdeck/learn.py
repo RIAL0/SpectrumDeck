@@ -478,6 +478,15 @@ def quarter(mhz):
     return f"{m * 100:.1f} cm" if m < 0.1 else f"{m * 100:.0f} cm" if m < 2 else f"{m:.1f} m"
 
 
+def best_antenna(mhz, space=False):
+    """The antenna to use for a frequency, in a few words, as the Antennas page has it. space: it comes from a satellite."""
+    if mhz < 30:
+        return "Long wire, 10 m +"
+    if 137 <= mhz < 138:                                        # weather satellites
+        return f"Flat V, 2 x {quarter(mhz)}"
+    return f"Whip {quarter(mhz)}, {'sideways' if space else 'upright'}"
+
+
 class AntennasPage(Page):
     ENTER = True
 
@@ -506,7 +515,7 @@ class AntennasPage(Page):
 
     def look(self):
         e = self.win.engine
-        self.now.setText(f"For the frequency on Main now, {e.freq / 1e6:.4g} MHz: <b>{quarter(e.freq / 1e6)}</b>")
+        self.now.setText(f"For the frequency on Main now, {e.freq / 1e6:.4g} MHz: <b>{best_antenna(e.freq / 1e6, self.win.from_space())}</b>")
 
     def one(self):
         return ANTENNAS[max(0, min(self.t.currentRow(), len(ANTENNAS) - 1))]

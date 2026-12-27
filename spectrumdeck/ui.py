@@ -662,7 +662,8 @@ class Instruments(QWidget):
             p.setPen(QColor(DIM))
             p.drawText(QRectF(inner.left(), y, inner.width(), step), k)
             left = p.fontMetrics().horizontalAdvance(k) + 10
-            p.setPen(QColor(TEXT))
+            v, colour = v if isinstance(v, tuple) else (v, TEXT)
+            p.setPen(QColor(colour))
             p.drawText(QRectF(inner.left(), y, inner.width(), step), Qt.AlignmentFlag.AlignRight,
                        p.fontMetrics().elidedText(v, Qt.TextElideMode.ElideRight, int(inner.width() - left)))
             y += step
@@ -2189,11 +2190,26 @@ class MainWindow(QMainWindow):
             shown.append(f"{what} <span style='color:{TEXT}'>{value}</span>")
         self.info_l.setText("&nbsp;&nbsp; ".join(shown))
 
+    def from_space(self):
+        """The tuned frequency is a satellite's."""
+        h = self.tuned_known()
+        return h is not None and h.sat is not None
+
+    def weather_words(self, f):
+        """(words, colour): what the weather here does to this frequency."""
+        air = self.alerts.air_here()
+        if not air:
+            return "Not known" if self.sig.place() else "Needs your position", DIM
+        words, how = space.for_channel(air, f / 1e6, self.from_space() or 137e6 <= f < 138e6, self.watch_sky.sun)
+        return words, {1: GREEN, 0: TEXT, -1: RED}[how]
+
     def channel_facts(self):
-        """(title, [(label, value)]) for the info box: what isn't already beside the frequency."""
+        """(title, [(label, value or (value, colour))]) for the info box: what isn't already beside the frequency."""
+        from .learn import best_antenna
         e, c = self.engine, self.chan()
         f = e.freq
-        rows = []
+        rows = [("Weather now", self.weather_words(f)), ("Best antenna", best_antenna(f / 1e6, self.from_space())),
+                *([("Following", f"{e.shift / 1e3:+.1f} kHz of drift")] if e.follow else [])]
         h = self.heard.get(f)
         if h:
             ago = int(time.time() - h["t"])
@@ -2209,10 +2225,8 @@ class MainWindow(QMainWindow):
                                          ("Radio transmits", f"{c.tx / 1e6:.4f} ({(c.tx - c.freq) / 1e6:+.3f})" if c.tx else "")) if v]
         wave = 299.792458e6 / f
         rows += [("Wavelength", f"{wave:.2f} m" if wave < 100 else f"{wave:.0f} m"),
-                 ("1/4 wave antenna", f"{wave / 4 * 95:.0f} cm" if wave < 8 else f"{wave / 4 * 0.95:.1f} m"),
-                 *([("Following", f"{e.shift / 1e3:+.1f} kHz of drift")] if e.follow else []),
                  ("SDR", e.dev.name if e.source != "internal" else "HackerGadgets AIO v2"),
-                 ("SDR centre", f"{e.lo / 1e6:.4f} MHz"), ("SDR sees", f"{e.fs / 1e6:g} MHz at once"), ("Lost blocks", str(e.dropped))]
+                 ("SDR sees", f"{(e.lo - e.fs / 2) / 1e6:.2f} to {(e.lo + e.fs / 2) / 1e6:.2f} MHz"), ("Lost blocks", str(e.dropped))]
         return "Reception", rows
 
     def start_fm(self):

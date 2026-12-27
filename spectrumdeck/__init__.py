@@ -1,2 +1,2 @@
 """SpectrumDeck: preset-channel receiver for the uConsole, with an RTL-SDR or a HackRF One."""
-__version__ = "4.1"
+__version__ = "4.2"

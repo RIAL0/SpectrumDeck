@@ -137,16 +137,46 @@ def read_weather(raw):
                 trend=c["pressure_msl"] - before if before is not None else 0.0, storm=c["weather_code"] >= 95, storm_soon=any(x >= 95 for x in codes))
 
 
+def ducting(w):
+    """Warm air on top of cooler air carries VHF and UHF further."""
+    return w["lid"] >= 1.5 or w["lid"] >= 0.4 and w["press"] >= 1016
+
+
+def stormy(sun):
+    return bool(sun) and ((sun.get("kp_now") or 0) >= 5 or flare(sun.get("flare", "")) >= 1e-5)
+
+
+def for_channel(w, mhz, sat=False, sun=None):
+    """(words, 1 good, 0 as usual or -1 poor): the weather w for one frequency, as the Weather page has it. sat: it comes from a satellite."""
+    if mhz < 30:
+        if w["storm"] or w["storm_soon"]:
+            return "Poor, lightning noise", -1
+        return ("Poor, the sun is stormy", -1) if stormy(sun) else ("Good, no lightning near", 1)
+    if w["storm"]:
+        return "Storm, unplug antenna", -1
+    if w["storm_soon"]:
+        return "Storms on the way", -1
+    if sat:
+        return ("Fine, but it's raining", 0) if w["rain"] >= 1 else ("Fine, but windy", 0) if w["gust"] >= 45 else ("Good, dry and calm", 1)
+    if mhz > 2000 and w["rain"] >= 4:
+        return "Weaker, heavy rain", -1
+    if ducting(w):
+        return "Good, reaches further", 1
+    if w["press"] >= 1022 and w["wind"] < 20:
+        return "Good, a bit further", 1
+    return "Usual distances", 0
+
+
 def verdict(w, sun=None):
     """(good for now, not good for now): [(what, why)], from the weather w and, when known, the sun."""
     good, bad = [], []
-    ducts = w["lid"] >= 1.5 or w["lid"] >= 0.4 and w["press"] >= 1016
+    ducts = ducting(w)
     if w["storm"] or w["storm_soon"]:
         bad.append(("Any antenna outside", "Thunderstorms now. Unplug it and stay inside" if w["storm"] else "Thunderstorms in the next hours. Unplug it before they come"))
         bad.append(("Shortwave and AM radio", "Lightning crackles through them, even from far away"))
-    elif not sun or (sun.get("kp_now") or 0) < 5 and flare(sun.get("flare", "")) < 1e-5:
+    elif not stormy(sun):
         good.append(("Shortwave and AM radio", "No thunderstorms here, so little crackle" + ("" if not w["day"] else ". The lower bands get better after dark")))
-    if sun and ((sun.get("kp_now") or 0) >= 5 or flare(sun.get("flare", "")) >= 1e-5):
+    if stormy(sun):
         bad.append(("Shortwave over long distances", "The sun is stormy. See the Solar page"))
     if ducts:
         good.append(("Far away VHF and UHF: FM, repeaters, ships", "Warmer air lies on top of cooler air. Signals can follow it for hundreds of km"))

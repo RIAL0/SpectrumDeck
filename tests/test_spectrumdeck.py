@@ -2720,6 +2720,14 @@ class Sky(unittest.TestCase):
                 self.assertTrue(all(a and b for a, b in side))
                 self.assertEqual(len({a for a, _ in side}), len(side))              # nothing twice
 
+    def test_weather_for_one_channel(self):
+        from spectrumdeck import space
+        how = lambda mhz, sat=False, sun=None, **k: space.for_channel(self.weather(**k), mhz, sat, sun)[1]
+        self.assertEqual((how(104.3), how(104.3, lid=2.0), how(120.5, press=1025), how(477, lid=0.5, press=1010)), (0, 1, 1, 0))
+        self.assertEqual((how(7.1), how(7.1, storm_soon=True), how(7.1, sun={"kp_now": 6}), how(104.3, sun={"kp_now": 6})), (1, -1, -1, 0))
+        self.assertEqual((how(137.9, True), how(137.9, True, rain=3), how(137.9, True, gust=60), how(137.9, True, storm=True)), (1, 0, 0, -1))
+        self.assertEqual((how(2400, rain=5), how(477, rain=5)), (-1, 0))
+
     def test_the_nearest_city_is_all_that_is_asked_for(self):
         from spectrumdeck import space
         self.assertEqual(space.nearest((-33.9, 151.0))[0], "Sydney")
@@ -3114,6 +3122,46 @@ class Window(unittest.TestCase):
             press(K.Key_Left)
             self.assertIs(b.focusWidget(), b.now.find)                          # a line of text keeps its own arrows
         w.hide()
+
+    def test_best_antenna_beside_the_channel(self):
+        """The line on Main agrees with the Antennas page."""
+        from spectrumdeck import learn
+        for mhz, space, want in ((104.3, False, "Whip 68 cm, upright"), (1090, False, "Whip 6.5 cm, upright"), (437.55, True, "Whip 16 cm, sideways"),
+                                 (137.9, True, "Flat V, 2 x 52 cm"), (9.6, False, "Long wire, 10 m +"), (0.774, False, "Long wire, 10 m +")):
+            self.assertEqual(learn.best_antenna(mhz, space), want)
+        for name, mhz, _, kind, *_ in learn.ANTENNAS:
+            words = learn.best_antenna(mhz)
+            self.assertTrue(words.startswith({"whip": "Whip", "vee": "Flat V", "wire": "Long wire"}[kind]), name)
+            self.assertTrue(kind == "wire" or learn.quarter(mhz) in words, name)
+        w = self.w
+        w.tune_free(437.55e6, "FM")
+        self.assertEqual(dict(w.channel_facts()[1])["Best antenna"], "Whip 16 cm, sideways")
+        w.tune_free(9.6e6, "AM")
+        self.assertEqual(dict(w.channel_facts()[1])["Best antenna"], "Long wire, 10 m +")
+
+    def test_weather_beside_the_channel(self):
+        from spectrumdeck import space, theme
+        w = self.w
+        words = lambda: dict(w.channel_facts()[1])["Weather now"]
+        air = dict(at=time.time(), temp=20, damp=50, press=1012, rain=0, code=1, cloud=20, wind=10, gust=15, way="N", day=True, words="Clear", lid=2.0, trend=0, storm=False, storm_soon=False)
+        w.tune_free(104.3e6, "WFM")
+        w.sig.place = lambda *a: None
+        self.assertEqual(words()[0], "Needs your position")
+        w.sig.place = lambda *a: (-33.9, 151.0)
+        self.assertEqual(words()[0], "Not known")
+        w.watch_sky.place, w.watch_sky.air = space.city("Sydney"), air
+        self.assertEqual(words(), ("Good, reaches further", theme.GREEN))
+        self.assertEqual([k for k, _ in w.channel_facts()[1]][:2], ["Weather now", "Best antenna"])
+        w.watch_sky.place = space.city("Lisbon")                    # a page looks at another city: that isn't the weather here
+        self.assertEqual(words()[0], "Not known")
+        w.watch_sky.place = space.city("Sydney")
+        air["at"] -= 4 * 3600
+        self.assertEqual(words()[0], "Not known")
+        w.settings["alerts"] = dict.fromkeys(("sun", "far", "storm"), 0)
+        with mock.patch.object(w.watch_sky, "want") as want:        # Main asks for the nearest city's, also with the alerts off
+            w.go_tab(None)
+            w.alerts.sky(time.time())
+            want.assert_called_once_with(space.city("Sydney"))
 
     def test_another_place_and_back(self):
         from spectrumdeck import space

@@ -163,10 +163,15 @@ class Alerts:
         p = self.win.sig.place()
         return space.nearest(p) if p else None
 
+    def air_here(self, t=None):
+        """The weather at the nearest city, or None when it isn't known or old."""
+        w, here = self.watch, self.place()
+        return w.air if w.air and here and w.place and w.place[0] == here[0] and (t or time.time()) - w.air["at"] < 3 * 3600 else None
+
     def sky(self, t):
         w, out = self.watch, []
         sun, far, storm = (self.value(k) for k in ("sun", "far", "storm"))
-        here = self.place() if far or storm else None
+        here = self.place() if far or storm or self.win.pages.currentIndex() == 0 else None         # Main shows it for the channel
         if not sun and not here:
             return out
         if w.place is None or here is None or w.place[0] == here[0]:        # a page may be looking at another city

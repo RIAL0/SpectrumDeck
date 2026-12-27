@@ -110,7 +110,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 | Setup | `Shift+S` opens one window for the rest: the SDR, alerts, lists, files, logbook, propagation, antennas, a radio guide, colours, system readings and backups. See [Setup](#setup) |
 | Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
 | Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise. The droop an RTL-SDR's own filter causes at both edges is evened out in the picture; readings are not changed |
-| Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box with how often, how long and how well the channel was heard, the antenna length for it, and what the SDR is doing. Mode, band and step are beside the frequency |
+| Meters | Signal above noise, frequency error, deviation or AM depth, CTCSS tone, converter load, audio scope, and a box with whether the weather helps this frequency, the best antenna for it, how often, how long and how well the channel was heard, and what the SDR is doing. Mode, band and step are beside the frequency |
 | Scanner | Measures all the channels in one span at once, stops on a signal, moves on 2 s after it drops (6 s on broadcast stations). Next moves on now, Skip leaves the channel out until the scan restarts |
 | Recording | What you hear (WAV, one file per channel, silence left out), or the raw signal (SigMF, about 140 MB a minute). Stops with 2 GB of disk left |
 | Internet radio | The Int.Rdo tab (`` ` ``) needs no SDR: shared KiwiSDR and OpenWebRX receivers that you tune yourself, and ordinary stations by country or name |
@@ -458,7 +458,7 @@ Press `Shift+S`, or the Setup button. The pages are on the left: `Up` and `Down`
 
 ![Propagation in Setup, for Sydney with made-up numbers](screenshot-propagation.png)
 
-- **Internet.** Solar numbers come from [NOAA](https://www.swpc.noaa.gov) and the weather from [Open-Meteo](https://open-meteo.com) (CC BY 4.0). The app asks for the weather of the listed city nearest to you, not of your exact position. Without internet, the rest works as before. The thunderstorm and solar alerts are on at first, so it asks about every 30 minutes; switch them off in Alerts to stop that.
+- **Internet.** Solar numbers come from [NOAA](https://www.swpc.noaa.gov) and the weather from [Open-Meteo](https://open-meteo.com) (CC BY 4.0). The app asks for the weather of the listed city nearest to you, not of your exact position. Without internet, the rest works as before. It asks at most every 30 minutes, for the weather line on Main and for the thunderstorm and solar alerts.
 - **Propagation is an estimate** from the sun's height and today's solar numbers, not a measurement.
 - **A favourite becomes active** only works while the channel is in the part of the band on screen, or while scanning.
 - **Backups** can show where you have been and the names of other people's devices, so keep them private.
