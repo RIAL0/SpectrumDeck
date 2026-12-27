@@ -6396,6 +6396,24 @@ class Lists(unittest.TestCase):
 
 
 
+class WifiScanRefused(unittest.TestCase):
+    def test_it_says_the_list_is_old(self):
+        line = "org.freedesktop.NetworkManager.wifi.scan:"
+        answers = {line + "yes\n": True, "x:no\n" + line + "no\n": False, line + "auth\n": False, "": True, "x:no\n": True}
+        for out, may in answers.items():
+            with mock.patch.object(signals.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out)):
+                self.assertEqual(signals.may_scan(), may, out)
+        with mock.patch.object(signals.subprocess, "run", side_effect=OSError):
+            self.assertTrue(signals.may_scan())
+        w = signals.Wifi()
+        row = r"Made up:02\:AA\:BB\:0C\:0D\:0E:6:2437 MHz:20 MHz:80:WPA2"
+        w.parse(row)
+        self.assertIn("1 access points", w.note)
+        w.old = True
+        w.parse(row)
+        self.assertIn("This list is old", w.note)
+
+
 class OnAMac(unittest.TestCase):
     """The parts of mac.py that only turn one form into another, with made-up networks and devices. They run on any computer."""
 

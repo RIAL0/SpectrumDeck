@@ -135,12 +135,22 @@ def unhide(addr, known):
     return f"(hidden, same box as {kin})" if kin else "(hidden)"
 
 
+def may_scan():
+    """False when Linux refuses to scan for this program, as it does for one that was started over SSH: nmcli then gives its old list and says nothing."""
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "PERMISSION,VALUE", "general", "permissions"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return not re.search(r"^org\.freedesktop\.NetworkManager\.wifi\.scan:(no|auth)\b", out, re.M)
+
+
 class Wifi(Source):
     columns = ("Network", "Channel", "MHz", "Width", "Signal", "Security", "Access point", "Adapter", "Last seen", "Maker", "Speed")
 
     def __init__(self):
         super().__init__()
         self.seen, self.radios, self.heard = {}, [], {}         # heard: hidden names that monitor mode picked up
+        self.old = False                        # Linux refuses to scan, so the list is an old one
 
     def use(self, radios):
         """Scan with these. What the others heard goes."""
@@ -158,6 +168,7 @@ class Wifi(Source):
         if not self.radios:
             raise RuntimeError("no Wi-Fi adapter found")
         while not self.halt.is_set():
+            self.old = not may_scan()
             jobs = [(label, subprocess.Popen(
                 ["nmcli", "-t", "-f", "SSID,BSSID,CHAN,FREQ,BANDWIDTH,SIGNAL,SECURITY,RATE,WPA-FLAGS,RSN-FLAGS,MODE,ACTIVE",
                  "dev", "wifi", "list", "ifname", n,
@@ -216,6 +227,8 @@ class Wifi(Source):
             self.note = f"{len(aps)} access points: {a} on 2.4 GHz, {len(aps) - a} on 5 or 6 GHz"
             if len(self.radios) > 1:
                 self.note += ". " + ", ".join(f"{n} hears {sum(k[0] == n for k in self.seen)}" for _, n in self.radios)
+            if self.old:
+                self.note = "This list is old: Linux doesn't let SpectrumDeck scan, because it wasn't started from this desktop. Close it and open it from the menu"
             self.changed += 1
 
     def networks(self):
