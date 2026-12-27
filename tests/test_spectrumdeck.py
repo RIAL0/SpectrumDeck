@@ -5576,7 +5576,7 @@ class WithoutBoard(unittest.TestCase):
                     for b in (s.b_next, s.b_skip, s.b_rec, s.b_hold):
                         b.setVisible(b is s.b_rec and i == 12)
                     self.app.processEvents()
-                    s.tick()
+                    s.even_buttons()            # as tick() does
                     self.app.processEvents()
                     row = sorted((b for b in s.foot if b.isVisible()), key=lambda b: b.x())
                     self.assertEqual(len({b.width() for b in row}), 1)
