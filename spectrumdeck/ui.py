@@ -1,4 +1,5 @@
 """SpectrumDeck window: channel list, spectrum, waterfall and instruments. Laid out for 1280x720."""
+import html
 import math
 import os
 import threading
@@ -37,7 +38,7 @@ KEYS = {            # what the Keys page of Setup shows
                    ("V", "mute. Recording carries on"), ("F", "full screen")],
     "Setup": [("Shift+S", "Setup, where you last were"), ("O", "SDR"), ("Shift+N", "Alerts"), ("L", "Lists"), ("E", "Lists, edit a channel"), ("C", "Files"), ("Shift+L", "Logbook"), ("Shift+P", "Propagation"),
               ("Shift+A", "Antennas"), ("Shift+R", "Radio guide"), ("Shift+G", "General"), ("Shift+Y", "System"), ("Shift+B", "Backup"), ("?", "Keys"), ("Shift+K", "Links and About"),
-              ("1 to 4", "in Setup: the tabs along the top"), ("Del", "in Setup: remove what is picked")],
+              ("1 to 4", "in Setup: the tabs along the top"), ("Up, Down", "in Setup: the pages on the left, or the list you are in"), ("Right, Left", "in Setup: into the list, and back to the pages"), ("Del", "in Setup: remove what is picked")],
     "Other tabs": [("Up, Down", "pick a row and show its details"), ("Left, Right", "LoRa and Sub-GHz: move along the band"), ("T", "your comment on the picked row"), ("C", "the pick list at the bottom left"),
                    ("O", "stop, start"), ("L", "save the table"), ("Space", "Band sweep, Finder, ACARS, Satellites, Int.Rdo: listen to the picked row"), ("Enter", "Band sweep: details. Int.Rdo: listen or disconnect"),
                    ("N, X", "ATC: move on, skip. Finder: N goes to the next kind of signal"), ("A", "ADS-B: aircraft, or their messages (ACARS)"), ("D, M", "ADS-B: photo and everything known, its route"),
@@ -1141,6 +1142,7 @@ class MainWindow(QMainWindow):
         self.what_l.setToolTip("Click to change the bandwidth (,)")
         self.what_l.mousePressEvent = lambda _: self.open_widths()
         self.info_l.setStyleSheet(f"font-size:14px; color:{DIM}")
+        self.info_l.setTextFormat(Qt.TextFormat.RichText)
         self.name_l.setFixedHeight(25)              # the bar keeps its height whatever the size of the name
         self.what_l.setFixedHeight(18)
         self.info_l.setFixedHeight(18)
@@ -1164,10 +1166,20 @@ class MainWindow(QMainWindow):
         words = QGridLayout()                       # what the channel is, right of the frequency
         words.setHorizontalSpacing(8)
         words.setVerticalSpacing(0)
-        words.addWidget(self.name_l, 0, 0)
+        self.list_l = QLabel()                      # which list the channel is in
+        self.list_l.setStyleSheet(f"font-size:14px; color:{DIM}")
+        self.list_l.setTextFormat(Qt.TextFormat.PlainText)
+        self.list_l.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.list_l.setFixedSize(0, 22)
+        top = QHBoxLayout()
+        top.setSpacing(0)
+        top.addWidget(self.name_l, 1)
+        top.addWidget(self.list_l)
+        words.addLayout(top, 0, 0)
         words.addWidget(self.state_l, 0, 1, 1, 2)
         words.addWidget(self.what_l, 1, 0, 1, 2)    # past the start of the state, up to the star
         words.addWidget(self.info_l, 2, 0, 1, 2)
+        self.autos, self.noise = (0, [], None), None
         words.setColumnStretch(0, 1)
         self.b_star = self.button("", self.star)
         self.b_star.setCheckable(True)
@@ -1899,7 +1911,7 @@ class MainWindow(QMainWindow):
             return
         if page == "Lists":
             self.stop_scan()
-        self.setup = SetupBox(self, page or self.setup_at, part)
+        self.setup = SetupBox(self, page or self.setup_at, part, bool(page))
         try:
             self.setup.exec()
         finally:
@@ -2125,14 +2137,57 @@ class MainWindow(QMainWindow):
         self.history.take(self.sig.sources(), now, all_of_it)
 
     def channel_words(self):
-        """(mode and band, list and note) for the lines beside the frequency."""
+        """(mode and band, note) for the lines beside the frequency."""
         e, c = self.engine, self.chan()
         what = [f"{e.mode}, {ch.width_words(e.bw)}" + ("" if self.freq_l.full else " wide"), ch.BANDS[ch.band_of(e.freq)][0]]
         if not c:
             h = self.tuned_known()
             return "   ".join(what), "Not in this list" + (f". Press B for the {self.sig.TABS[h.tab]} tab" if h and h.tab is not None else "") if h else "Not in this list"
         what.append(f"{c.step / 1e3:g} kHz steps")
-        return "   ".join(what), "   ".join(dict.fromkeys(x for x in (ch.title(c.path) if c.path else c.source, c.comment) if x))
+        return "   ".join(what), c.comment if c.comment != (ch.title(c.path) if c.path else c.source) else ""
+
+    def auto_words(self, fr):
+        """[(what, value)] the app has chosen or measured for this channel, the most useful first. The buttons show the rest."""
+        e = self.engine
+        if not e.radio_on:
+            return []
+        own, out = self.own(e.freq), []
+        out.append(("Input", "HF, no gain") if e.dev.hf else ("Auto gain" if e.gain_mode == "auto" else "Gain", f"{e.gain / 10:.1f} dB"))
+        if e.follow:
+            out.append(("Drift", f"{e.shift / 1e3:+.1f} kHz"))
+        if e.bias:
+            out.append(("Antenna power", "on"))
+        if own.get("sql") is not None:
+            out.append(("Own squelch", f"{own['sql']} dB" if own["sql"] else "off"))
+        if e.width == "auto":
+            out.append(("Width", "fits the signal"))
+        if fr:
+            self.noise = fr["floor"] if self.noise is None or abs(fr["floor"] - self.noise) > 6 else self.noise + (fr["floor"] - self.noise) * 0.3
+            out.append(("Noise", f"{self.noise:.0f} dBFS"))
+        if e.mode == "WFM":
+            out += [("Squelch", "not used"), ("De-emphasis", f"{e.deemph_us:g} µs")]
+        elif e.mode in ("NFM", "FM"):
+            out.append(("Voice filter", "0.3 to 3.2 kHz"))
+        if e.ppm:
+            out.append(("Correction", f"{e.ppm:+g} ppm"))
+        return out
+
+    def show_autos(self, fr, more):
+        """The third line: the note, then what the app does by itself, as many as fit whole."""
+        e = self.engine
+        key = e.freq, e.mode, e.gain, e.gain_mode, e.radio_on, e.bias, e.width, fr is None
+        if time.time() - self.autos[0] > 1 or self.autos[2] != key:             # once a second is easy to read
+            self.autos = time.time(), self.auto_words(fr), key
+        m, room, gap = self.info_l.fontMetrics(), max(40, self.info_l.width()), 14
+        first = sum(m.horizontalAdvance(f"{a} {b}") for a, b in self.autos[1][:1])
+        more = m.elidedText(more, Qt.TextElideMode.ElideRight, room - (first + gap if first else 0))        # the first one always has its place
+        shown, used = [html.escape(more)] if more else [], m.horizontalAdvance(more)
+        for what, value in self.autos[1]:
+            used += m.horizontalAdvance(f"{what} {value}") + (gap if shown else 0)
+            if used > room:
+                break
+            shown.append(f"{what} <span style='color:{TEXT}'>{value}</span>")
+        self.info_l.setText("&nbsp;&nbsp; ".join(shown))
 
     def channel_facts(self):
         """(title, [(label, value)]) for the info box: what isn't already beside the frequency."""
@@ -2466,24 +2521,39 @@ class MainWindow(QMainWindow):
     def cut(label, text):
         label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(40, label.width())))
 
+    def share(self, name, where):
+        """The size of the channel's name. Its list goes beside it: the name shrinks a little for that, and the list's name is cut or left out before it is cut."""
+        m, room = self.list_l.fontMetrics(), self.state_l.x() - self.name_l.x() - 10         # not their widths, which change a moment later
+        need = {n: QFontMetrics(font(n, bold=True)).horizontalAdvance(name) for n in (20, 18, 16)}
+        wide = m.horizontalAdvance(where) + 14 if where else 0
+        size = next((n for n in need if need[n] + wide <= room), None)
+        if size is None:
+            wide = room - need[16]
+            size = 16 if wide >= 80 else next((n for n in need if need[n] <= room), 15)
+            wide = wide if wide >= 80 else 0
+        self.list_l.setText(m.elidedText(where, Qt.TextElideMode.ElideRight, wide - 12) if wide else "")
+        self.list_l.setFixedWidth(wide)
+        return size
+
     def labels(self, fr):
         e = self.engine
         c = self.chans[self.current] if self.current is not None and self.current < len(self.chans) else None
         if self.entry:
             self.freq_l.setText(f"{self.entry}_")
             self.name_l.setText("Enter to tune")
+            self.list_l.setText("")
         else:
             self.freq_l.put(e.freq)
             h = None if c else hints.at(self.yours, e.freq) or hints.at(self.hints, e.freq)
             name = c.name if c else h.name if h else "Not in this list"
-            size = next((n for n in (20, 18, 16) if QFontMetrics(font(n, bold=True)).horizontalAdvance(name) <= self.name_l.width() - 2), 15)
+            size = self.share(name, ch.title(c.path) if c and c.path else c.source if c else "")
             if size != self.name_size:              # a long name gets smaller before it is cut short
                 self.name_size = size
                 self.name_l.setStyleSheet(f"font-size:{size}px; font-weight:bold")
             self.cut(self.name_l, name)
         what, more = self.channel_words()
         self.cut(self.what_l, what)
-        self.cut(self.info_l, more)
+        self.show_autos(fr, "" if more == "Not in this list" and not self.tuned_known() else more)      # the name says so already
         self.b_mode.setText(f"{e.mode} (M)")
         self.b_width.setText(f"BW {'Auto' if e.width == 'auto' else f'{e.bw / 1e3:g}k' if e.bw >= 1000 else f'{e.bw:g}'} (,)")
         self.b_star.setChecked(round(e.freq) in self.favs)

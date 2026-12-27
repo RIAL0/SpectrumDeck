@@ -7,11 +7,11 @@ from dataclasses import replace
 
 from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QKeySequence, QPainter, QShortcut
-from PyQt6.QtWidgets import (QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QStackedWidget, QTextBrowser,
+from PyQt6.QtWidgets import (QAbstractScrollArea, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QStackedWidget, QTextBrowser,
                              QVBoxLayout, QWidget)
 
 from . import __version__, alerts, backup, channels as ch, devices, learn, power, record, sats, system, theme
-from .dialogs import Box, HistoryBox, KeyButton, KeysBox, ListsBox, RecordingsBox, arranged, fill, open_folder, paged, sortable, start, table
+from .dialogs import Box, HistoryBox, KeyButton, KeysBox, ListsBox, RecordingsBox, Table, arranged, fill, open_folder, paged, sortable, start, table
 from .learn import Page
 from .parts import Card, Rows, Seg, Switch, framed, say, veil
 from .theme import AMBER, BG, CYAN, DIM, GREEN, LINE, PANEL, RAISED, RED, TEXT
@@ -27,6 +27,7 @@ class Side(QWidget):
         self.now, self.over, self.spots = "", "", []
         self.setFixedWidth(self.WIDE)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         y = 8
         for group, pages in GROUPS:
             self.spots.append((y, self.HEAD, group, None))
@@ -53,9 +54,18 @@ class Side(QWidget):
         self.over = ""
         self.update()
 
+    def focusInEvent(self, _):
+        self.update()
+
+    def focusOutEvent(self, _):
+        self.update()
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(BG))
+        here = self.window().focusWidget() is self
+        for i, words in enumerate(("Up, Down: page", "Right: into its list") if here else ("Left: back to here",)):
+            say(p, 14, self.height() - 34 + i * 18, words, DIM, 12)
         for y, high, name, key in self.spots:
             if key is None:
                 say(p, 14, y + 18, name, DIM, 12)
@@ -65,6 +75,9 @@ class Side(QWidget):
                 p.fillRect(QRectF(0, y, self.WIDE - 1, high), QColor(RAISED if now else PANEL))
             if now:
                 p.fillRect(QRectF(0, y, 4, high), QColor(AMBER))
+                if here:                                        # the arrows go through these now
+                    p.setPen(QColor(AMBER))
+                    p.drawRect(QRectF(0.5, y + 0.5, self.WIDE - 2, high - 1))
             say(p, 14, y + 19, name, AMBER if now else TEXT, 15)
             say(p, self.WIDE - 9, y + 19, key, AMBER, 12, right=True)
         p.fillRect(QRectF(self.WIDE - 1, 0, 1, self.height()), QColor(LINE))
@@ -73,7 +86,7 @@ class Side(QWidget):
 class SetupBox(QDialog):
     """The window with the tabs. win.setup points at it while it is open."""
 
-    def __init__(self, win, page="SDR", part=None):
+    def __init__(self, win, page="SDR", part=None, go_in=True):
         super().__init__(win)
         self.win, self.pages, self.now = win, {}, None
         self.setWindowTitle("Setup")
@@ -84,7 +97,7 @@ class SetupBox(QDialog):
         h.setContentsMargins(2, 2, 2, 2)
         h.setSpacing(0)
         self.side, self.stack = Side(), QStackedWidget()
-        self.side.picked.connect(self.show_page)
+        self.side.picked.connect(lambda name: self.show_page(name, go_in=False))
         h.addWidget(self.side)
         inner = QVBoxLayout()
         inner.setContentsMargins(16, 12, 16, 12)
@@ -92,10 +105,10 @@ class SetupBox(QDialog):
         h.addLayout(inner, 1)
         for name, (key, _) in PAGES.items():
             QShortcut(QKeySequence(key.replace("⇧", "Shift+")), self, lambda n=name: self.show_page(n))
-        self.show_page(page, part)
+        self.show_page(page, part, go_in)
 
-    def show_page(self, name, part=None):
-        """part: which of the page's own tabs."""
+    def show_page(self, name, part=None, go_in=True):
+        """part: which of the page's own tabs. go_in: the arrows go through the page's list, or else through the pages."""
         if name not in PAGES:
             return
         if self.now and name != self.side.now:
@@ -113,6 +126,42 @@ class SetupBox(QDialog):
         page.refit()
         QTimer.singleShot(0, page.refit)
         self.setWindowTitle(f"Setup: {name}")
+        self.aim(go_in)
+
+    def inner(self):
+        """What the arrows go through on this page, or None."""
+        page = self.now.now if isinstance(self.now, Tabs) else self.now
+        if isinstance(page, learn.SignalsPage):
+            return page
+        return next((w for w in page.findChildren(QAbstractScrollArea) if isinstance(w, (Table, QTextBrowser)) and w.isVisibleTo(page)), None)
+
+    def aim(self, go_in):
+        """Give the arrows to the page's list, or to the pages on the left."""
+        for w in self.now.findChildren(QAbstractScrollArea):
+            w.installEventFilter(self)
+        to = self.inner() if go_in else None
+        if isinstance(to, learn.SignalsPage):
+            to.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        (to or self.side).setFocus()
+        self.side.update()
+
+    def eventFilter(self, w, ev):
+        if ev.type() == ev.Type.KeyPress and ev.key() == Qt.Key.Key_Left and w.window() is self:       # a list would keep it to itself
+            self.aim(False)
+            return True
+        return super().eventFilter(w, ev)
+
+    def keyPressEvent(self, ev):
+        """The arrows that nothing on the page took."""
+        k, names = ev.key(), list(PAGES)
+        if k in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            i = names.index(self.side.now) + (1 if k == Qt.Key.Key_Down else -1)
+            if 0 <= i < len(names):
+                self.show_page(names[i], go_in=False)
+        elif k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self.aim(k == Qt.Key.Key_Right)
+        else:
+            super().keyPressEvent(ev)
 
     def showEvent(self, ev):
         super().showEvent(ev)
@@ -162,6 +211,8 @@ class Tabs(Box):
         self.sub(self.now.under)
         self.now.refit()
         QTimer.singleShot(0, self.now.refit)
+        if self.host and self.host.now is self:
+            self.host.aim(not self.host.side.hasFocus())
 
     def entering(self):
         if self.now is None:

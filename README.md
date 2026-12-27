@@ -106,6 +106,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 | Channel lists | CSV files: CHIRP, a radio CPS export or a plain frequency table, grouped by band. Every channel inside the visible span shows a live level bar |
 | Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, DSB, USB, LSB, CW. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
 | HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
+| Beside the frequency | the channel's name and list, mode, band and tuning step, then what the app does by itself for this channel: the gain in use, the noise level, whether squelch is used, and more when it applies |
 | Setup | `Shift+S` opens one window for the rest: the SDR, alerts, lists, files, logbook, propagation, antennas, a radio guide, colours, system readings and backups. See [Setup](#setup) |
 | Other SDRs | `O` switches to a USB RTL-SDR (Blog V4, V3, NESDR, HackerGadgets mini and so on) or a HackRF One (1 MHz to 6 GHz) |
 | Spectrum and waterfall | 1.2 or 2.4 MHz wide, zoom to 500, 200 or 50 kHz, click to tune, drag to move along the band. Colour follows strength above the noise. The droop an RTL-SDR's own filter causes at both edges is evened out in the picture; readings are not changed |
@@ -436,7 +437,7 @@ The same known frequencies are a list on the left, called "Known frequencies". C
 
 ## Setup
 
-Press `Shift+S`, or the Setup button. The pages are on the left, and the Shift keys work from every tab.
+Press `Shift+S`, or the Setup button. The pages are on the left: `Up` and `Down` go through them, `Right` goes into the page's list, and `Left` comes back. A page's own key goes straight into its list. The Shift keys work from every tab.
 
 | Page | Key | What is in it |
 |---|---|---|
@@ -493,7 +494,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | P | radio on / off |
 | R, Q | record audio, record the raw signal |
 | Shift+S; O, L, C, ? on Main | Setup; its SDR, Lists, Files and Keys pages |
-| Shift+N, L, P, A, R, G, Y, B, K | the other pages of [Setup](#setup), from any tab. In Setup, 1 to 4 are the tabs along the top |
+| Shift+N, L, P, A, R, G, Y, B, K | the other pages of [Setup](#setup), from any tab. In Setup, 1 to 4 are the tabs along the top, and the arrows go through the pages and their lists |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
 | F1 to F12, Esc | the tabs from Wi-Fi to LoRa, back to Main. On the uConsole that is Fn and the number row |
 | `` ` `` | the Int.Rdo tab (there, Enter listens or disconnects, S changes between receivers and stations, / finds one by name, and R records. With a receiver, digits type a frequency, Left / Right tunes, and M and D are mode and band) |

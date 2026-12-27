@@ -3057,6 +3057,64 @@ class Window(unittest.TestCase):
             QTest.keyClick(b.now, K.Key_Escape)
             self.assertFalse(b.isVisible())
 
+    def test_arrows_go_through_the_pages_of_setup(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from spectrumdeck import setup
+        K, w = Qt.Key, self.w
+        w.show()
+        press = lambda k: (QTest.keyClick(b.focusWidget(), k), self.app.processEvents())
+        with mock.patch.object(w.watch_sky, "want", lambda *a, **k: False), mock.patch.object(devices, "choices", lambda: []):
+            b = self.w.setup = setup.SetupBox(w, "SDR", None, False)            # as the Setup button opens it
+            self.addCleanup(lambda: (b.close(), setattr(w, "setup", None)))
+            b.show()
+            b.activateWindow()
+            QTest.qWaitForWindowActive(b)
+            seen = []
+            for _ in range(len(setup.PAGES) + 1):
+                seen.append(b.side.now)
+                self.assertIs(b.focusWidget(), b.side, b.side.now)
+                press(K.Key_Down)
+            self.assertEqual(seen, [*setup.PAGES, "Links and About"])           # every one, also those with a list, and it stops at the end
+            press(K.Key_Up)
+            self.assertEqual(b.side.now, "Keys")
+            b.show_page("Lists", go_in=False)
+            t = b.now.now.t
+            press(K.Key_Right)                                                  # into the list
+            self.assertIs(b.focusWidget(), t)
+            r = t.currentRow()
+            press(K.Key_Down)
+            self.assertEqual((b.side.now, t.currentRow()), ("Lists", r + 1))
+            press(K.Key_2)
+            self.assertIs(b.focusWidget(), b.now.now.t)                         # still in the list, now that of Edit
+            press(K.Key_Left)
+            self.assertIs(b.focusWidget(), b.side)
+            press(K.Key_Down)
+            self.assertEqual(b.side.now, "Files")
+            b.show_page("Logbook")                                              # by its key: straight into the list
+            self.assertIs(b.focusWidget(), b.now.tables[0])
+            b.show_page("Radio guide", "Signal types")
+            press(K.Key_Down)
+            self.assertEqual((b.side.now, b.now.now.at), ("Radio guide", 1))
+            press(K.Key_Left)
+            press(K.Key_Up)
+            self.assertEqual(b.side.now, "Antennas")
+            b.show_page("Keys")
+            press(K.Key_Down)
+            self.assertEqual(b.side.now, "Keys")                                # it scrolls
+            press(K.Key_Left)
+            self.assertIs(b.focusWidget(), b.side)
+            b.show_page("General")                                              # nothing to go through
+            press(K.Key_Right)
+            press(K.Key_Down)
+            self.assertEqual(b.side.now, "System")
+            b.show_page("Files")
+            b.now.find.setFocus()
+            b.now.find.setText("ab")
+            press(K.Key_Left)
+            self.assertIs(b.focusWidget(), b.now.find)                          # a line of text keeps its own arrows
+        w.hide()
+
     def test_another_place_and_back(self):
         from spectrumdeck import space
         w = self.w
@@ -5119,6 +5177,41 @@ class Window(unittest.TestCase):
             b.export()
             self.assertEqual(len(os.listdir(record.folder("Logs"))), 3)     # every export is a new file
         w.history.clear()
+
+    def test_what_the_app_does_by_itself_is_shown(self):
+        import re
+        from dataclasses import replace
+        w = self.w
+        e = w.engine
+        words = lambda: re.sub("<[^>]+>", "", w.info_l.text()).replace("&nbsp;", " ")
+        w.resize(1280, 658)
+        w.show()
+        self.app.processEvents()
+        e.set_gain("auto", 328)
+        w.tune_free(104.3e6, "WFM")
+        w.labels(None)
+        self.assertIn("Auto gain 32.8 dB", words())
+        self.assertIn("Squelch not used", words())
+        e.set_gain("hand", 87)
+        w.labels(None)
+        self.assertRegex(words(), r"(^|  )Gain 8\.7 dB")
+        w.go(0)
+        c = w.chans[0]
+        w.chans[0] = replace(c, comment="<b>A long note</b> " * 30)
+        w.labels(None)
+        self.assertIn("&lt;b&gt;A long", w.info_l.text())       # a note is only text, and it leaves room for the gain
+        self.assertIn("Gain 8.7 dB", words())
+        w.chans[0] = replace(c, name="Short")
+        w.labels(None)
+        self.assertEqual(w.list_l.text(), ch.title(c.path))     # its list, beside the name
+        w.chans[0] = replace(c, name="A very long name of a channel that needs all the room there is " * 3)
+        w.labels(None)
+        self.assertEqual((w.list_l.text(), w.list_l.width()), ("", 0))
+        w.chans[0] = c
+        with mock.patch.object(e, "radio_on", False):
+            w.labels(None)
+            self.assertNotIn("ain", words())
+        e.set_gain("auto", 328)
 
     def test_sorting_in_setup(self):
         """A click on a column's name, and the picked row still stands for the same thing."""
