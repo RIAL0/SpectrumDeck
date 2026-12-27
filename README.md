@@ -489,7 +489,7 @@ Press `Shift+S`, or the Setup button. The pages are on the left: `Up` and `Down`
 - **A favourite becomes active** only works while the channel is in the part of the band on screen, or while scanning.
 - **Backups** can show where you have been and the names of other people's devices, so keep them private.
 
-![Four of the themes: Blue, Green, Black & White and Sunlight](screenshot-themes.png)
+![Four of the themes: Blue, Green, Black & White and Night](screenshot-themes.png)
 
 ## Favourites
 
