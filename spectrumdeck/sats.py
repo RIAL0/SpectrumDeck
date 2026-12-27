@@ -17,7 +17,7 @@ import urllib.request
 import numpy as np
 
 from . import channels as ch
-from . import maps, names
+from . import maps, names, system
 from .signals import Source, clock
 
 FOLDER = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "spectrumdeck", "orbits")
@@ -367,7 +367,7 @@ class Satellites(Source):
         try:
             import sgp4  # noqa: F401
         except ImportError:
-            raise RuntimeError("sgp4 is missing. Install it with: sudo apt install python3-sgp4") from None
+            raise RuntimeError("sgp4 is missing. Install it with: " + system.get("python3-sgp4")) from None
         self.now, self.path, self.track = [], None, None
         mine = self.sums = Helper()
         try:

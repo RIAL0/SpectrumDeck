@@ -285,6 +285,8 @@ class Engine(threading.Thread):
             old, self.lo = self.lo, lo
             if self.running:
                 self.dev.set_freq(lo)
+                if abs(lo - old) > 5e6:
+                    self.auto.fresh()
             # blocks already in flight still hold the old frequency; crossing into or out of HF takes longer
             slow = self.dev.direct and (lo < devices.HF_EDGE) != (old < devices.HF_EDGE)
             self.valid_from = self.count + (9 if slow else 3)
@@ -660,7 +662,7 @@ class Engine(threading.Thread):
             if self.data_only or demod is None:
                 rms = float(db(np.mean(iq.real ** 2 + iq.imag ** 2)))
                 self.hush()
-                self.frames.append({"freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
+                self.frames.append({"gain": self.gain, "freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
                                     "level": rms, "snr": 0.0, "open": False, "clip": clip, "adc": rms, "near": {}, "audio": silent,
                                     "dev": None, "ferr": None, "tone": None})
                 continue
@@ -709,6 +711,6 @@ class Engine(threading.Thread):
                     self._scan_step({i: measure(scan["ch"][i].freq, MODE_BW[scan["ch"][i].mode],
                                                 {"USB": 1, "LSB": -1}.get(scan["ch"][i].mode, 0))[1]
                                      for i in group}, loud)
-            self.frames.append({"freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
+            self.frames.append({"gain": self.gain, "freq": freq, "psd": db(p).astype(np.float32), "lo": lo, "fs": fs, "floor": float(db(floor)),
                                 "level": float(level), "snr": float(snr), "open": opened, "clip": clip, "adc": rms,
                                 "near": near, "audio": audio, "halves": spec.halves and [db(x).astype(np.float32) for x in spec.halves], **info})

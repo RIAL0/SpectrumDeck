@@ -379,17 +379,33 @@ class AutoGain:
         self.gains, self.cap = gains, cap
         self.i = int(np.argmin(np.abs(np.array(gains) - start_db * 10)))
         self.peaks = deque(maxlen=12)
+        self.fresh()
+
+    def fresh(self):
+        """Tuned to another band: forget what was too much on the last one."""
+        self.calm, self.bad, self.wait = 0, len(self.gains), self.FIRST
+
+    FIRST, LONGEST = 48, 7000               # blocks before it tries a gain again that was too much: 2 seconds, four times longer each time, up to 5 minutes
 
     def __call__(self, clip, rms_db):
         """Returns a new gain in tenths of a dB, or None to stay put."""
+        self.calm += 1
         if clip > 2e-3 and self.i > 0:
+            if self.i == self.bad:
+                self.wait = min(self.wait * 4, self.LONGEST)
+            self.bad = min(self.bad, self.i)
             self.i -= 1
+            self.calm = 0
             self.peaks.clear()
             return self.gains[self.i]
         self.peaks.append((clip, rms_db))
         if len(self.peaks) == self.peaks.maxlen and max(r for _, r in self.peaks) < -32 \
-                and not any(c for c, _ in self.peaks) and self.gains[self.i] < self.cap and self.i + 1 < len(self.gains):
+                and not any(c for c, _ in self.peaks) and self.gains[self.i] < self.cap and self.i + 1 < len(self.gains) \
+                and (self.i + 1 < self.bad or self.calm >= self.wait):
+            if self.i >= self.bad:                  # it holds here now
+                self.fresh()
             self.i += 1
+            self.calm = 0
             self.peaks.clear()
             return self.gains[self.i]
         return None

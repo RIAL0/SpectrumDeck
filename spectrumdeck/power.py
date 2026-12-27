@@ -21,11 +21,37 @@ def number(path):
         return float(f.read())
 
 
+_heat = None
+
+
+def heat():
+    """(file with the processor's temperature, where to warn, where the radio goes off). A PC's processor is made to run hot and looks after
+    itself: it is only mentioned at its own limit, and the radio stays on."""
+    global _heat
+    if _heat is None:
+        zones = {}
+        for d in sorted(glob.glob("/sys/class/thermal/thermal_zone*")):
+            zones.setdefault((system.lines(f"{d}/type") or [""])[0], f"{d}/temp")
+        for d in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+            if (system.lines(f"{d}/name") or [""])[0] in ("coretemp", "k10temp", "zenpower") and os.path.exists(f"{d}/temp1_input"):    # Intel, AMD
+                try:
+                    top = number(f"{d}/temp1_crit") / 1000
+                except (OSError, ValueError):
+                    top = 0
+                _heat = f"{d}/temp1_input", top if 80 <= top <= 115 else 95, None
+                break
+        else:
+            _heat = zones.get("cpu-thermal") or zones.get("x86_pkg_temp") or "/sys/class/thermal/thermal_zone0/temp", CPU_WARN, CPU_STOP
+            if "cpu-thermal" not in zones and "x86_pkg_temp" in zones:
+                _heat = _heat[0], 95, None
+    return _heat
+
+
 def read():
     """What can be read now. chip: True, False when the power chip doesn't answer, None when this computer has none."""
     r = {"cpu": None, "board": None, "volts": None, "amps": None, "percent": None, "charging": None, "chip": None}
     try:
-        r["cpu"] = number("/sys/class/thermal/thermal_zone0/temp") / 1000
+        r["cpu"] = number(heat()[0]) / 1000
     except (OSError, ValueError):
         pass
     if not os.path.isdir(BATTERY):
@@ -53,11 +79,14 @@ def judge(r, external, warn=VOLT_WARN):
     rest = volts + INSIDE * max(0, -(r["amps"] or 0))       # the percentage isn't used: it can be tens of percent off
     if r["chip"] is False:
         return 2, "The uConsole's main board has stopped answering. Save your work, shut down, and check that the compute module (CM4 or CM5) sits firmly in its connectors."
-    if cpu >= CPU_STOP or board >= CHIP_STOP:
+    hot, off = heat()[1:]
+    if off and cpu >= off or board >= CHIP_STOP:
         return 2, f"Too hot (processor {cpu:.0f} °C, power chip {board:.0f} °C). Let it cool down before you switch the radio on again."
     if r["charging"] is False and volts <= VOLT_STOP:
         return 2, f"The battery is nearly empty ({volts:.2f} V). Plug in the charger."
-    if cpu >= CPU_WARN or board >= CHIP_WARN:
+    if cpu >= hot or board >= CHIP_WARN:
+        if not r["board"]:
+            return 1, f"Getting hot: processor {cpu:.0f} °C."
         return 1, f"Getting hot: processor {cpu:.0f} °C, power chip {board:.0f} °C."
     if r["charging"] is False and (volts <= warn or rest <= (REST_USB if external else REST_WARN)):
         return 1, f"The battery is low ({volts:.2f} V), whatever percentage it shows. Plug in the charger" + (", or unplug the USB SDR." if external else ".")

@@ -11,7 +11,7 @@ import urllib.request
 
 import numpy as np
 
-from . import __version__
+from . import __version__, system
 from .signals import Source
 from .world import BLOCK, RATE, words
 
@@ -137,7 +137,7 @@ class Stations(Source):
     def run(self):
         halt = self.halt
         if not shutil.which("ffmpeg"):
-            raise OSError("this needs FFmpeg. Install it with: sudo apt install ffmpeg")
+            raise OSError("this needs FFmpeg. Install it with: " + system.get("ffmpeg"))
         while not halt.is_set():
             self.wake.wait(0.5)
             self.wake.clear()

@@ -16,7 +16,7 @@ from collections import OrderedDict, deque
 
 import numpy as np
 
-from . import aprs, kinds, names
+from . import aprs, kinds, names, system
 
 HEARD = 500             # packets kept in a table
 
@@ -533,7 +533,7 @@ class Piped(Packets):
 
     def run(self):
         if not shutil.which(self.tool):
-            raise RuntimeError(f"{self.tool} is not installed (sudo apt install {self.package})")
+            raise RuntimeError(f"{self.tool} is not installed ({system.get(self.package)})")
         self.q, self.ev = deque(maxlen=64), threading.Event()
         p = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL)

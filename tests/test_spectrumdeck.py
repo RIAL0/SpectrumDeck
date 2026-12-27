@@ -1,4 +1,5 @@
 import ctypes as C
+import glob
 import gzip
 import importlib.util
 import io
@@ -326,6 +327,30 @@ class Measures(unittest.TestCase):
         self.assertEqual(g(0.01, -5), 200)
         self.assertIsNone(g(0, -20))
 
+    def test_autogain_does_not_hunt(self):
+        """Bursts of interference that overload one step of gain: it was up and down twice a second, for ever."""
+        g, moves = dsp.AutoGain([0, 100, 200, 300, 400], 20), 0
+        for n in range(8000):                       # about six minutes
+            moves += g(0.01 if g.gains[g.i] >= 300 and n % 5 == 0 else 0, -40) is not None
+        self.assertLessEqual(moves, 12)
+        self.assertGreaterEqual(g.gains[g.i], 200)
+        g.fresh()                                   # tuned to another band: quick again
+        n = 0
+        while g.gains[g.i] < 400:
+            g(0, -40)
+            n += 1
+        self.assertLess(n, 40)
+
+    def test_the_waterfall_stays_even_when_the_gain_changes(self):
+        from spectrumdeck import ui
+        w = mock.Mock(spec=ui.Waterfall, rows=[(1, 2, None)], floor=-60.0, quick=0, img=None, key=None, KEEP=5, view=mock.Mock())
+        w.width.return_value = w.height.return_value = 0
+        w.rows = ui.deque(w.rows, 5)
+        for quick, want in ((0, -59.0), (3, -50.0)):
+            w.floor, w.quick = -60.0, quick
+            ui.Waterfall.feed(w, np.zeros(4), 1, 2, -50.0)
+            self.assertAlmostEqual(w.floor, want)
+
 
 class Scanner(unittest.TestCase):
     """Drives the scan logic with made-up signal levels; no hardware is opened."""
@@ -590,6 +615,7 @@ class Decoders(unittest.TestCase):
         self.assertIn("Nexus", s.rows()[0][1])
         self.assertIn("21.5", s.rows()[0][5])
 
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "cryptography missing")
     def test_meshtastic_packet(self):
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
         frm, pid = 0x1234ABCD, 0x55667788
@@ -3851,7 +3877,7 @@ class Window(unittest.TestCase):
         self.app.processEvents()
         for b in w.tabs.values():
             b.ensurePolished()
-            self.assertLessEqual(b.need() + 2 * b.EDGE, b.width(), b.text())
+            self.assertLessEqual(b.need() + 2 * b.EDGE, b.width() + 8, b.text())        # fonts differ a little, and a name shrinks to fit
         self.assertEqual([b.text() for b in w.tabs.values()][:3] + [w.tabs[2].text()], ["Main (Esc)", "Int.Rdo (`)", "Wi-Fi (F1)", "LoRa (F12)"])
         self.assertEqual(w.tabs[12].text(), "Int.Rdo (`)")
         w.hide()
@@ -5728,7 +5754,14 @@ class Sound(unittest.TestCase):
 class Installer(unittest.TestCase):
     def test_it_never_adds_packages_without_asking(self):
         """With no terminal to ask on, it says what to run, and stops when the app couldn't start."""
-        self.assertIn("sudo apt-get install --no-remove python3-numpy", self.install())
+        out = self.install()
+        self.assertIn("sudo pacman -S --needed python-numpy" if shutil.which("pacman") else "sudo apt-get install --no-remove python3-numpy", out)
+
+    def test_how_to_add_a_program(self):
+        from spectrumdeck import system
+        for have, want in (("apt-get", "sudo apt install rtl-433"), ("pacman", "sudo pacman -S rtl_433")):
+            with mock.patch.object(system.shutil, "which", lambda x: x == have):
+                self.assertEqual(system.get("rtl-433"), want)
 
     def test_on_arch(self):
         """pacman's names. What it doesn't have is named, not fetched."""
@@ -5763,7 +5796,36 @@ class Power(unittest.TestCase):
     def level(self, external="", **k):
         return power.judge(dict(self.OK, **k), external)[0]
 
+    def sensors(self, **files):
+        """A made-up /sys: {folder: {file: words}}."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for where, what in files.items():
+            p = f"{d}/{'thermal' if where.startswith('thermal') else 'hwmon'}/{where}"
+            os.makedirs(p)
+            for name, words in what.items():
+                with open(f"{p}/{name}", "w") as f:
+                    f.write(f"{words}\n")
+        real = glob.glob
+        for x in (mock.patch.object(power, "_heat", None), mock.patch.object(power.glob, "glob", lambda p: real(p.replace("/sys/class", d)))):
+            x.start()
+            self.addCleanup(x.stop)
+
+    def test_the_right_sensor_on_a_laptop(self):
+        """An old MacBook: zone 0 is the battery, and 84 degrees is an ordinary day for its processor."""
+        self.sensors(thermal_zone0={"type": "BAT0", "temp": 38000}, thermal_zone1={"type": "x86_pkg_temp", "temp": 84000},
+                     hwmon0={"name": "BAT0", "temp1_input": 38000}, hwmon3={"name": "coretemp", "temp1_input": 84000, "temp1_crit": 100000})
+        self.assertEqual((power.read()["cpu"], power.heat()[1:]), (84, (100, None)))
+        self.assertEqual([self.level(cpu=c) for c in (84, 99, 100, 104)], [0, 0, 1, 1])
+
+    def test_the_right_sensor_on_a_pi(self):
+        self.sensors(thermal_zone0={"type": "cpu-thermal", "temp": 61000}, hwmon0={"name": "cpu_thermal", "temp1_input": 61000})
+        self.assertEqual((power.read()["cpu"], power.heat()[1:]), (61, (75, 82)))
+
     def test_when_to_warn_and_when_to_stop(self):
+        p = mock.patch.object(power, "_heat", ("", power.CPU_WARN, power.CPU_STOP))
+        p.start()
+        self.addCleanup(p.stop)
         self.assertEqual([self.level(), self.level(cpu=76), self.level(cpu=83), self.level(board=61), self.level(board=71), self.level(chip=False)], [0, 1, 2, 1, 2, 2])
         low = {"charging": False, "volts": 3.44, "amps": -2.0}
         self.assertEqual([self.level(**low), self.level("usb", **low), self.level(charging=False, volts=3.2), self.level(volts=3.2)], [0, 1, 2, 0])

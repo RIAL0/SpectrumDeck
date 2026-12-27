@@ -516,6 +516,7 @@ class Waterfall(Tunable):
         super().__init__(view)
         self.rows, self.img, self.key, self.floor, self.top = deque(maxlen=self.KEEP), None, None, -90.0, 0
         self.speed, self.sums = "normal", None
+        self.gain, self.quick = None, 0         # for so many rows after another gain, the colours follow the noise at once
 
     @staticmethod
     def pack(psd):
@@ -552,7 +553,8 @@ class Waterfall(Tunable):
             self.feed(p, lo, fs, floor)
 
     def feed(self, psd, lo, fs, floor):
-        self.floor += (floor - self.floor) * (1.0 if not self.rows or self.rows[0][0] != lo else 0.1)
+        self.quick = max(0, self.quick - 1)
+        self.floor += (floor - self.floor) * (1.0 if self.quick or not self.rows or self.rows[0][0] != lo else 0.1)
         self.rows.appendleft((lo, fs, self.pack(psd)))
         w, h = self.width(), self.height()
         key = (w, h, self.view.range())
@@ -2577,6 +2579,8 @@ class MainWindow(QMainWindow):
             plot.feed(psd, last["floor"])
             plot.rds = last.get("rds") or morse_line(last.get("morse"))
             halves = last.get("halves")
+            if fall.gain != last.get("gain"):
+                fall.gain, fall.quick = last.get("gain"), 24
             fall.take(psd, last["lo"], last["fs"], last["floor"], halves and [h + self.level[1] for h in halves])
             self.inst.feed(last)
             self.sig.voice_frame(last)

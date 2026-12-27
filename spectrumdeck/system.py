@@ -12,6 +12,15 @@ COLUMNS = ("Time", "Processor %", "SpectrumDeck %", "Processor C", "Power chip C
 KEYS = ("t", "cpu", "own", "hot", "chip", "used", "mine", "read", "write", "volts", "amps", "percent", "lost", "radio")
 
 
+def get(package):
+    """How to add a program, in this computer's own words. package: its name on Debian."""
+    if shutil.which("pacman") and not shutil.which("apt-get"):
+        if package == "python3-sgp4":
+            return "yay -S python-sgp4"             # not in Arch's own packages
+        return "sudo pacman -S " + {"rtl-433": "rtl_433"}.get(package, package.replace("python3-", "python-"))
+    return f"sudo apt install {package}"
+
+
 def lines(path):
     try:
         with open(path) as f:

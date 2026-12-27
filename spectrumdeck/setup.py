@@ -758,7 +758,8 @@ class SystemPage(Page):
         a, b, c, d, f, g = self.cards
         a.put(f"{n(v['cpu'])}%", f"{cores} cores. SpectrumDeck uses {n(v['own'])}%", RED if (v["cpu"] or 0) > 90 else None, col("cpu"), (0, 100))
         hot = v["hot"]
-        b.put(f"{n(hot)} °C", "Slows down from 80 °C" + (f". Power chip {n(v['chip'])} °C" if v["chip"] is not None else ""), None if hot is None else RED if hot >= power.CPU_WARN else None, col("hot"), (30, 85))
+        top, off = power.heat()[1:]
+        b.put(f"{n(hot)} °C", f"Slows down from {80 if off else top:.0f} °C" + (f". Power chip {n(v['chip'])} °C" if v["chip"] is not None else ""), None if hot is None else RED if hot >= top else None, col("hot"), (30, 85 if off else top + 5))
         c.put(f"{n(v['used'] and v['used'] / 1e3, '{:.1f}')} of {n(self.m.total and self.m.total / 1e3)} GB", f"SpectrumDeck uses {n(v['mine'])} MB", None, col("used"), (0, self.m.total or 1))
         w = None if v["volts"] is None or v["amps"] is None else v["volts"] * v["amps"]
         d.put("No battery" if v["volts"] is None else f"{v['volts']:.2f} V, {n(v['percent'])}%", "" if w is None else f"Using {-w:.1f} W" if w < 0 else f"Charging with {w:.1f} W", None, col("volts"), (3.2, 4.2))
