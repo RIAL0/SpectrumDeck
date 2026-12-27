@@ -4,7 +4,7 @@
 
 Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), the Raspberry Pi 5, Linux computers with Debian's or Arch's packages, and the Mac, using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
-**New here? Read the [user guide (PDF, 42 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
+**New here? Read the [user guide (PDF, 43 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
 ## Why SpectrumDeck?
 
@@ -20,6 +20,17 @@ SpectrumDeck starts from the other end: **what do you want to hear?**
 It isn't meant to replace the big SDR programs. It's for spending less time setting up and more time listening.
 
 ![The main screen, with made-up signals](screenshot.png)
+
+## SpectrumDeck Lite, for your pocket
+
+[SpectrumDeck Lite](https://github.com/RIAL0/SpectrumDeckLite) is a separate, smaller app for the M5Stack CardputerZero, a pocket computer with its own keyboard and a small screen, with an RTL-SDR in its USB port. It plays the same kind of channel lists, and has a small spectrum and waterfall, scanning, recordings, planes and satellites on offline maps, APRS, sensors, Wi-Fi, Bluetooth, and LoRa with the Cap LoRa-1262. Like SpectrumDeck, it only receives.
+
+| You have | Use |
+|---|---|
+| A uConsole, a Raspberry Pi 5, a Linux computer or a Mac | SpectrumDeck, on this page |
+| A CardputerZero | [SpectrumDeck Lite](https://github.com/RIAL0/SpectrumDeckLite) |
+
+Only SpectrumDeck has the HackRF One, ships (AIS), ACARS, pictures from satellites, band sweep, the Finder and internet radio.
 
 ## Install
 
