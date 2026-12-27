@@ -103,7 +103,7 @@ Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SD
 
 | Part | Behaviour |
 |---|---|
-| Channel lists | CSV files: CHIRP, a radio CPS export or a plain frequency table, grouped by band. Every channel inside the visible span shows a live level bar |
+| Channel lists | CSV files: CHIRP, a radio CPS export or a plain frequency table, grouped by band. About 17 show at once, one line each: a star to make a favourite, name, frequency, mode, and a thin live level bar for the ones inside the visible span |
 | Receiver | 100 kHz to 1766 MHz with the internal SDR. NFM, FM, WFM (mono), AM, DSB, USB, LSB, CW. The mode comes from the list. FM broadcast is always WFM and 108 to 137 MHz is AM |
 | HF | Below 24 MHz the internal SDR samples the antenna directly (RTL2832U Q input). There is no gain control there, and it needs an HF antenna |
 | Beside the frequency | the channel's name and list, mode, band and tuning step, then what the app does by itself for this channel: the gain in use, the noise level, whether squelch is used, and more when it applies |
@@ -429,7 +429,7 @@ In CW, a line above the spectrum shows the Morse as text, with the speed. It nee
 
 ### Names on the spectrum
 
-The first row has the names from all your lists. Where there is no room for all of them, the list you have open goes first. The second row, underneath, shows known frequencies that are in none of your lists: about 130 are built in, such as the ISS, distress channels, FT8, time signals and weather charts. Click a blue name to open the tab that suits it, with the satellite picked if it is one. The blue names of satellites that send pictures (ISS, Meteor and UmKA-1) stay on Main instead: SpectrumDeck says when the next pass is, follows the satellite, and shows its pictures there. `B` opens the Satellites tab. Click any other name to tune to it. "Rest of Australia" is left out unless you open it, because it would fill the row.
+The first row has the names from all your lists. The channel you are on always shows its name, in the theme's main colour. Where there is no room for all the others, the list you have open goes first. The second row, underneath, shows known frequencies that are in none of your lists: about 130 are built in, such as the ISS, distress channels, FT8, time signals and weather charts. Click a blue name to open the tab that suits it, with the satellite picked if it is one. The blue names of satellites that send pictures (ISS, Meteor and UmKA-1) stay on Main instead: SpectrumDeck says when the next pass is, follows the satellite, and shows its pictures there. `B` opens the Satellites tab. Click any other name to tune to it. "Rest of Australia" is left out unless you open it, because it would fill the row.
 
 The same known frequencies are a list on the left, called "Known frequencies". Click a star to make one a favourite. Press `E` to add one to a list of yours: it then moves to the first row and leaves this list, and `B` still opens its tab.
 

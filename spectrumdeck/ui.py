@@ -165,12 +165,12 @@ def star_icon():
 
 
 class ChannelDelegate(QStyledItemDelegate):
-    STAR = 60               # the favourite's star is this far from the right edge, just before the mode
+    """One line for each channel: star, name, frequency, mode, and a thin bar with the signal under them."""
+    HIGH, STAR, NAME, MODE = 28, 18, 30, 44         # the star's middle and the name count from the left edge, the mode's room from the right one
 
     def editorEvent(self, ev, model, opt, index):
         if ev.type() == ev.Type.MouseButtonPress:
-            x, y = opt.rect.right() - ev.position().x(), ev.position().y() - opt.rect.top()
-            self.win.on_star = index.data(Qt.ItemDataRole.UserRole) is not None and abs(x - self.STAR) <= 15 and y > 21
+            self.win.on_star = index.data(Qt.ItemDataRole.UserRole) is not None and 0 <= ev.position().x() - opt.rect.left() < self.NAME
         return False
 
     def __init__(self, win):
@@ -178,47 +178,49 @@ class ChannelDelegate(QStyledItemDelegate):
         self.win = win
 
     def sizeHint(self, opt, index):
-        return QSize(100, 30 if index.data(Qt.ItemDataRole.UserRole) is None else 46)
+        return QSize(100, self.HIGH)
 
     def paint(self, p, opt, index):
         i, r = index.data(Qt.ItemDataRole.UserRole), opt.rect
+        middle, right = Qt.AlignmentFlag.AlignVCenter, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight
         if i is None:
             p.setFont(font(13, bold=True))
             p.setPen(QColor(DIM))
-            p.drawText(r.adjusted(12, 6, -8, 0), Qt.AlignmentFlag.AlignVCenter, index.data())
+            p.drawText(r.adjusted(12, 4, -8, 0), middle, index.data())
             return
         c, current = self.win.chans[i], i == self.win.current
         if current:
             p.fillRect(r, QColor(RAISED))
             p.fillRect(QRect(r.left(), r.top(), 4, r.height()), QColor(AMBER))
         body = QColor(TEXT if c.receivable else "#6d727c")
-        p.setPen(body)
-        p.setFont(font(16, bold=current))
-        name = p.fontMetrics().elidedText(c.name, Qt.TextElideMode.ElideRight, r.width() - 112)
-        p.drawText(r.adjusted(14, 4, -92, -14), Qt.AlignmentFlag.AlignVCenter, name)
-        p.setFont(font(15, mono=True))
-        p.setPen(QColor(AMBER) if current else body)
-        p.drawText(r.adjusted(0, 4, -12, -14), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                   f"{c.freq / 1e6:.4f}")
         fav = round(c.freq) in self.win.favs
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(QColor(AMBER if fav else "#5a606b"), 1.2))
         p.setBrush(QColor(AMBER) if fav else Qt.BrushStyle.NoBrush)
-        p.drawPolygon(star(r.right() - self.STAR, r.bottom() - 9, 5.5))
+        p.drawPolygon(star(r.left() + self.STAR, r.center().y() - 0.5, 5.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        bar = QRectF(r.left() + 14, r.bottom() - 9, r.width() - (118 if c.skip else 92), 4)
         p.setFont(font(12))
         p.setPen(QColor(DIM))
-        p.drawText(QRect(r.right() - 92, r.bottom() - 17, 80, 15), Qt.AlignmentFlag.AlignRight, c.mode if c.receivable else "no RX")
-        if c.skip:
-            p.drawText(QRect(r.right() - 102, r.bottom() - 17, 32, 15), Qt.AlignmentFlag.AlignRight, "skip")
+        p.drawText(r.adjusted(0, 0, -8, -2), right, "no RX" if not c.receivable else "skip" if c.skip else c.mode)
+        p.setFont(font(15, mono=True))
+        p.setPen(QColor(AMBER) if current else body)
+        where, freq = r.adjusted(0, 0, -self.MODE, -2), f"{c.freq / 1e6:.4f}"
+        p.drawText(where, right, freq)
+        left = r.left() + self.NAME
+        room = where.right() - p.fontMetrics().horizontalAdvance(freq) - 8 - left
+        p.setPen(body)
+        for size in (15, 14, 13):                   # a long name gets a little smaller before it is cut short
+            p.setFont(font(size, bold=current))
+            if p.fontMetrics().horizontalAdvance(c.name) <= room:
+                break
+        p.drawText(QRect(left, r.top(), room, r.height() - 2), middle, p.fontMetrics().elidedText(c.name, Qt.TextElideMode.ElideRight, room))
         snr = self.win.near.get(i)
+        bar = QRectF(left, r.bottom() - 3, r.right() - 8 - left, 2)
         p.fillRect(bar, QColor("#262a31"))
         if snr is not None and snr > 1:
             hot = snr >= max(self.win.engine.squelch.threshold, 4)
-            p.fillRect(QRectF(bar.left(), bar.top(), bar.width() * min(1, snr / 40), 4),
-                       QColor(GREEN if hot else "#4b6470"))
+            p.fillRect(QRectF(bar.left(), bar.top(), bar.width() * min(1, snr / 40), 2), QColor(GREEN if hot else "#4b6470"))
 
 
 class View:
@@ -396,6 +398,18 @@ class SpectrumPlot(Tunable):
         if rds["text"] and w - side - x > 60:
             put(rds["text"], font(14), TEXT, w - side - x)
 
+    def named(self, there):
+        """(the name of what is tuned, all of them). A channel you picked goes by its own name, also when another list has the frequency under another one, or no list here has it."""
+        f, c = self.win.engine.freq, self.win.chan()
+        on = hints.at(there, f)
+        if not self.labels or not c or abs(c.freq - f) >= hints.NEAR or on and on.name == c.name:
+            return on, there
+        other = hints.at(self.win.hints, f)
+        if other and other.name == c.name:                      # it is in the second row
+            return on, there
+        on = hints.Hint(c.freq, c.name, c.mode, first=True)
+        return on, [on, *(h for h in there if abs(h.freq - c.freq) >= hints.NEAR)]
+
     def hints(self, p, a, b, w, head):
         """A second row of names, for well-known frequencies that are in none of your lists. Blue ones open a tab, so they get their place first."""
         got, m = [], p.fontMetrics()
@@ -404,11 +418,12 @@ class SpectrumPlot(Tunable):
             x = self.x_of(h.freq)
             p.setPen(QColor(CYAN if h.tab is not None else "#596070"))
             p.drawLine(QPointF(x, head), QPointF(x, head + 4))
-        for h in sorted(there, key=lambda h: (h.tab is None, h.freq)):
+        on = hints.at(there, self.win.engine.freq)
+        for h in sorted(there, key=lambda h: (h is not on, h.tab is None, h.freq)):
             tw = m.horizontalAdvance(h.name)
             x = min(max(self.x_of(h.freq) - tw / 2, 36), w - tw - 4)
             box = QRectF(x - 4, head + 22, tw + 8, 17)
-            if abs(x + tw / 2 - self.x_of(h.freq)) > tw / 2 or any(box.intersects(r) for r, _ in got):       # no room
+            if h is not on and abs(x + tw / 2 - self.x_of(h.freq)) > tw / 2 or any(box.intersects(r) for r, _ in got):       # no room
                 continue
             got.append((box, h))
             p.setPen(QColor(CYAN if h.tab is not None else "#838995"))
@@ -469,13 +484,16 @@ class SpectrumPlot(Tunable):
         p.setFont(font(12))
         own, there = [], hints.between(self.win.yours, a, b) if self.labels else []
         p.setPen(QColor(DIM))
-        for c in sorted(there, key=lambda c: (not c.first, c.freq)):       # the open list first, then what fits of the others
+        on, there = self.named(there)
+        for c in sorted(there, key=lambda c: (c is not on, not c.first, c.freq)):       # the tuned one first, then the open list, then what fits of the others
             x = self.x_of(c.freq)
+            p.setPen(QColor(AMBER if c is on else DIM))
             p.drawLine(QPointF(x, head), QPointF(x, head + 6))
             tw = p.fontMetrics().horizontalAdvance(c.name)
-            box = QRectF(x - tw / 2 - 4, head + 5, tw + 8, 17)
-            if x - tw / 2 > 34 and x + tw / 2 < w and not any(box.intersects(r) for r, _ in own):
-                p.drawText(QPointF(x - tw / 2, head + 19), c.name)
+            left = min(max(x - tw / 2, 36), w - tw - 4) if c is on else x - tw / 2      # near an edge it moves inwards
+            box = QRectF(left - 4, head + 5, tw + 8, 17)
+            if c is on or left > 34 and left + tw < w and not any(box.intersects(r) for r, _ in own):
+                p.drawText(QPointF(left, head + 19), c.name)
                 own.append((box, c))
         self.spots = own + self.hints(p, a, b, w, head) if self.labels else ()
         if rds:
@@ -2164,6 +2182,7 @@ class MainWindow(QMainWindow):
             out.append(("Width", "fits the signal"))
         if fr:
             self.noise = fr["floor"] if self.noise is None or abs(fr["floor"] - self.noise) > 6 else self.noise + (fr["floor"] - self.noise) * 0.3
+        if self.noise is not None:                      # the last reading stays while there is no newer one, so that the words keep still
             out.append(("Noise", f"{self.noise:.0f} dBFS"))
         if e.mode == "WFM":
             out += [("Squelch", "not used"), ("De-emphasis", f"{e.deemph_us:g} µs")]
@@ -2176,7 +2195,7 @@ class MainWindow(QMainWindow):
     def show_autos(self, fr, more):
         """The third line: the note, then what the app does by itself, as many as fit whole."""
         e = self.engine
-        key = e.freq, e.mode, e.gain, e.gain_mode, e.radio_on, e.bias, e.width, fr is None
+        key = e.freq, e.mode, e.gain, e.gain_mode, e.radio_on, e.bias, e.width, self.noise is None and fr is None
         if time.time() - self.autos[0] > 1 or self.autos[2] != key:             # once a second is easy to read
             self.autos = time.time(), self.auto_words(fr), key
         m, room, gap = self.info_l.fontMetrics(), max(40, self.info_l.width()), 14
@@ -2208,7 +2227,7 @@ class MainWindow(QMainWindow):
         from .learn import best_antenna
         e, c = self.engine, self.chan()
         f = e.freq
-        rows = [("Weather now", self.weather_words(f)), ("Best antenna", best_antenna(f / 1e6, self.from_space())),
+        rows = [("Weather now", self.weather_words(f)), ("Best antenna", (best_antenna(f / 1e6, self.from_space()), AMBER)),
                 *([("Following", f"{e.shift / 1e3:+.1f} kHz of drift")] if e.follow else [])]
         h = self.heard.get(f)
         if h:

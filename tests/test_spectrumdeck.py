@@ -3135,9 +3135,53 @@ class Window(unittest.TestCase):
             self.assertTrue(kind == "wire" or learn.quarter(mhz) in words, name)
         w = self.w
         w.tune_free(437.55e6, "FM")
-        self.assertEqual(dict(w.channel_facts()[1])["Best antenna"], "Whip 16 cm, sideways")
+        self.assertEqual(dict(w.channel_facts()[1])["Best antenna"][0], "Whip 16 cm, sideways")
         w.tune_free(9.6e6, "AM")
-        self.assertEqual(dict(w.channel_facts()[1])["Best antenna"], "Long wire, 10 m +")
+        self.assertEqual(dict(w.channel_facts()[1])["Best antenna"][0], "Long wire, 10 m +")
+
+    def test_the_automatic_line_stays_still(self):
+        """The screen is refreshed more often than the radio has news. The words must not come and go with that."""
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        w.engine.radio_on = True
+        w.tune_free(104.3e6, "WFM")
+        fr = {"floor": -65.0, "open": False}
+        w.show_autos(fr, "")
+        first = w.info_l.text()
+        self.assertIn("Noise", first)
+        for x in (None, fr, None, None, fr):
+            w.show_autos(x, "")
+            self.assertEqual(w.info_l.text(), first)
+        w.autos = 0, *w.autos[1:]                                   # a second later, without news
+        w.show_autos(None, "")
+        self.assertEqual(w.info_l.text(), first)
+        w.hide()
+
+    def test_the_tuned_channel_keeps_its_name(self):
+        """Its neighbours on the spectrum give way, also those to the left of it."""
+        from spectrumdeck.hints import Hint
+        w = self.w
+        w.resize(1280, 658)
+        w.show()
+        near = [Hint(123.2e6, "NEIGHBOUR ONE", "AM", first=True), Hint(123.3e6, "YOUR NEIGHBOUR", "AM", first=True), Hint(123.45e6, "AIR-AIR", "AM"), Hint(123.5e6, "NEIGHBOUR TWO", "AM", first=True)]
+        for on in near:
+            w.tune_free(on.freq, "AM")
+            w.yours, w.view.lo, w.view.fs, w.view.freq = near, 123.43e6, 2400000, on.freq
+            w.plot.grab()
+            shown = [h.name for _, h in w.plot.spots if h in near]
+            self.assertIn(on.name, shown)
+            boxes = [r for r, h in w.plot.spots if h in near]
+            self.assertFalse(any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[:i]), shown)
+        w.tune_free(123.45e6, "AM")
+        with mock.patch.object(w, "chan", lambda: ch.Channel("PICKED", 123.45e6, "AM")):      # the frequency has another name in another list
+            for w.yours in (near, []):                                            # or is in none that the names come from
+                w.view.lo, w.view.fs, w.view.freq = 123.43e6, 2400000, 123.45e6
+                w.plot.grab()
+                shown = [h.name for _, h in w.plot.spots]
+                self.assertIn("PICKED", shown)
+                self.assertNotIn("AIR-AIR", shown)
+        w.hide()
 
     def test_weather_beside_the_channel(self):
         from spectrumdeck import space, theme
@@ -3423,15 +3467,15 @@ class Window(unittest.TestCase):
         def click(name, x):
             i = next(i for i, c in enumerate(w.chans) if c.name == name)
             r = w.list.visualItemRect(w.items[i])
-            QTest.mouseClick(w.list.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(r.right() - x, r.bottom() - 9))
+            QTest.mouseClick(w.list.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(r.left() + x, r.center().y()))
         w.open_favs()                                           # none yet: it stays where it is
         self.assertEqual((w.pick.currentText(), w.b_fav.isChecked()), ("Test", False))
         w.go(0)
-        click("National", 60)
-        click("Melbourne", 60)
+        click("National", 18)
+        click("Melbourne", 18)
         self.assertEqual(w.favs, {621000, 774000})
         self.assertEqual((w.chan().name, w.pick.currentText()), ("Gippsland", "Test"))        # a star doesn't tune
-        click("National", 20)
+        click("National", 60)
         self.assertEqual(w.chan().name, "National")
         w.open_favs()
         self.assertEqual(([c.name for c in w.chans], w.b_fav.isChecked(), w.chan().name), (["National", "Melbourne"], True, "National"))
@@ -3456,7 +3500,7 @@ class Window(unittest.TestCase):
         self.assertEqual(w.lists[ch.FAVS][-1].name, "102.7000")
         w.show_list(ch.FAVS)
         for name in ("National", "102.7000", "Melbourne"):
-            click(name, 60)
+            click(name, 18)
         self.assertEqual((w.favs, w.pick.currentText()), (set(), "Test"))         # the last one gone, the list closes
         w.hide()
 
