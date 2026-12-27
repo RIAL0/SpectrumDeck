@@ -2,7 +2,7 @@
 
 # SpectrumDeck
 
-Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5) and the Raspberry Pi 5, using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), the Raspberry Pi 5, Linux computers with Debian's or Arch's packages, and the Mac, using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
 **New here? Read the [user guide (PDF, 42 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
@@ -23,7 +23,7 @@ It isn't meant to replace the big SDR programs. It's for spending less time sett
 
 ## Install
 
-In a terminal on the uConsole or the Pi, as your normal user:
+On a Mac, go to [On a Mac](#on-a-mac). On the uConsole, a Pi or another Linux computer, in a terminal, as your normal user:
 
 ```bash
 git clone https://github.com/RIAL0/SpectrumDeck.git
@@ -37,7 +37,7 @@ cd SpectrumDeck
 
 Then start SpectrumDeck from the desktop menu, or run `~/.local/bin/spectrumdeck`. SpectrumDeck itself goes in your home folder, without sudo. Only missing programs need your password.
 
-The installer looks for the programs it uses, shows what is missing and asks before it adds anything. DragonOS (Debian 13) already has them all. On Arch Linux it uses pacman's names (not tested there yet), and it names what only the AUR has. To add them yourself on another Debian 13 system:
+The installer looks for the programs it uses, shows what is missing and asks before it adds anything. DragonOS (Debian 13) already has them all. On Arch Linux it uses pacman, and names what only the AUR has: `python-sgp4` for the Satellites tab, `acarsdec` and `dumpvdl2`. To add them yourself on another Debian 13 system:
 
 ```bash
 sudo apt install git python3-numpy python3-scipy python3-pyqt6 qt6-svg-plugins librtlsdr0 libpulse0 network-manager python3-dbus python3-lgpio python3-cryptography python3-sgp4 multimon-ng rtl-433 hackrf ffmpeg
@@ -60,6 +60,27 @@ If one is missing, the tab that needs it says so and the rest keeps working.
 | update | `git pull`, then `./install.sh`. Your lists and settings are kept |
 | test | `./run-tests.sh` |
 | remove | `./uninstall.sh`. Your lists, settings, maps and history are kept |
+
+### On a Mac
+
+There is no ready-made download: a script makes the app on your own Mac. You need [Homebrew](https://brew.sh). In Terminal:
+
+```bash
+git clone https://github.com/RIAL0/SpectrumDeck.git
+```
+```bash
+cd SpectrumDeck
+```
+```bash
+mac/make-app.sh --install
+```
+
+If programs are missing, it stops and shows the `brew install` line that adds them. Run that line, then the last command again. SpectrumDeck then sits in the Applications folder inside your home folder. Open it from there.
+
+- **Permissions:** macOS asks for Location the first time you use the Wi-Fi tab, because it only shows network names to apps that have it, and for Bluetooth in the BT tab. SpectrumDeck never needs the microphone.
+- **Update:** `git pull`, then `mac/make-app.sh --install`. Your lists and settings are kept.
+- **Remove:** drag SpectrumDeck to the Trash.
+- **Not on a Mac:** LoRa, monitor mode, and Wi-Fi adapters on USB. Plug the SDR straight into the Mac if you can.
 
 ## Tested hardware
 
@@ -95,7 +116,9 @@ Supported but not tested: RTL-SDR Blog V3, other NESDR models and other RTL2832U
 | Computer | State |
 |---|---|
 | uConsole with a CM5 | tested, on DragonOS (Debian 13) |
-| Raspberry Pi 5 | tested with 4.3, on Parrot 7.5 (MATE desktop) with an RTL-SDR Blog V4, a NESDR Nano 3 and a HackerGadgets Mini, one at a time. The LoRa tab is hidden, because it needs the AIO v2 board |
+| Raspberry Pi 5 | tested, on Parrot 7.5 (MATE desktop) with an RTL-SDR Blog V4, a NESDR Nano 3 and a HackerGadgets Mini, one at a time. The LoRa tab is hidden, because it needs the AIO v2 board |
+| MacBook Pro with Omarchy (Arch Linux, Hyprland) | tested, with a HackerGadgets Mini and the AC1200 USB card. No LoRa tab |
+| MacBook Air M4, macOS 27.3 | tested, with a HackerGadgets Mini. The Wi-Fi and BT tabs are simpler, and there is no LoRa tab or monitor mode |
 | uConsole with a CM4 | should work, not tested. The code picks the right GPIO chip and GPS port for it. It is slower, so the Finder and 2.4 MHz width may drop samples |
 
 Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SDR above, and Wi-Fi and Bluetooth need only an adapter. The Satellites tab needs no radio at all to show what is overhead: without a GPS, type your position in or pick a city.
@@ -528,6 +551,7 @@ Plug it in and press `O`. The HackerGadgets mini RTL-SDR is one entry and switch
 
 - One program at a time can use the SDR. Close SDR++ or gqrx first.
 - The internal SDR hears the uConsole's own electronics. Steady lines at even spacing (1.92 MHz apart around 433 MHz, 200 kHz apart on HF) are probably that and not stations.
+- Linux only lets a program scan for Wi-Fi when it was started from the desktop you sit at. Started over SSH, the Wi-Fi tab has an old list, and says so.
 - If a power-saving program switches the SDR's power off, SpectrumDeck switches it back on while its radio is on.
 
 ## Say thank you
