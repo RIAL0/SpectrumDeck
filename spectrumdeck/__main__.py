@@ -34,6 +34,21 @@ def keep_errors():
     sys.excepthook = caught
 
 
+def close_when_told(win, timer):
+    """A signal can arrive while the window is being drawn, and closing it then crashes on Wayland. So it is only noted, and the timer closes."""
+    told = []
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, lambda *_: told.append(1))
+
+    def look():                                 # it also lets Python see signals while Qt runs
+        if told:
+            told.clear()
+            win.close()
+    timer.timeout.connect(look)
+    timer.start(200)
+    return timer
+
+
 def main():
     ap = argparse.ArgumentParser(prog="spectrumdeck", description="Preset-channel receiver for the uConsole, the Raspberry Pi and other Linux computers")
     ap.add_argument("--channels", default=os.path.join(CONF, "channels"), help="folder of channel lists")
@@ -96,11 +111,7 @@ def main():
         os.replace(path + ".tmp", path)
     win = MainWindow(engine, args.channels, settings)
     win.save_settings = save                    # a flat battery doesn't close the app first
-    signal.signal(signal.SIGINT, lambda *_: win.close())
-    signal.signal(signal.SIGTERM, lambda *_: win.close())
-    keep = QTimer()
-    keep.timeout.connect(lambda: None)          # lets Python handle signals while Qt runs
-    keep.start(300)
+    keep = close_when_told(win, QTimer())
     engine.start()
     win.showMaximized()
     code = app.exec()

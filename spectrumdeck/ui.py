@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, 
 from . import channels as ch
 from . import alerts, backup, devices, dialogs, hints, history, power, record, sats, sdr, space, system, theme, wxsat
 from .devices import RtlSdr
-from .dsp import FFT_N, flatten
+from .dsp import AUDIO_RATE, FFT_N, flatten
 from .fmfind import find_fm
 from .parts import veil
 from .theme import AMBER, BG, CMAP, CYAN, DIM, GREEN, LINE, NOISE, PANEL, RAISED, RED, TEXT
@@ -586,15 +586,70 @@ class Waterfall(Tunable):
         p.drawLine(QPointF(x, 0), QPointF(x, 10))
 
 
+class SoundBars:
+    """The sound as 24 bars, low on the left and high on the right. Quick to rise, slower to fall, and a small cap stays where each was highest."""
+    N, WIDE, STEP = 24, 7, 9                # bars, and pixels
+    LOW, FULL = -58.0, 46.0                 # dB: the bottom, and from there to the top
+    LOUD, RED = 0.6, 0.85                   # where the colour changes
+
+    def __init__(self):
+        self.level, self.cap, self.hold = np.zeros(self.N), np.zeros(self.N), np.zeros(self.N, int)
+        self.size = self.window = self.cuts = None
+
+    def feed(self, audio, wide):
+        """audio: what the speaker gets, 1.0 at most. wide: broadcast FM, which has higher sounds than speech on a radio."""
+        n = min(len(audio), 2048)
+        want = np.zeros(self.N)
+        if n >= 256:
+            if self.size != (n, wide):
+                self.size, self.window = (n, wide), np.hanning(n) * 4 / n
+                edges = np.geomspace(60, 14000, self.N + 1) if wide else np.geomspace(150, 4200, self.N + 1)
+                at = np.maximum.accumulate(np.round(edges * n / AUDIO_RATE).astype(int))
+                self.cuts = [(a, max(b, a + 1)) for a, b in zip(at, at[1:])]
+                self.lift = 3 * np.log2(edges[:-1] / edges[0])      # high sounds are weaker by nature
+            s = np.abs(np.fft.rfft(audio[-n:] * self.window))
+            want = np.clip((20 * np.log10(np.array([s[a:b].max() for a, b in self.cuts]) + 1e-6) + self.lift - self.LOW) / self.FULL, 0, 1)
+        self.level = np.where(want > self.level, self.level + (want - self.level) * 0.75, np.maximum(want, self.level - 0.07))
+        up = self.level >= self.cap
+        self.hold = np.where(up, 8, self.hold - 1)
+        self.cap = np.where(up, self.level, np.where(self.hold > 0, self.cap, np.maximum(self.cap - 0.025, self.level)))
+
+    @staticmethod
+    def colours():
+        return ("#8a8a8a", "#c6c6c6", "#ffffff") if theme.NAME == "Black & White" else (GREEN, "#ffb03a", RED)
+
+    def paint(self, p, box, live):
+        """In whole pixels, so every bar has a clean edge."""
+        left, foot, full = int(box.center().x() - (self.N * self.STEP - 2) / 2), int(box.bottom()) - 3, int(box.height()) - 17
+        low, mid = round(full * self.LOUD), round(full * self.RED)
+        parts = [((0, low), []), ((low, mid), []), ((mid, full), [])]
+        caps = []
+        for i in range(self.N):
+            x, h, c = left + i * self.STEP, round(self.level[i] * full), round(self.cap[i] * full)
+            for (a, b), rects in parts:
+                if h > a:
+                    rects.append(QRect(x, foot - min(h, b), self.WIDE, min(h, b) - a))
+            if c > 0:
+                caps.append(QRect(x, foot - c - 2, self.WIDE, 1))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        for (_, rects), colour in zip(parts, self.colours()):
+            for r in rects:
+                p.fillRect(r, QColor(colour if live else "#4b525c"))
+        for r in caps:
+            p.fillRect(r, QColor(TEXT if live else DIM))
+        p.fillRect(QRect(left, foot, self.N * self.STEP - 2, 1), QColor(LINE))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+
 class Instruments(QWidget):
-    """Signal needle, frequency error, deviation, CTCSS, converter load, audio scope and channel facts."""
+    """Signal needle, frequency error, deviation, CTCSS, converter load, the sound as bars and channel facts."""
 
     def __init__(self, win):
         super().__init__()
         self.win, self.fr = win, None
         self.needle = self.peak = 0.0
         self.err = self.dev = 0.0
-        self.scope = np.zeros(1024)
+        self.bars = SoundBars()
         self.setFixedWidth(262)
 
     def feed(self, fr):
@@ -607,7 +662,7 @@ class Instruments(QWidget):
             self.dev = max(fr["dev"] or 0.0, self.dev * 0.93)       # CW and DSB have none
             if self.win.engine.mode == "AM":        # a carrier that fades to nothing reads as endless depth
                 self.dev = min(self.dev, 1.5)
-        self.scope = fr["audio"][:1024]
+        self.bars.feed(fr["audio"], self.win.engine.mode == "WFM")
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -660,10 +715,7 @@ class Instruments(QWidget):
         p.setPen(QColor(DIM))
         p.setFont(font(12))
         p.drawText(box.adjusted(6, 2, 0, 0), "Audio")
-        s = self.scope[::4]
-        k = box.height() / 2 * 0.92
-        trace(p, QPolygonF([QPointF(box.left() + i * box.width() / (len(s) - 1),
-                                          box.center().y() - float(v) * k) for i, v in enumerate(s)]), QColor(GREEN if live else "#4b525c"))
+        self.bars.paint(p, box, fr["open"])
         self.facts(p, QRectF(14, y + 58, w - 28, h - y - 66))
 
     def facts(self, p, box):

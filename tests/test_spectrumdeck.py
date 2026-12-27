@@ -341,6 +341,23 @@ class Measures(unittest.TestCase):
             n += 1
         self.assertLess(n, 40)
 
+    def test_the_sound_as_bars(self):
+        from spectrumdeck.ui import SoundBars
+        t = np.arange(2400) / 48000
+        for hz, wide, bar in ((100, True, 2), (1000, True, 12), (10000, True, 22), (400, False, 7), (3000, False, 21)):
+            b = SoundBars()
+            for _ in range(4):
+                b.feed(0.3 * np.sin(2 * np.pi * hz * t), wide)
+            self.assertAlmostEqual(int(np.argmax(b.level)), bar, delta=1)
+            self.assertLessEqual(b.level.max(), 1)
+        top = b.cap.max()
+        b.feed(np.zeros(2400), False)
+        self.assertGreater(b.level.max(), 0.5)              # it falls, it doesn't vanish
+        self.assertEqual(b.cap.max(), top)
+        for _ in range(80):
+            b.feed(np.zeros(0), False)
+        self.assertEqual((b.level.max(), b.cap.max()), (0, 0))
+
     def test_the_waterfall_stays_even_when_the_gain_changes(self):
         from spectrumdeck import ui
         w = mock.Mock(spec=ui.Waterfall, rows=[(1, 2, None)], floor=-60.0, quick=0, img=None, key=None, KEEP=5, view=mock.Mock())
@@ -5749,6 +5766,25 @@ class Sound(unittest.TestCase):
         w.sig.tab = 1
         w.tick()
         self.assertTrue(w.sig.b_sound.isHidden())
+
+
+class Closing(unittest.TestCase):
+    def test_a_signal_never_closes_the_window_while_it_is_drawn(self):
+        import signal as sig
+
+        from spectrumdeck.__main__ import close_when_told
+        for s in (sig.SIGINT, sig.SIGTERM):
+            self.addCleanup(sig.signal, s, sig.getsignal(s))
+        win, timer = mock.Mock(), mock.Mock()
+        close_when_told(win, timer)
+        look, = timer.timeout.connect.call_args[0]
+        look()
+        os.kill(os.getpid(), sig.SIGTERM)
+        time.sleep(0.05)
+        self.assertFalse(win.close.called)
+        look()
+        look()
+        self.assertEqual(win.close.call_count, 1)
 
 
 class Installer(unittest.TestCase):
