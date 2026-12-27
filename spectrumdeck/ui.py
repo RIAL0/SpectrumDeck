@@ -1036,6 +1036,7 @@ class MainWindow(QMainWindow):
         self.iss_clock.start(5000)
         self.drawn = 0
         self.using = engine.source
+        engine.audio.mend = settings.get("sound_mend", True)
         self.history, self.taken = history.History(on=settings.get("history", True)), time.time()
         if self.history.on:
             for tab, s in (("APRS", self.sig.aprs), ("LoRa", self.sig.lora)):
@@ -2531,7 +2532,12 @@ class MainWindow(QMainWindow):
 
     def sound_words(self):
         """What is wrong with the sound, or "". It shows the Restart sound buttons, here and in the tabs you listen in."""
-        bad = self.engine.audio.problem()
+        a = self.engine.audio
+        bad = a.problem()
+        if a.said:
+            self.say(a.said, 300)
+            self.sig.tell(a.said, 12)
+            a.said = ""
         if self.sound_check and time.time() > self.sound_check:
             self.sound_check = 0
             if bad:
@@ -2614,7 +2620,8 @@ class MainWindow(QMainWindow):
         if e.wx.message:
             self.say(e.wx.message)
             e.wx.message = ""
-        status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wx.note or e.wav.error or e.iq.error or self.sound_words()
+        sound = self.sound_words()                  # always asked, because it shows its button
+        status = e.status or (self.notice if self.notice_ticks > 0 else "") or e.wx.note or e.wav.error or e.iq.error or sound
         self.notice_ticks -= 1
         self.msg.setText(status)
         self.msg.setVisible(bool(status))

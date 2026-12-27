@@ -1109,8 +1109,15 @@ class SignalsPage(QWidget):
         wide = max((b.sizeHint().width() - b.need() + max(b.need(), b.need(longest.get(b, ""))) for b in row), default=0)
         room = (self.width() - self.NOTE - (0 if self.opts.isHidden() else self.opts.sizeHint().width() + 6)) // max(len(row), 1) - 6       # a long row gets narrower buttons, so the note on its left stays readable
         wide = min(wide, max(room, max((max(b.need(), b.need(longest.get(b, ""))) for b in row), default=0) + 10))
+        left = 0 if self.opts.isHidden() else self.opts.sizeHint().width() + 6
+        if row and self.win.width() < 1240:         # a small screen: narrower still, and the note takes more lines
+            wide = max(56, min(wide, (self.win.width() - 16 - 110 - left) // len(row) - 6))
         for b in row:
             b.setFixedWidth(wide)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.evened = None                          # tick() makes the buttons fit the new width
 
     def toggle_facts(self):
         """Enter in Band sweep: open the details of the picked row, or close them. They cover the last columns, so they don't open by themselves."""

@@ -669,6 +669,7 @@ class GeneralPage(Page):
         r.add("Waterfall speed", "Only how fast the picture moves. What you hear and what is found stay the same", Seg({"Slow": "slow", "Normal": "normal", "Fast": "fast"}, s.get("fall_speed", "normal"), self.speed))
         r.add("Hide my position on every screen", "For photos and sharing. The app still uses it", Switch(s.get("hide_place"), self.hide_place))
         r.add("Opens with", "", Seg({"Last channel": "last", "A favourite": "fav", "Scanning": "scan"}, s.get("opens", "last"), self.keep("opens")))
+        r.add("Restart the sound when it hangs", "Unplugging a sound adapter can freeze the computer's sound system. Other programs that play sound stop for a moment", Switch(s.get("sound_mend", True), self.mend))
         self.kept = r.add("Keep a history", " ", Switch(win.history.on, self.history))
         lit = bool(system.screens())
         w = Switch(s.get("dim", True), self.keep("dim"))
@@ -682,6 +683,9 @@ class GeneralPage(Page):
     def look(self):
         n, m = self.win.history.count()
         self.kept.setText(f"{n:,} signals and {m:,} messages, {self.win.history.size() / 1e6:.1f} MB. Off: nothing new is added, and what is there stays")
+
+    def mend(self, on):
+        self.win.settings["sound_mend"] = self.win.engine.audio.mend = on
 
     def set_about(self, name):
         now = name == theme.NAME

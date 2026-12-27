@@ -5396,6 +5396,354 @@ class Window(unittest.TestCase):
             self.assertTrue(2 < add[0] < 6 and add[0] == add[-1])
         self.assertFalse(dsp.flatten(0).any())
 
+V4 = (0, "RTLSDRBlog", "Blog V4", "00000001")
+NANO = (0, "Realtek", "RTL2838UHIDIR", "00000001")
+
+
+class WithoutBoard(unittest.TestCase):
+    """A Raspberry Pi or another computer without the AIO v2 board."""
+    def setUp(self):
+        self.usb = []
+        for p in (mock.patch.object(devices, "_board", [False]), mock.patch.object(shutil, "which", lambda *a, **k: None),
+                  mock.patch.object(devices.RtlSdr, "found", classmethod(lambda c: list(self.usb))), mock.patch.object(devices, "usb_has", lambda *a: False),
+                  mock.patch.object(devices, "NAMES", {}), mock.patch.object(gps, "usb_ports", lambda: list(self.serial))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.serial = []
+
+    open_box = Window.open_box
+
+    def make(self, **settings):
+        Window.setUp(self)
+        self.w.settings.update(settings)
+        self.w.settings.pop("gps_port")
+        self.w.sig.gps.port = None
+        return self.w
+
+    def tearDown(self):
+        if hasattr(self, "w"):
+            Window.tearDown(self)
+
+    def engine(self, source="internal"):
+        from spectrumdeck.sdr import Engine
+        return Engine(source=source)
+
+    def test_it_takes_the_radio_that_is_there(self):
+        from spectrumdeck.devices import SdrError
+        e = self.engine()
+        with self.assertRaisesRegex(SdrError, "Plug one into a USB socket"):
+            e._session()
+        self.usb = [NANO]
+        e._find_radio()
+        self.assertEqual(e.source, "rtl:00000001|RTL2838UHIDIR")
+        self.assertTrue(e.dev.present())
+
+    def test_v4_and_nesdr_share_a_serial_but_are_not_mixed_up(self):
+        self.usb = [NANO, (1, *V4[1:])]
+        self.assertEqual(devices.make("rtl:00000001|Blog V4")._pick()[0], 1)
+        self.assertEqual(devices.make("rtl:00000001|RTL2838UHIDIR")._pick()[0], 0)
+        e = self.engine("rtl:00000001|Blog V4")
+        self.usb = [NANO]                               # swapped while it was receiving: a loose plug gets a moment, another radio is taken after that
+        e.had = True
+        for want in ("rtl:00000001|Blog V4", "rtl:00000001|Blog V4", "rtl:00000001|RTL2838UHIDIR"):
+            e._find_radio()
+            self.assertEqual(e.source, want)
+
+    def test_settings_from_before(self):
+        self.usb = [V4]
+        e = self.engine("rtl:00000001")
+        e._find_radio()
+        self.assertEqual((e.source, e.dev.product), ("rtl:00000001|Blog V4", "Blog V4"))
+
+    def test_a_uconsole_keeps_the_radio_you_chose(self):
+        devices._board[0] = True
+        self.usb = [NANO]
+        e = self.engine("rtl:00000001|Blog V4")
+        for _ in range(5):
+            e._find_radio()
+        self.assertEqual(e.source, "rtl:00000001|Blog V4")
+        self.assertEqual(devices.choices()[0][0], "internal")
+
+    def test_naming_a_radio(self):
+        self.usb = [NANO]
+        w = self.make()
+        w.engine._find_radio()
+        page = self.open_box("SDR").now
+        page.found = devices.choices()
+        page.show_rows()
+        self.assertEqual(page.keys, ["rtl:00000001|RTL2838UHIDIR", "rtlhf:00000001|RTL2838UHIDIR"])       # no AIO v2 in the list
+        page.t.setCurrentCell(0, 0)
+        with mock.patch("spectrumdeck.setup.QInputDialog.getText", return_value=("  NESDR,  Nano 3 ", True)):
+            page.name()
+        page.found = devices.choices()
+        w.settings["sdrs"].pop("rtlhf:00000001|RTL2838UHIDIR")
+        page.show_rows()
+        self.assertEqual((page.keys, page.t.item(0, 1).text(), page.t.item(0, 2).text()), (["rtl:00000001|RTL2838UHIDIR"], "NESDR, Nano 3", "24 to 1766 MHz"))
+        self.assertEqual((w.engine.dev.name, w.settings["sdr_names"]), ("NESDR, Nano 3", {"00000001|RTL2838UHIDIR": "NESDR, Nano 3"}))
+        self.usb = [V4]
+        self.assertIn("RTL-SDR Blog V4", devices.choices()[0][1])
+        self.usb = [NANO]
+        page.call("00000001|RTL2838UHIDIR", "")
+        self.assertIn("USB RTL-SDR", devices.choices()[0][1])
+
+    def test_the_window_follows_the_radio(self):
+        self.usb = [V4]
+        w = self.make()
+        w.engine._find_radio()
+        w.engine.running = True
+        w.engine.dev.name = "RTL-SDR Blog V4"
+        w.tick()
+        self.assertEqual((w.settings["source"], w.notice), ("rtl:00000001|Blog V4", "Receiving with RTL-SDR Blog V4."))
+
+    def test_no_lora_tab(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        w = self.make()
+        self.assertNotIn(2, w.tabs)
+        self.assertEqual(len(w.tabs), 13)
+        QTest.keyClick(w, Qt.Key.Key_F12)
+        self.assertEqual(w.pages.currentIndex(), 0)
+        self.assertIn("AIO v2", w.notice)
+        with mock.patch.object(w, "go_tab") as go:
+            w.step_tab(-1)
+        go.assert_called_with(3)
+        c = ch.Channel("Mesh", 916.575e6, "NFM", comment="LoRa mesh: here")
+        with mock.patch.object(w, "chan", lambda: c), mock.patch.object(w, "tuned_known", lambda: None):
+            w.open_signals()
+        self.assertEqual(w.pages.currentIndex(), 0)
+
+    def test_place_and_map_offer(self):
+        w = self.make()
+        s = w.sig
+        with mock.patch.object(s, "begin"), mock.patch.object(s, "halt"):
+            s.back = 100e6, "FM", None
+            w.pages.setCurrentIndex(1)
+            for i, place in ((6, True), (3, True), (8, True), (10, False), (9, False)):
+                s.select(i)
+                self.assertEqual((not s.map.bar[5].isHidden(), not s.map.offer.isHidden()), (place, place and not maps.saved()), i)
+            s.select(6)
+        with mock.patch("spectrumdeck.signals_ui.QInputDialog.getItem", return_value=("Perth", True)):
+            s.map.bar[5].click()
+        self.assertEqual(w.settings["place"], [-31.9523, 115.8613])
+        self.assertEqual(s.map.me[:2], (-31.9523, 115.8613))
+        with mock.patch("spectrumdeck.mapview.MapsBox") as box:
+            s.map.b_get.click()
+        self.assertTrue(box.call_args[0][2])
+        s.map.no_map()
+        self.assertTrue(s.map.offer.isHidden())
+
+    def test_map_buttons_never_leave_the_map(self):
+        w = self.make()
+        m = w.sig.map
+        m.placing(True)
+        for wide in (900, 640, 420, 330, 260):
+            m.resize(wide, 300)
+            m.lay()
+            row = [b.geometry() for b in m.bar if not b.isHidden()]
+            self.assertGreaterEqual(row[0].left(), 0, wide)
+            self.assertTrue(all(a.right() < b.left() for a, b in zip(row, row[1:])), wide)
+            if wide >= 640:
+                self.assertEqual(len({r.width() for r in row[2:]}), 1)
+
+    def test_bottom_row_on_small_screens(self):
+        w = self.make()
+        w.show()
+        for wide in (1280, 1024, 900):
+            w.resize(wide, 600)
+            self.app.processEvents()
+            w.labels(None)
+            self.app.processEvents()
+            row = sorted((b for b in w.low if b.isVisible()), key=lambda b: b.x())
+            self.assertEqual(len(row), 9)
+            self.assertEqual(len({b.width() for b in row}), 1)
+            self.assertTrue(all(a.geometry().right() < b.x() for a, b in zip(row, row[1:])), wide)
+            self.assertGreater(w.vol_l.x(), row[-1].geometry().right())
+            self.assertGreaterEqual(w.vol.width(), 50)
+            self.assertLessEqual(w.b_mute.geometry().right(), wide)
+        w.hide()
+
+    def test_buttons_under_the_tables_on_small_screens(self):
+        w = self.make()
+        s = w.sig
+        w.show()
+        with mock.patch.object(s, "begin"), mock.patch.object(s, "halt"):
+            s.message, s.back = "", (100e6, "FM", None)
+            w.pages.setCurrentIndex(1)
+            for wide in (1024, 900, 1280):
+                w.resize(wide, 600)
+                for i in (6, 9, 10, 12):
+                    s.select(i)
+                    for b in (s.b_next, s.b_skip, s.b_rec, s.b_hold):
+                        b.setVisible(b is s.b_rec and i == 12)
+                    self.app.processEvents()
+                    s.tick()
+                    self.app.processEvents()
+                    row = sorted((b for b in s.foot if b.isVisible()), key=lambda b: b.x())
+                    self.assertEqual(len({b.width() for b in row}), 1)
+                    self.assertTrue(all(a.geometry().right() < b.x() for a, b in zip(row, row[1:])), (wide, i))
+                    self.assertLess(row[-1].geometry().right(), wide, (wide, i))
+        w.hide()
+
+    def test_gps_on_usb(self):
+        """A real NMEA stream through a pseudo terminal. A port that doesn't say it is a GPS is never opened by itself."""
+        import pty
+        a, b = pty.openpty()
+        path = os.ttyname(b)
+        self.serial = [("/dev/zigbee", "Zigbee stick (ttyUSB0)", False)]
+        g = gps.Gps()
+        g.port, opened = None, []
+        real = g.from_port
+        g.from_port = lambda p, speed: opened.append(p) or real(p, speed)
+        g.start()
+        time.sleep(0.4)
+        self.assertEqual((g.note, opened), ("No GPS found. Plug a USB GPS in, or pick its port in the list (C).", []))
+        self.serial.append((path, "u-blox 7 (ttyACM0)", True))
+        body = "GPGGA,010203.00,3748.816,S,14457.786,E,1,08,0.9,30.0,M,0.0,M,,"
+        total = 0
+        for c in body:
+            total ^= ord(c)
+        end = time.time() + 6
+        while time.time() < end and not g.fixed():
+            os.write(a, f"${body}*{total:02X}\r\n".encode())
+            time.sleep(0.1)
+        self.assertTrue(g.fixed())
+        self.assertAlmostEqual(g.place()[0], -37.8136, places=3)
+        self.assertEqual(set(opened), {path})
+        g.stop()
+        g.thread.join(3)
+        os.close(a)
+        os.close(b)
+
+    def test_gps_list(self):
+        w = self.make()
+        s = w.sig
+        self.serial = [("/dev/serial/by-id/x", "CP2102 (ttyUSB0)", False)]
+        with mock.patch.object(s, "begin"), mock.patch.object(s, "halt"), mock.patch("os.path.exists", lambda p: False):
+            s.back = 100e6, "FM", None
+            w.pages.setCurrentIndex(1)
+            s.select(9)
+            self.assertEqual([s.opts.itemText(i) for i in range(s.opts.count())], ["Find the GPS by itself", "CP2102 (ttyUSB0)"])
+            s.opts.setCurrentIndex(1)
+            s.option()
+            self.assertEqual((s.gps.port, w.settings["gps_port"]), ("/dev/serial/by-id/x",) * 2)
+            self.serial = []
+            s.look_for_ports()
+            self.assertTrue(s.opts.isHidden())
+
+    def test_usb_ports_from_the_system(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for tty, vendor, maker, product in (("ttyACM0", "1546", "u-blox AG", "u-blox 7 - GPS/GNSS Receiver"), ("ttyUSB0", "10c4", "Silicon Labs", "Sonoff Zigbee 3.0")):
+            dev = os.path.join(d, "usb", tty)
+            os.makedirs(f"{dev}/1-1:1.0/{tty}")
+            for n, v in (("idVendor", vendor), ("manufacturer", maker), ("product", product)):
+                with open(f"{dev}/{n}", "w") as f:
+                    f.write(v + "\n")
+            os.makedirs(f"{d}/tty/{tty}")
+            os.symlink(f"{dev}/1-1:1.0/{tty}", f"{d}/tty/{tty}/device")
+        mock.patch.stopall()
+        with mock.patch.object(gps, "TTY", f"{d}/tty"), mock.patch.object(gps, "BY_ID", f"{d}/none"):
+            self.assertEqual(gps.usb_ports(), [("/dev/ttyACM0", "u-blox 7 - GPS/GNSS Receiver (ttyACM0)", True), ("/dev/ttyUSB0", "Sonoff Zigbee 3.0 (ttyUSB0)", False)])
+
+
+class Sound(unittest.TestCase):
+    def test_restart_uses_what_is_there(self):
+        from spectrumdeck import sdr
+        for there, want in (({"pipewire", "wireplumber", "pipewire-pulse"}, ["wireplumber", "pipewire", "pipewire-pulse"]), ({"pulseaudio"}, ["pulseaudio"]), (set(), None)):
+            ran = []
+
+            def run(cmd, **_):
+                ran.append(cmd)
+                return mock.Mock(returncode=0 if cmd[2] == "restart" or cmd[3][:-8] in there else 1)
+            with mock.patch.object(sdr.subprocess, "run", run):
+                got = sdr.restart_sound()
+            self.assertEqual(list(ran[-1][3:]) if want else None, want)
+            self.assertEqual(got == "", bool(want))
+            self.assertTrue(all(c[:2] == ("systemctl", "--user") for c in ran))        # never the whole computer's services
+
+    def test_a_hang_is_seen_and_mended_once(self):
+        from spectrumdeck import sdr
+        a = sdr.Audio()
+        self.assertEqual(a.problem(), "")
+        a.calling = time.monotonic() - 6
+        self.assertTrue(a.hangs())
+        with mock.patch.object(sdr, "restart_sound", side_effect=lambda: "") as fix, mock.patch.object(sdr.time, "sleep", side_effect=[None, None, None, SystemExit]):
+            self.assertRaises(SystemExit, a.watch)
+        self.assertEqual(fix.call_count, 1)
+        self.assertIn("restarted", a.said)
+        a.calling, a.error = 0, "No audio output (PulseAudio error 5)"
+        self.assertFalse(a.hangs())                 # no output there: a restart by itself wouldn't help
+        a.error = "No audio output (PulseAudio error 8)"
+        self.assertTrue(a.hangs())
+
+    def test_it_lets_go_when_the_adapter_disappears(self):
+        from spectrumdeck import sdr
+        a, lib, here = sdr.Audio(), mock.Mock(), [{"0", "1"}]
+        lib.pa_simple_new.return_value, lib.pa_simple_write.return_value = 77, 0
+        with mock.patch.object(sdr.C, "CDLL", return_value=lib), mock.patch.object(sdr.Audio, "cards", classmethod(lambda c: here[0])):
+            a.start()
+            end = time.time() + 1
+            while time.time() < end and not lib.pa_simple_write.called:
+                a.push(b"\x01\x02" * 480)
+                time.sleep(0.02)
+            self.assertFalse(lib.pa_simple_free.called)
+            here[0] = {"0"}
+            for _ in range(30):
+                a.push(b"\x01\x02" * 480)
+                time.sleep(0.02)
+            self.assertEqual(lib.pa_simple_free.call_args[0], (77,))
+            a.alive = False
+            a.join(4)
+
+    def test_the_buttons(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        Window.setUp(self)
+        self.addCleanup(Window.tearDown, self)
+        w = self.w
+        w.tick()
+        self.assertTrue(w.b_sound.isHidden() and w.sig.b_sound.isHidden())
+        w.engine.audio.error = "No audio output (PulseAudio error 8)"
+        w.tick()
+        self.assertFalse(w.b_sound.isHidden())
+        with mock.patch.object(w, "beside") as go:
+            QTest.keyClick(w, Qt.Key.Key_Return)
+            QTest.keyClick(w, Qt.Key.Key_Return)
+        self.assertEqual(go.call_count, 1)
+        w.sound_back("")
+        w.tick()
+        self.assertTrue(w.b_sound.isHidden())
+        w.engine.status = ""
+        w.engine.audio.error, w.sound_check = "No audio output (PulseAudio error 5)", 1
+        w.tick()
+        self.assertIn("Still no sound", w.msg.text())
+        w.sig.tab = 7
+        w.tick()
+        self.assertFalse(w.sig.b_sound.isHidden())
+        w.sig.tab = 1
+        w.tick()
+        self.assertTrue(w.sig.b_sound.isHidden())
+
+
+class Installer(unittest.TestCase):
+    def test_it_never_adds_packages_without_asking(self):
+        """With no terminal to ask on, it says what to run, and stops when the app couldn't start."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(f"{d}/sudo", "w") as f:
+            f.write(f"#!/bin/sh\ntouch {d}/used\n")
+        os.chmod(f"{d}/sudo", 0o755)
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "install.sh")
+        with open(here) as f:
+            text = f.read().replace("/usr/bin/python3 -c", "/bin/false").replace('[ "$(id -u)" != 0 ]', "true")
+        with open(f"{d}/install.sh", "w") as f:
+            f.write(text)
+        p = subprocess.run(["bash", f"{d}/install.sh"], env={"HOME": d, "PATH": f"{d}:{os.environ['PATH']}", "USER": "x"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("sudo apt-get install --no-remove python3-numpy", p.stdout)
+        self.assertFalse(os.path.exists(f"{d}/used") or os.path.exists(f"{d}/.local"))
+
+
 class Power(unittest.TestCase):
     OK = {"cpu": 50, "board": 37, "volts": 3.9, "amps": 0.5, "percent": 80, "charging": True, "chip": True}
 

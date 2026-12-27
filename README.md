@@ -2,7 +2,7 @@
 
 # SpectrumDeck
 
-Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5), using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
+Preset-channel receiver for the ClockworkPi uConsole (CM4 or CM5) and the Raspberry Pi 5, using an RTL-SDR or a HackRF One. That can be the SDR on the HackerGadgets AIO v2 board or one on USB. Pick a channel from a list and it plays. The spectrum, waterfall and meters need no setup. The tabs along the top find Wi-Fi, Bluetooth, LoRa mesh, APRS and sub-GHz devices, aircraft (ADS-B, voice and ACARS), ships (AIS) and satellites overhead, with maps that work offline. The Int.Rdo tab plays internet radio stations and tunes shared receivers around the world. Receive only: nothing in it transmits, except the ordinary Wi-Fi and Bluetooth scan requests the system sends.
 
 **New here? Read the [user guide (PDF, 42 pages)](SpectrumDeck-user-guide.pdf).** It covers installing, the main screen, every tab, fixing problems and all the keys. The [wiki](https://github.com/RIAL0/SpectrumDeck/wiki) has the same, a page for each tab. What changed in each version is under [Releases](https://github.com/RIAL0/SpectrumDeck/releases).
 
@@ -23,7 +23,7 @@ It isn't meant to replace the big SDR programs. It's for spending less time sett
 
 ## Install
 
-In a terminal on the uConsole, as your normal user:
+In a terminal on the uConsole or the Pi, as your normal user:
 
 ```bash
 git clone https://github.com/RIAL0/SpectrumDeck.git
@@ -35,9 +35,9 @@ cd SpectrumDeck
 ./install.sh
 ```
 
-Then start SpectrumDeck from the desktop menu, or run `~/.local/bin/spectrumdeck`. Everything goes in your home folder, without sudo.
+Then start SpectrumDeck from the desktop menu, or run `~/.local/bin/spectrumdeck`. SpectrumDeck itself goes in your home folder, without sudo. Only missing programs need your password.
 
-It was made and tested on DragonOS (Debian 13), which already has every program it uses. On another Debian 13 or Raspberry Pi OS, not tested, install these first:
+The installer looks for the programs it uses, shows what is missing and asks before it adds anything. DragonOS (Debian 13) already has them all. To add them yourself on another Debian 13 system:
 
 ```bash
 sudo apt install git python3-numpy python3-scipy python3-pyqt6 qt6-svg-plugins librtlsdr0 libpulse0 network-manager python3-dbus python3-lgpio python3-cryptography python3-sgp4 multimon-ng rtl-433 hackrf ffmpeg
@@ -47,7 +47,7 @@ sudo apt install git python3-numpy python3-scipy python3-pyqt6 qt6-svg-plugins l
 |---|---|
 | numpy, scipy, pyqt6, librtlsdr0, libpulse0 | the app itself |
 | network-manager, python3-dbus | Wi-Fi and Bluetooth tabs |
-| python3-lgpio (from Raspberry Pi's own packages), python3-cryptography | LoRa tab |
+| python3-lgpio (from Raspberry Pi's own packages), python3-cryptography | LoRa tab, only with the AIO v2 board |
 | python3-sgp4 | Satellites tab |
 | multimon-ng, rtl-433 | APRS, Sub-GHz and Finder tabs |
 | hackrf | only with a HackRF One |
@@ -95,6 +95,7 @@ Supported but not tested: RTL-SDR Blog V3, other NESDR models and other RTL2832U
 | Computer | State |
 |---|---|
 | uConsole with a CM5 | tested, on DragonOS (Debian 13) |
+| Raspberry Pi 5 | tested with 4.3, on Parrot 7.5 (MATE desktop) with an RTL-SDR Blog V4, a NESDR Nano 3 and a HackerGadgets Mini, one at a time. The LoRa tab is hidden, because it needs the AIO v2 board |
 | uConsole with a CM4 | should work, not tested. The code picks the right GPIO chip and GPS port for it. It is slower, so the Finder and 2.4 MHz width may drop samples |
 
 Only the LoRa mesh and GPS tabs need the AIO v2. The radio tabs work with any SDR above, and Wi-Fi and Bluetooth need only an adapter. The Satellites tab needs no radio at all to show what is overhead: without a GPS, type your position in or pick a city.
@@ -331,6 +332,8 @@ Hide place (under More in the Int.Rdo tab) takes your position, distances and th
 
 Airline names come from [Wikidata](https://www.wikidata.org) (CC0) and work offline. An aircraft sends its flight name less often than its position, so it can take a while to appear.
 
+On a computer without the AIO v2 board, plug in a USB GPS: one that says it is a GPS starts by itself. Any other serial port is left alone until you pick it in the list at the bottom left (`C`), because it can belong to something else, such as a Zigbee stick. Set place (`S`) is on the map of the ADS-B, AIS and APRS tabs too.
+
 ### Satellites
 
 Orbits and owners come from [CelesTrak](https://celestrak.org), and radio frequencies from [SatNOGS DB](https://db.satnogs.org) (CC BY-SA 4.0). They are saved, so the tab works offline too. Orbits are fetched again when they are over 12 hours old, and never more often than CelesTrak allows (every 2 hours). They slowly go out of date: pass times are good for a few days, and rough after a week or two.
@@ -496,7 +499,7 @@ Click the small star before a channel's mode to make it a favourite, and click i
 | Shift+S; O, L, C, ? on Main | Setup; its SDR, Lists, Files and Keys pages |
 | Shift+N, L, P, A, R, G, Y, B, K | the other pages of [Setup](#setup), from any tab. In Setup, 1 to 4 are the tabs along the top, and the arrows go through the pages and their lists |
 | B | The tab that decodes this channel, or the last tab used (there, Up / Down moves through the table, Left / Right moves along the band, N, X and R work in the ATC tab, and N in the Finder tab) |
-| F1 to F12, Esc | the tabs from Wi-Fi to LoRa, back to Main. On the uConsole that is Fn and the number row |
+| F1 to F12, Esc | the tabs along the top from Wi-Fi, back to Main. On the uConsole that is Fn and the number row |
 | `` ` `` | the Int.Rdo tab (there, Enter listens or disconnects, S changes between receivers and stations, / finds one by name, and R records. With a receiver, digits type a frequency, Left / Right tunes, and M and D are mode and band) |
 | Y, U | the tab to the left, to the right |
 | F | full screen |
@@ -508,6 +511,14 @@ Most are in the app, under [Setup](#setup). To correct the SDR's crystal, tune t
 On a CM4 the GPS shares its port with the serial console. If the GPS tab stays empty, remove `console=serial0,115200` from `/boot/firmware/cmdline.txt` and restart.
 
 If the app ever closes by itself, the reason is at the end of `~/.cache/spectrumdeck/crash.log`.
+
+## Sound
+
+When there is no sound output, the message has a button beside it: Restart sound (`Enter`, or `K` in the ATC and Int.Rdo tabs). It starts your own user's sound system again and needs no password. Unplugging a sound adapter while something plays can freeze that system, and sometimes the desktop with it. SpectrumDeck lets go of the sound as soon as an adapter disappears, and when the system still stops answering for 5 seconds it restarts it by itself, at most once every 10 minutes. General in Setup has a switch for that.
+
+## Choosing a radio
+
+On a computer without the AIO v2 board, SpectrumDeck uses the radio it finds, also when you plug in another one while it runs. Many dongles share the serial number 00000001 and give only their chip's name, so radios are told apart by serial and name together, and Name (`N`) in Setup, SDR lets you call one what you like, for example NESDR Nano 3. Two dongles that are the same in both can't be told apart.
 
 ## Other RTL-SDR dongles
 

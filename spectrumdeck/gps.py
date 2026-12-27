@@ -204,7 +204,7 @@ class Gps(Source):
             wait = 2
             if not want:
                 self.note = ("The GPS you picked isn't plugged in. Plug it in, or pick another in the list (C)." if self.port else
-                             "No GPS found. Pick its port in the list (C)." if here else "No GPS found. Plug a USB GPS in and it starts by itself.")
+                             "No GPS found. Plug a USB GPS in, or pick its port in the list (C)." if here else "No GPS found. Plug a USB GPS in and it starts by itself.")
             for path in want:
                 name = here.get(path, path)
                 if not os.access(path, os.R_OK | os.W_OK):

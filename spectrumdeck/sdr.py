@@ -20,6 +20,8 @@ BLOCK_AT = {1200000: 51200, 2400000: 102400, 2000000: 81920}    # samples per bl
 class Audio(threading.Thread):
     """Plays mono 48 kHz blocks through PulseAudio/PipeWire. The output is only open while there is something to hear."""
     IDLE = 2            # seconds of silence before it closes
+    AGAIN = 600         # seconds before it restarts the sound system by itself once more
+    CARDS = "/proc/asound/cards"
     STUCK = 5           # seconds after which a call that hasn't come back means the sound system hangs
 
     class Spec(C.Structure):
@@ -33,11 +35,38 @@ class Audio(threading.Thread):
         self.q, self.ev, self.alive, self.error = deque(), threading.Event(), True, ""
         self.muted = False                  # the mute button: let the output go at once
         self.calling = 0                    # since when it waits for the sound system, or 0
+        self.mend = True                    # restart the sound system by itself when it hangs. settings.json: sound_mend
+        self.mended = -self.AGAIN           # when it last did
+        self.said = ""                      # news for the window, which clears it
 
     def problem(self):
         """What is wrong with the sound, or "". A sound adapter unplugged while it plays can leave the sound system hanging, and then nothing comes back at all."""
         since = self.calling
         return "The sound system doesn't answer" if since and time.monotonic() - since > self.STUCK else self.error
+
+    @classmethod
+    def cards(cls):
+        """The numbers of the sound cards there are, a USB adapter included."""
+        try:
+            with open(cls.CARDS) as f:
+                return {ln.split()[0] for ln in f if ln[:3].strip().isdigit()}
+        except OSError:
+            return set()
+
+    def hangs(self):
+        """No answer at all, or PulseAudio's own time-out (8). Other errors, such as no output there, aren't cured by a restart."""
+        return self.problem().endswith(("doesn't answer", "error 8)"))
+
+    def watch(self):
+        """Beside the player, which can't help itself while it hangs. The window can hang along with the sound system, so this doesn't wait for a click."""
+        while self.alive:
+            time.sleep(1)
+            if self.mend and self.hangs() and time.monotonic() - self.mended > self.AGAIN:
+                self.mended = time.monotonic()
+                wrong = restart_sound()
+                self.said = f"{wrong}." if wrong else "The sound system had stopped answering, so it was restarted."
+                if not wrong:
+                    self.error = ""
 
     def push(self, block):
         if len(self.q) < 6:                 # full queue: drop, so latency can't grow
@@ -62,7 +91,16 @@ class Audio(threading.Thread):
         lib.pa_simple_write.argtypes = [C.c_void_p, C.c_char_p, C.c_size_t, C.c_void_p]
         lib.pa_simple_free.argtypes = [C.c_void_p]
         h, heard, due = None, 0, 0
+        there, looked = self.cards(), 0
+        threading.Thread(target=self.watch, daemon=True, name="audio watch").start()
         while self.alive:
+            if time.monotonic() - looked > 0.25:
+                looked, was, there = time.monotonic(), there, self.cards()
+                if was - there and h:               # a sound adapter was unplugged: let go at once, and give the system a moment to choose another
+                    lib.pa_simple_free(h)
+                    h = None
+                    time.sleep(1.5)
+                    self.q.clear()
             if h and time.monotonic() - heard > (0.1 if self.muted else self.IDLE):
                 lib.pa_simple_free(h)               # with nothing to play the output is let go, or the uConsole's speaker hisses all the time
                 h = None
