@@ -6434,7 +6434,7 @@ class OnAMac(unittest.TestCase):
         g.port = gps.THIS_MAC
         with mock.patch.object(mac, "ON", True), mock.patch.object(mac, "as_app", lambda: True), mock.patch.object(mac, "may_locate", lambda: say[0]), \
                 mock.patch.object(mac, "Place", lambda: made), mock.patch.object(devices, "board", lambda: False), mock.patch.object(gps, "usb_ports", lambda: []):
-            self.assertEqual(g.ports(), [("mac", "This Mac (approximate)")])
+            self.assertEqual([p for p in g.ports() if p[0] != "/dev/ttyAMA0"], [("mac", "This Mac (approximate)")])       # a Pi has that one itself
             g.halt.wait = lambda t: self.steps.pop(0)()
             seen = []
 
